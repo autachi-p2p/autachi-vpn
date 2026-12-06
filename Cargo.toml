@@ -1,0 +1,50 @@
+[workspace]
+members = ["peerlan", "peerlan-cli", "peerlan-mobile"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.lints.rust]
+warnings = "deny"
+
+# Shared dependency versions to keep the workspace consistent.
+[workspace.dependencies]
+anyhow = "1"
+arc-swap = "1"
+dashmap = "6"
+data-encoding = "2"
+data-encoding-macro = "0.1"
+# DNS message parsing only; the resolver has no socket of its own.
+hickory-proto = "0.26"
+iroh = "1.5"
+iroh-relay = "1.5"
+noq = { version = "1.5", default-features = false, features = ["rustls"] }
+rand = { version = "0.10", features = ["sys_rng"] }
+serde = { version = "1", features = ["derive"] }
+serde_ignored = "0.1"
+serde_json = "1"
+sha3 = "0.12"
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt", "codec"] }
+# `release_max_level_info` compiles `debug!`/`trace!` out of release builds,
+# which keeps them off the per-packet path. `info!` and above stay for startup
+# and connection diagnostics; debug builds keep every level.
+tracing = { version = "0.1", features = ["release_max_level_info"] }
+tun-rs = { version = "2.8.20", features = ["async", "async_framed"] }
+yaml_serde = "0.10"
+
+# Local clones until the fixes are released upstream:
+# - noq branch `peerlan`: count queued datagram overhead in
+#   send_buffer_space, send transmits outside the connection lock on a
+#   separate flusher task, larger transmit batches.
+# - net-tools branch `fix/send-coop-budget`: netwatch's UDP sender ignores
+#   tokio's cooperative budget, which made iroh silently drop transmits.
+[patch.crates-io]
+noq = { path = "../noq/noq" }
+noq-proto = { path = "../noq/noq-proto" }
+noq-udp = { path = "../noq/noq-udp" }
+netwatch = { path = "../net-tools/netwatch" }

@@ -1,0 +1,1470 @@
+//! Root-signed networks: trust anchors, members-list and DNS snapshots.
+//!
+//! A self-signed root grant scopes the DNS domain and names the network,
+//! and authorizes a signing key. The signing key signs the members list and
+//! DNS snapshots. The root also authorizes the seed list and open/closed
+//! policy, so a compromised signing key cannot redirect clients to different
+//! seeds or open a closed network.
+//!
+//! Network names are DNS domains with optional `@`-separated identifiers.
+//! Overlapping networks are looked up in lexical name order; the identifiers
+//! are never part of a DNS name.
+
+mod entries;
+mod grant;
+mod invite;
+mod members;
+mod network_config;
+mod server;
+mod snapshot;
+mod store;
+mod sync;
+
+pub use entries::{DnsRecord, EntriesJws, EntriesPayload, Lookup, RecordType};
+pub use grant::{
+    DomainScope, EndpointEntry, Fingerprint, NetworkSelector, PrivateJwk, PublicJwk, RootGrant,
+    RootKeyFile, SigningGrant, SigningKeyFile, format_time, normalize_name, normalize_network_name,
+    normalize_root_domain, parse_time, validate_dns_name,
+};
+pub use invite::Invite;
+pub use members::{MembersInput, MembersJws, MembersPayload};
+pub use network_config::NetworkConfig;
+pub use server::CustomAnswer;
+pub use snapshot::{SignedSnapshot, SnapshotPayload};
+use store::to_unix;
+pub use store::{Zone, ZoneState};
+pub use sync::FetchedNetwork;
+
+use crate::mapping::Registry;
+use crate::policy::AlpnState;
+use anyhow::{Context, Result, bail};
+use iroh::{Endpoint, EndpointId};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{Duration, SystemTime};
+use time::format_description::well_known::Rfc3339;
+use tokio::sync::watch;
+use tracing::{info, warn};
+
+/// ALPN for custom DNS snapshot sync.
+pub const NETWORK_SYNC_ALPN: &[u8] = b"peerlan/network-sync/2";
+
+pub(crate) const IS_MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+
+/// Mobile passive lookups refresh the cached snapshot at most this often.
+pub const MOBILE_REFRESH_AGE: Duration = Duration::from_secs(4 * 60 * 60);
+
+/// After a failed mobile refresh, wait before retrying from a lookup.
+pub const MOBILE_REFRESH_RETRY: Duration = Duration::from_secs(3 * 60);
+
+/// How long a mobile lookup waits for its stale-cache refresh.
+pub const MOBILE_REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Shared state for all trusted custom DNS zones.
+pub struct Networks {
+    dir: PathBuf,
+    /// Serializes trust-store mutations (import/replace/remove).
+    store_lock: std::sync::Mutex<()>,
+    zones: RwLock<BTreeMap<Fingerprint, Arc<Zone>>>,
+    endpoint: OnceLock<Arc<Endpoint>>,
+    self_id: OnceLock<EndpointId>,
+    registry: OnceLock<Arc<Registry>>,
+    domains_tx: watch::Sender<Vec<String>>,
+    /// Notifies access-control users (the protocol) that the members list or trust
+    /// changed and cached peer permissions must be recomputed.
+    network_tx: watch::Sender<()>,
+    /// Whether mobile has any established application-data Iroh connections.
+    data_connections_active: watch::Sender<bool>,
+    /// Shared endpoint ALPN set; this store only drives the network-sync bit.
+    alpns: OnceLock<Arc<AlpnState>>,
+    /// Feeds inbound connections and applied updates to the sync manager.
+    sync_events: OnceLock<sync::SyncEventSender>,
+}
+
+impl Networks {
+    pub fn load(config_dir: &Path) -> Result<Arc<Self>> {
+        let dir = crate::config::network_dir(config_dir);
+        let mut zones = BTreeMap::new();
+        if dir.is_dir() {
+            for entry in std::fs::read_dir(&dir)
+                .with_context(|| format!("failed to read {}", dir.display()))?
+            {
+                let entry = entry?;
+                let path = entry.path().join("sync.json");
+                if !path.is_file() {
+                    continue;
+                }
+                match Zone::load(path.clone()) {
+                    Ok(zone) => {
+                        zones.insert(zone.fingerprint, Arc::new(zone));
+                    }
+                    Err(e) => warn!("Ignoring DNS zone {}: {e:#}", path.display()),
+                }
+            }
+        }
+        if !zones.is_empty() {
+            info!("Loaded {} trusted custom DNS zone(s)", zones.len());
+        }
+        let domains = domains_from_zones(&zones);
+        let (domains_tx, _) = watch::channel(domains);
+        let (network_tx, _) = watch::channel(());
+        let (data_connections_active, _) = watch::channel(!IS_MOBILE);
+        Ok(Arc::new(Self {
+            dir,
+            store_lock: std::sync::Mutex::new(()),
+            zones: RwLock::new(zones),
+            endpoint: OnceLock::new(),
+            self_id: OnceLock::new(),
+            registry: OnceLock::new(),
+            domains_tx,
+            network_tx,
+            data_connections_active,
+            alpns: OnceLock::new(),
+            sync_events: OnceLock::new(),
+        }))
+    }
+
+    pub fn attach_endpoint(
+        &self,
+        endpoint: Arc<Endpoint>,
+        self_id: EndpointId,
+        alpns: Arc<AlpnState>,
+    ) {
+        let _ = self.endpoint.set(endpoint.clone());
+        let _ = self.self_id.set(self_id);
+        alpns.attach(endpoint);
+        let _ = self.alpns.set(alpns);
+        let mut dropped_members = false;
+        for zone in self.zones() {
+            match self.drop_client_members(&zone) {
+                Ok(true) => dropped_members = true,
+                Ok(false) => {}
+                Err(e) => warn!(
+                    "Failed to drop client members from {}: {e:#}",
+                    zone.fingerprint
+                ),
+            }
+        }
+        self.refresh_alpns();
+        if dropped_members {
+            self.notify_network_change();
+        }
+    }
+
+    /// Drops a cached members snapshot when this node is client-only for the zone.
+    pub(crate) fn drop_client_members(&self, zone: &Arc<Zone>) -> Result<bool> {
+        let Some(self_id) = self.self_id() else {
+            return Ok(false);
+        };
+        let dropped = zone.drop_members_if_client(self_id)?;
+        if dropped {
+            info!(
+                "Dropped members snapshot for {}: this node is client-only",
+                zone.fingerprint
+            );
+        }
+        Ok(dropped)
+    }
+
+    /// Attaches the peer registry used for overlay address mappings and
+    /// registers every EndpointID already present in trusted DNS snapshots.
+    pub fn attach_registry(&self, registry: Arc<Registry>) {
+        let _ = self.registry.set(registry);
+        self.refresh_endpoint_map();
+    }
+
+    pub(crate) fn refresh_endpoint_map(&self) {
+        let Some(registry) = self.registry.get() else {
+            return;
+        };
+        let mut endpoints = BTreeSet::new();
+        for zone in self.zones() {
+            let state = zone.snapshot();
+            if let Ok(zone_endpoints) = state.entries.endpoint_ids() {
+                endpoints.extend(zone_endpoints);
+            }
+        }
+        for endpoint in &endpoints {
+            registry.register_endpoint(*endpoint);
+        }
+        registry.retain_endpoint_mappings(&endpoints);
+    }
+
+    /// Recomputes the endpoint's ALPN set after the seed/server role or the
+    /// mobile streaming demand changed.
+    pub fn refresh_alpns(&self) {
+        if self.self_id.get().is_none() {
+            return;
+        }
+        if let Some(alpns) = self.alpns.get() {
+            alpns.set_sync_enabled(self.can_serve_sync_now());
+        }
+    }
+
+    pub(crate) fn data_connections_active(&self) -> bool {
+        *self.data_connections_active.borrow()
+    }
+
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+    pub(crate) fn set_data_connections_active(&self, active: bool) {
+        if *self.data_connections_active.borrow() == active {
+            return;
+        }
+        self.data_connections_active.send_replace(active);
+        self.refresh_alpns();
+        self.notify_network_change();
+    }
+
+    /// Whether sync streaming may run for this zone right now.
+    pub(crate) fn sync_streaming_enabled(&self, state: &ZoneState, self_id: EndpointId) -> bool {
+        !IS_MOBILE || self.data_connections_active() || state.is_server(self_id)
+    }
+
+    /// Whether this zone may sync at all right now (pull or serve).
+    pub(crate) fn sync_allowed(&self, state: &ZoneState, self_id: EndpointId) -> bool {
+        state.root.is_valid_now() && self.sync_streaming_enabled(state, self_id)
+    }
+
+    /// Whether this node currently serves the zone's snapshots.
+    pub(crate) fn can_serve_sync(&self, state: &ZoneState, self_id: EndpointId) -> bool {
+        self.sync_allowed(state, self_id) && state.is_sync_capable(self_id) && state.is_usable()
+    }
+
+    /// Whether this endpoint should currently accept network-sync connections.
+    pub fn can_serve_sync_now(&self) -> bool {
+        let Some(self_id) = self.self_id() else {
+            return false;
+        };
+        self.zones().into_iter().any(|zone| {
+            zone.read(|state| state.root.is_valid_now() && state.is_sync_capable(self_id))
+                && zone.read(|state| self.sync_streaming_enabled(state, self_id))
+        })
+    }
+
+    pub fn endpoint(&self) -> Option<Arc<Endpoint>> {
+        self.endpoint.get().cloned()
+    }
+
+    pub fn self_id(&self) -> Option<EndpointId> {
+        self.self_id.get().copied()
+    }
+
+    pub fn zones(&self) -> Vec<Arc<Zone>> {
+        self.zones
+            .read()
+            .expect("dns zones lock poisoned")
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    pub fn zone(&self, fingerprint: Fingerprint) -> Option<Arc<Zone>> {
+        self.zones
+            .read()
+            .expect("dns zones lock poisoned")
+            .get(&fingerprint)
+            .cloned()
+    }
+
+    /// The trusted zone selected by a root key ID or network name.
+    pub fn zone_for_selector(&self, selector: &NetworkSelector) -> Option<Arc<Zone>> {
+        match selector {
+            NetworkSelector::Root(fingerprint) => self.zone(*fingerprint),
+            NetworkSelector::Name(name) => self
+                .zones()
+                .into_iter()
+                .find(|zone| zone.snapshot().root.scope.name == *name),
+        }
+    }
+
+    /// Rejects a network name that is already taken by a different root.
+    fn ensure_unique_name(&self, root: &RootGrant) -> Result<()> {
+        for zone in self.zones() {
+            let existing = zone.snapshot().root;
+            if existing.kid != root.kid && existing.scope.name == root.scope.name {
+                bail!(
+                    "network name {} is already used by root {}",
+                    root.scope.name,
+                    existing.kid
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Union of all trusted DNS domains (the network names without their
+    /// optional `@`-separated identifiers).
+    pub fn domains(&self) -> Vec<String> {
+        domains_from_zones(&self.zones.read().expect("dns zones lock poisoned"))
+    }
+
+    pub fn domains_receiver(&self) -> watch::Receiver<Vec<String>> {
+        self.domains_tx.subscribe()
+    }
+
+    fn notify_domains(&self) {
+        let _ = self.domains_tx.send(self.domains());
+    }
+
+    /// All trusted zones whose DNS domain covers `name`, ordered by network
+    /// name so overlapping networks have a deterministic precedence.
+    pub fn matching_zones(&self, name: &str) -> Vec<Arc<Zone>> {
+        let mut zones: Vec<(String, Arc<Zone>)> = self
+            .zones()
+            .into_iter()
+            .filter_map(|zone| {
+                let state = zone.snapshot();
+                (state.root.is_valid_now() && state.root.scope.covers(name))
+                    .then(|| (state.root.scope.name.clone(), zone))
+            })
+            .collect();
+        zones.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.fingerprint.cmp(&b.1.fingerprint))
+        });
+        zones.into_iter().map(|(_, zone)| zone).collect()
+    }
+
+    pub fn is_seed(&self, self_id: EndpointId) -> bool {
+        self.zones().into_iter().any(|zone| {
+            let state = zone.snapshot();
+            state.root.is_valid_now() && state.is_seed(self_id)
+        })
+    }
+
+    /// Whether any trusted network authorizes `endpoint` (closed members or
+    /// an open network).
+    pub fn is_authorized_peer(&self, endpoint: EndpointId) -> bool {
+        self.zones
+            .read()
+            .expect("dns zones lock poisoned")
+            .values()
+            .any(|zone| zone.is_authorized_peer(endpoint))
+    }
+
+    /// Whether the network identified by `root` exists, is usable and
+    /// authorizes `endpoint`.
+    pub fn is_authorized_peer_in(&self, root: Fingerprint, endpoint: EndpointId) -> bool {
+        self.zone(root)
+            .is_some_and(|zone| zone.is_authorized_peer(endpoint))
+    }
+
+    /// Whether a trusted open network exists. Open networks accept any peer.
+    pub fn has_open_network(&self) -> bool {
+        self.zones
+            .read()
+            .expect("dns zones lock poisoned")
+            .values()
+            .any(|zone| zone.is_open_now())
+    }
+
+    /// Resolves an `AAAA` EndpointID entry inside one trusted root.
+    pub fn resolve_endpoint(&self, root: Fingerprint, name: &str) -> Option<EndpointId> {
+        self.zone(root)?.resolve_endpoint(name)
+    }
+
+    /// Resolves an `AAAA` EndpointID entry by DNS name, using the same
+    /// network-precedence rule as DNS queries.
+    pub fn resolve_endpoint_by_name(&self, name: &str) -> Option<EndpointId> {
+        self.matching_zones(name)
+            .into_iter()
+            .find_map(|zone| zone.resolve_endpoint(name))
+    }
+
+    /// Notifies access-control listeners that the members list or trust changed.
+    pub fn notify_network_change(&self) {
+        let _ = self.network_tx.send(());
+    }
+
+    pub fn network_changes(&self) -> watch::Receiver<()> {
+        self.network_tx.subscribe()
+    }
+
+    /// Imports a DNS entries JWS with an optional members JWS. A full
+    /// import must carry the same signing grant in both snapshots.
+    pub async fn import_bundle(
+        self: &Arc<Self>,
+        dns_jws: &str,
+        members_jws: Option<&str>,
+        replace: Option<Fingerprint>,
+        local_id: Option<EndpointId>,
+    ) -> Result<ZoneInfo> {
+        let invite = Invite::from_parts(dns_jws, members_jws)?;
+        self.import_invite(invite, replace, local_id)
+    }
+
+    /// Joins a network through the trusted node `via`. Returns the existing
+    /// network when this node is already an authorized member.
+    pub async fn join(
+        self: &Arc<Self>,
+        selector: NetworkSelector,
+        via: EndpointId,
+    ) -> Result<ZoneInfo> {
+        let local_id = self.self_id();
+        if let Some(zone) = self.zone_for_selector(&selector)
+            && local_id.is_some_and(|id| zone.snapshot().is_authorized_peer(id))
+        {
+            return Ok(zone_info(&zone));
+        }
+        let fetched = self.fetch_network(selector.clone(), via).await?;
+        let invite = Invite::from_fetched(fetched, &selector, via, local_id)?;
+        self.import_invite(invite, None, local_id)
+    }
+
+    /// Imports a verified invite. `replace` names a network this one
+    /// supersedes; `local_id` refuses full invites meant for another node.
+    pub fn import_invite(
+        self: &Arc<Self>,
+        invite: Invite,
+        replace: Option<Fingerprint>,
+        local_id: Option<EndpointId>,
+    ) -> Result<ZoneInfo> {
+        let _store_guard = self.store_lock.lock().expect("store lock poisoned");
+        let Invite { entries, members } = invite;
+        let root = entries.signing.root.clone();
+        if members.is_some()
+            && let Some(local_id) = local_id
+            && !entries.endpoint_ids()?.contains(&local_id)
+            && !entries.seed_ids()?.contains(&local_id)
+        {
+            bail!("full invite is for a seed or DNS-listed server; use a DNS-only invite");
+        }
+        let now = SystemTime::now();
+        let zone = match self.zone(root.kid) {
+            Some(zone) => {
+                zone.apply(Some(entries), members, now, true)?;
+                zone
+            }
+            None => {
+                if let Some(old) = replace
+                    && old != root.kid
+                {
+                    self.remove_locked(old)?;
+                }
+                self.insert_zone(entries, members, now)?
+            }
+        };
+        self.zone_imported(&zone);
+        Ok(zone_info(&zone))
+    }
+
+    pub fn export_bundle(&self, fingerprint: Fingerprint) -> Result<String> {
+        let zone = self.require_zone(fingerprint)?;
+        Ok(zone.snapshot().entries.jws)
+    }
+
+    pub fn export_entries_yaml(&self, fingerprint: Fingerprint) -> Result<String> {
+        let zone = self.require_zone(fingerprint)?;
+        zone.snapshot().entries.to_yaml()
+    }
+
+    /// The full editable network YAML (domain, open, seeds, DNS and members).
+    pub fn export_network_yaml(&self, fingerprint: Fingerprint) -> Result<String> {
+        let zone = self.require_zone(fingerprint)?;
+        NetworkConfig::from_zone_state(&zone.snapshot())?.to_yaml()
+    }
+
+    pub fn export_members_yaml(&self, fingerprint: Fingerprint) -> Result<String> {
+        let zone = self.require_zone(fingerprint)?;
+        let state = zone.snapshot();
+        state
+            .members
+            .as_ref()
+            .context("zone has no members snapshot")?
+            .to_yaml()
+    }
+
+    /// Builds a signed invite for `target`. A seed or DNS-listed server gets
+    /// a full two-line invite (DNS JWS then members JWS); an ordinary member
+    /// gets a one-line DNS-only invite.
+    pub fn export_invite(&self, fingerprint: Fingerprint, target: EndpointId) -> Result<String> {
+        let zone = self.require_zone(fingerprint)?;
+        let state = zone.snapshot();
+        if !state.is_full_state() {
+            bail!("invite export requires a full-state seed/server");
+        }
+        if !state.is_open() && !state.effective_member_ids().contains(&target) {
+            bail!("target {target} is not an effective member or seed");
+        }
+        let dns = &state.entries.jws;
+        match &state.members {
+            Some(members) if state.is_sync_capable(target) => {
+                Ok(format!("{dns}\n{}\n", members.jws))
+            }
+            _ => Ok(format!("{dns}\n")),
+        }
+    }
+
+    pub async fn refresh(self: &Arc<Self>, fingerprint: Fingerprint) -> Result<SyncOutcome> {
+        let zone = self.require_zone(fingerprint)?;
+        let state = zone.snapshot();
+        if !state.root.is_valid_now() {
+            bail!("root grant {fingerprint} is no longer valid");
+        }
+        Ok(self.sync_all(&zone).await)
+    }
+
+    pub fn remove(&self, fingerprint: Fingerprint) -> Result<bool> {
+        let _store_guard = self.store_lock.lock().expect("store lock poisoned");
+        self.remove_locked(fingerprint)
+    }
+
+    fn remove_locked(&self, fingerprint: Fingerprint) -> Result<bool> {
+        let removed = self
+            .zones
+            .write()
+            .expect("dns zones lock poisoned")
+            .remove(&fingerprint);
+        if let Some(zone) = removed {
+            zone.mark_removed();
+            {
+                let _save_guard = zone.save_lock();
+                let _ = std::fs::remove_file(zone.path());
+            }
+            self.notify_domains();
+            self.zones_changed();
+            info!("Removed trusted DNS root {}", fingerprint);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub fn zone_infos(&self) -> Vec<ZoneInfo> {
+        self.zones()
+            .into_iter()
+            .map(|zone| zone_info(&zone))
+            .collect()
+    }
+
+    pub fn zone_info(&self, fingerprint: Fingerprint) -> Option<ZoneInfo> {
+        self.zone(fingerprint).map(|zone| zone_info(&zone))
+    }
+
+    fn zone_path(&self, name: &str) -> PathBuf {
+        self.dir.join(name).join("sync.json")
+    }
+
+    fn require_zone(&self, fingerprint: Fingerprint) -> Result<Arc<Zone>> {
+        self.zone(fingerprint)
+            .with_context(|| format!("no trusted zone with root id {fingerprint}"))
+    }
+
+    /// Adds a zone for a root that is not trusted yet.
+    fn insert_zone(
+        &self,
+        entries: EntriesJws,
+        members: Option<MembersJws>,
+        now: SystemTime,
+    ) -> Result<Arc<Zone>> {
+        self.ensure_unique_name(&entries.signing.root)?;
+        let path = self.zone_path(&entries.signing.root.scope.name);
+        let zone = Arc::new(Zone::new(entries, members, now, path)?);
+        self.zones
+            .write()
+            .expect("dns zones lock poisoned")
+            .insert(zone.fingerprint, zone.clone());
+        self.notify_domains();
+        Ok(zone)
+    }
+
+    /// Finishes a local import into `zone`.
+    fn zone_imported(&self, zone: &Arc<Zone>) {
+        if let Err(e) = self.drop_client_members(zone) {
+            warn!(
+                "Failed to drop client members for {}: {e:#}",
+                zone.fingerprint
+            );
+        }
+        self.zones_changed();
+    }
+
+    /// Updates everything derived from the zones after one was added,
+    /// changed or removed.
+    pub(crate) fn zones_changed(&self) {
+        self.refresh_endpoint_map();
+        self.refresh_alpns();
+        self.notify_network_change();
+    }
+}
+
+fn zone_info(zone: &Arc<Zone>) -> ZoneInfo {
+    let state = zone.snapshot();
+    ZoneInfo {
+        root: state.root.kid.to_hex(),
+        domain: state.root.scope.name.clone(),
+        valid_from: state
+            .root
+            .not_before
+            .and_then(|time| time.format(&Rfc3339).ok()),
+        valid_until: state
+            .root
+            .not_after
+            .and_then(|time| time.format(&Rfc3339).ok()),
+        valid_now: state.root.is_valid_now(),
+        signing_kid: Some(state.entries.signing.kid.to_hex()),
+        signing_created_at: format_time(state.entries.signing.created_at).ok(),
+        signing_valid_until: state
+            .entries
+            .signing
+            .not_after
+            .and_then(|time| time.format(&Rfc3339).ok()),
+        entries_version: format_time(state.entries.version).ok(),
+        open: state.is_open(),
+        full_state: state.is_full_state(),
+        members_version: state
+            .members
+            .as_ref()
+            .and_then(|members| format_time(members.version).ok()),
+        member_count: state.effective_member_ids().len(),
+        usable: state.is_usable(),
+        record_count: state.entries.payload.records.len(),
+        seeds: state.entries.signing.payload.seeds.clone(),
+        last_attempt_unix: to_unix(state.last_attempt),
+        last_success_unix: to_unix(state.last_success),
+    }
+}
+
+fn domains_from_zones(zones: &BTreeMap<Fingerprint, Arc<Zone>>) -> Vec<String> {
+    let mut domains: Vec<String> = zones
+        .values()
+        .map(|zone| zone.snapshot().root.scope.domain.clone())
+        .collect();
+    domains.sort();
+    domains.dedup();
+    domains
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ZoneInfo {
+    pub root: String,
+    /// Full network name, including an optional `@`-separated identifiers.
+    pub domain: String,
+    pub valid_from: Option<String>,
+    pub valid_until: Option<String>,
+    pub valid_now: bool,
+    pub signing_kid: Option<String>,
+    pub signing_created_at: Option<String>,
+    pub signing_valid_until: Option<String>,
+    pub entries_version: Option<String>,
+    pub open: bool,
+    pub full_state: bool,
+    pub members_version: Option<String>,
+    pub member_count: usize,
+    pub usable: bool,
+    pub record_count: usize,
+    pub seeds: Vec<EndpointEntry>,
+    pub last_attempt_unix: Option<i64>,
+    pub last_success_unix: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SyncOutcome {
+    pub attempted: usize,
+    pub succeeded: usize,
+    pub version: Option<String>,
+    pub errors: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iroh::SecretKey;
+    use time::OffsetDateTime;
+
+    const ENTRIES: &str = r#"
+records:
+  - name: example.peerlan
+    type: A
+    ttl: 60
+    value: 192.0.2.10
+  - name: example.peerlan
+    type: AAAA
+    ttl: 60
+    value: 2001:db8::10
+  - name: www.example.peerlan
+    type: CNAME
+    ttl: 60
+    value: example.peerlan
+  - name: multi.example.peerlan
+    type: AAAA
+    ttl: 60
+    value: 2001:db8::20
+  - name: multi.example.peerlan
+    type: AAAA
+    ttl: 60
+    value: 2001:db8::21
+"#;
+
+    struct Fixture {
+        custom: Arc<Networks>,
+        _dir: tempfile::TempDir,
+        root_key: SecretKey,
+        signing_key: SecretKey,
+        root: RootGrant,
+        signing: SigningGrant,
+        entries: EntriesJws,
+    }
+
+    fn fixture(created_at: OffsetDateTime) -> Fixture {
+        let dir = tempfile::TempDir::new().unwrap();
+        let custom = Networks::load(dir.path()).unwrap();
+        let root_key = SecretKey::generate();
+        let signing_key = SecretKey::generate();
+        let root = RootGrant::generate("example.peerlan", None, None, &root_key).unwrap();
+        let signing = SigningGrant::sign(
+            &root,
+            &root_key,
+            &signing_key,
+            &[EndpointEntry::new(
+                SecretKey::from_bytes(&[1u8; 32]).public(),
+                "seed",
+            )],
+            false,
+            created_at,
+            None,
+            None,
+        )
+        .unwrap();
+        let entries = EntriesJws::sign(ENTRIES, created_at, &root, &signing, &signing_key).unwrap();
+        Fixture {
+            custom,
+            _dir: dir,
+            root_key,
+            signing_key,
+            root,
+            signing,
+            entries,
+        }
+    }
+
+    fn bundle(entries: &EntriesJws) -> String {
+        entries.jws.clone()
+    }
+
+    async fn import_test_zone(
+        custom: &Arc<Networks>,
+        name: &str,
+        records: &str,
+        created_at: OffsetDateTime,
+    ) -> Arc<Zone> {
+        let root_key = SecretKey::generate();
+        let signing_key = SecretKey::generate();
+        let root = RootGrant::generate(name, None, None, &root_key).unwrap();
+        let signing = SigningGrant::sign(
+            &root,
+            &root_key,
+            &signing_key,
+            &[EndpointEntry::new(
+                SecretKey::from_bytes(&[1u8; 32]).public(),
+                "seed",
+            )],
+            false,
+            created_at,
+            None,
+            None,
+        )
+        .unwrap();
+        let entries = EntriesJws::sign(records, created_at, &root, &signing, &signing_key).unwrap();
+        custom
+            .import_bundle(&bundle(&entries), None, None, None)
+            .await
+            .unwrap();
+        custom.zone(root.kid).unwrap()
+    }
+
+    #[tokio::test]
+    async fn import_export_round_trip() {
+        let fixture = fixture(OffsetDateTime::now_utc());
+        let outcome = fixture
+            .custom
+            .import_bundle(&bundle(&fixture.entries), None, None, None)
+            .await
+            .unwrap();
+        assert!(outcome.usable);
+        let info = fixture.custom.zone_info(fixture.root.kid).unwrap();
+        assert_eq!(info.domain, "example.peerlan");
+        assert!(info.usable);
+        assert_eq!(info.record_count, 5);
+        let exported = fixture.custom.export_bundle(fixture.root.kid).unwrap();
+        assert!(exported.contains(&fixture.entries.jws));
+    }
+
+    #[tokio::test]
+    async fn duplicate_network_name_import_is_rejected() {
+        let now = OffsetDateTime::now_utc();
+        let fixture = fixture(now);
+        fixture
+            .custom
+            .import_bundle(&bundle(&fixture.entries), None, None, None)
+            .await
+            .unwrap();
+
+        let other_root_key = SecretKey::generate();
+        let other_signing_key = SecretKey::generate();
+        let other_root =
+            RootGrant::generate("example.peerlan", None, None, &other_root_key).unwrap();
+        let other_seed =
+            EndpointEntry::new(SecretKey::from_bytes(&[11u8; 32]).public(), "other seed");
+        let other_signing = SigningGrant::sign(
+            &other_root,
+            &other_root_key,
+            &other_signing_key,
+            &[other_seed],
+            false,
+            now + time::Duration::seconds(1),
+            None,
+            None,
+        )
+        .unwrap();
+        let other_entries = EntriesJws::sign(
+            ENTRIES,
+            now + time::Duration::seconds(1),
+            &other_root,
+            &other_signing,
+            &other_signing_key,
+        )
+        .unwrap();
+        let error = fixture
+            .custom
+            .import_bundle(&other_entries.jws, None, None, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("already used by root"));
+    }
+
+    #[tokio::test]
+    async fn networks_can_share_a_dns_domain_with_different_identifiers() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let custom = Networks::load(dir.path()).unwrap();
+        let now = OffsetDateTime::now_utc();
+        let base = import_test_zone(&custom, "example.peerlan", ENTRIES, now).await;
+        let dev_records = "records:\n  - name: dev.example.peerlan\n    type: A\n    ttl: 60\n    value: 192.0.2.20\n";
+        let dev = import_test_zone(
+            &custom,
+            "example.peerlan@10-dev",
+            dev_records,
+            now + time::Duration::seconds(1),
+        )
+        .await;
+
+        assert_eq!(base.snapshot().root.scope.domain, "example.peerlan");
+        assert_eq!(dev.snapshot().root.scope.name, "example.peerlan@10-dev");
+        assert_eq!(dev.snapshot().root.scope.domain, "example.peerlan");
+        assert_eq!(custom.domains(), vec!["example.peerlan"]);
+
+        let names: Vec<String> = custom
+            .matching_zones("base.example.peerlan")
+            .into_iter()
+            .map(|zone| zone.snapshot().root.scope.name)
+            .collect();
+        assert_eq!(names, ["example.peerlan", "example.peerlan@10-dev"]);
+        assert!(
+            custom
+                .zone_for_selector(&NetworkSelector::Name("example.peerlan@10-dev".into()))
+                .is_some()
+        );
+        assert!(
+            custom
+                .zone_for_selector(&NetworkSelector::Name("example.peerlan@20-sales".into()))
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn overlapping_dns_lookups_fall_through_in_name_order() {
+        use crate::dns::{DnsUpstreams, handle_dns_payload_with_custom};
+        use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
+        use hickory_proto::rr::{Name, RData, RecordType as HickoryRecordType};
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let custom = Networks::load(dir.path()).unwrap();
+        let now = OffsetDateTime::now_utc();
+        import_test_zone(
+            &custom,
+            "example.peerlan",
+            "records:
+  - name: shared.example.peerlan
+    type: A
+    ttl: 60
+    value: 192.0.2.10
+  - name: base.example.peerlan
+    type: A
+    ttl: 60
+    value: 192.0.2.11
+",
+            now,
+        )
+        .await;
+        import_test_zone(
+            &custom,
+            "example.peerlan@10-dev",
+            "records:
+  - name: shared.example.peerlan
+    type: A
+    ttl: 60
+    value: 192.0.2.20
+  - name: dev.example.peerlan
+    type: A
+    ttl: 60
+    value: 192.0.2.21
+  - name: base.example.peerlan
+    type: AAAA
+    ttl: 60
+    value: 2001:db8::21
+",
+            now + time::Duration::seconds(1),
+        )
+        .await;
+
+        async fn query(custom: &Arc<Networks>, name: &str, qtype: HickoryRecordType) -> Message {
+            let registry = Arc::new(crate::mapping::Registry::new());
+            let upstreams = Arc::new(DnsUpstreams::new());
+            let mut msg = Message::new(0, MessageType::Query, OpCode::Query);
+            msg.metadata.recursion_desired = true;
+            msg.add_query(Query::query(
+                Name::from_ascii(format!("{name}.")).unwrap(),
+                qtype,
+            ));
+            let response = handle_dns_payload_with_custom(
+                &registry,
+                &upstreams,
+                Some(custom),
+                &msg.to_vec().unwrap(),
+            )
+            .await
+            .unwrap();
+            Message::from_vec(&response).unwrap()
+        }
+
+        let answer = |message: &Message| {
+            message
+                .answers
+                .first()
+                .and_then(|record| match &record.data {
+                    RData::A(ip) => Some(ip.0.to_string()),
+                    _ => None,
+                })
+        };
+
+        // The base network wins for names defined by both networks.
+        assert_eq!(
+            answer(&query(&custom, "shared.example.peerlan", HickoryRecordType::A).await)
+                .as_deref(),
+            Some("192.0.2.10")
+        );
+        assert_eq!(
+            answer(&query(&custom, "base.example.peerlan", HickoryRecordType::A).await).as_deref(),
+            Some("192.0.2.11")
+        );
+        // A name owned by the base network is not completed from another
+        // network's records of a different type.
+        let shadowed = query(&custom, "base.example.peerlan", HickoryRecordType::AAAA).await;
+        assert_eq!(shadowed.metadata.response_code, ResponseCode::NoError);
+        assert!(shadowed.answers.is_empty());
+        // Names missing from the base network fall through to the identifier.
+        assert_eq!(
+            answer(&query(&custom, "dev.example.peerlan", HickoryRecordType::A).await).as_deref(),
+            Some("192.0.2.21")
+        );
+        assert_eq!(
+            query(&custom, "missing.example.peerlan", HickoryRecordType::A)
+                .await
+                .metadata
+                .response_code,
+            ResponseCode::NXDomain
+        );
+    }
+
+    #[tokio::test]
+    async fn multiple_identifiers_use_the_network_name_as_state_directory() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let custom = Networks::load(dir.path()).unwrap();
+        let name = "example.peerlan@10-dev@team";
+        import_test_zone(&custom, name, ENTRIES, OffsetDateTime::now_utc()).await;
+
+        let path = crate::config::network_dir(dir.path())
+            .join(name)
+            .join("sync.json");
+        assert!(path.is_file());
+
+        let loaded = Networks::load(dir.path()).unwrap();
+        assert!(
+            loaded
+                .zone_for_selector(&NetworkSelector::Name(name.into()))
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn same_version_is_rejected() {
+        let fixture = fixture(OffsetDateTime::now_utc());
+        let bundle = bundle(&fixture.entries);
+        fixture
+            .custom
+            .import_bundle(&bundle, None, None, None)
+            .await
+            .unwrap();
+        assert!(
+            fixture
+                .custom
+                .import_bundle(&bundle, None, None, None)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn seed_change_requires_newer_signing_created_at() {
+        let now = OffsetDateTime::now_utc();
+        let fixture = fixture(now);
+        fixture
+            .custom
+            .import_bundle(&bundle(&fixture.entries), None, None, None)
+            .await
+            .unwrap();
+
+        let other_seed = SecretKey::from_bytes(&[2u8; 32]).public();
+        let same_time = SigningGrant::sign(
+            &fixture.root,
+            &fixture.root_key,
+            &fixture.signing_key,
+            &[EndpointEntry::new(other_seed, "new seed")],
+            false,
+            now,
+            None,
+            None,
+        )
+        .unwrap();
+        let entries = EntriesJws::sign(
+            ENTRIES,
+            now + time::Duration::seconds(1),
+            &fixture.root,
+            &same_time,
+            &fixture.signing_key,
+        )
+        .unwrap();
+        assert!(
+            fixture
+                .custom
+                .import_bundle(&bundle(&entries), None, None, None)
+                .await
+                .is_err(),
+            "same created_at with a new seed list must be rejected"
+        );
+
+        let newer = SigningGrant::sign(
+            &fixture.root,
+            &fixture.root_key,
+            &fixture.signing_key,
+            &[EndpointEntry::new(other_seed, "new seed")],
+            false,
+            now + time::Duration::milliseconds(1),
+            None,
+            None,
+        )
+        .unwrap();
+        let entries = EntriesJws::sign(
+            ENTRIES,
+            now + time::Duration::seconds(2),
+            &fixture.root,
+            &newer,
+            &fixture.signing_key,
+        )
+        .unwrap();
+        fixture
+            .custom
+            .import_bundle(&bundle(&entries), None, None, None)
+            .await
+            .unwrap();
+        let info = fixture.custom.zone_info(fixture.root.kid).unwrap();
+        assert_eq!(info.seeds, vec![EndpointEntry::new(other_seed, "new seed")]);
+    }
+
+    #[tokio::test]
+    async fn expired_bundle_imports_for_bootstrap_but_is_not_usable() {
+        let now = OffsetDateTime::now_utc();
+        let dir = tempfile::TempDir::new().unwrap();
+        let custom = Networks::load(dir.path()).unwrap();
+        let root_key = SecretKey::generate();
+        let signing_key = SecretKey::generate();
+        let root = RootGrant::generate("example.peerlan", None, None, &root_key).unwrap();
+        let signing = SigningGrant::sign(
+            &root,
+            &root_key,
+            &signing_key,
+            &[EndpointEntry::new(
+                SecretKey::from_bytes(&[3u8; 32]).public(),
+                "seed",
+            )],
+            false,
+            now - time::Duration::hours(2),
+            None,
+            Some(now - time::Duration::hours(1)),
+        )
+        .unwrap();
+        let entries = EntriesJws::sign(
+            ENTRIES,
+            now - time::Duration::hours(2),
+            &root,
+            &signing,
+            &signing_key,
+        )
+        .unwrap();
+        let outcome = custom
+            .import_bundle(&bundle(&entries), None, None, None)
+            .await
+            .unwrap();
+        assert!(!outcome.usable);
+        let info = custom.zone_info(root.kid).unwrap();
+        assert!(!info.usable);
+        assert_eq!(info.seeds.len(), 1);
+        // Sanity: the cached entries still exist for their seeds/high-water.
+        assert!(info.entries_version.is_some());
+    }
+
+    #[tokio::test]
+    async fn custom_names_answer_records_and_follow_endpoint_values() {
+        use crate::dns::{DnsUpstreams, handle_dns_payload_with_custom};
+        use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
+        use hickory_proto::rr::{Name, RData, RecordType as HickoryRecordType};
+
+        let fixture = fixture(OffsetDateTime::now_utc());
+        fixture
+            .custom
+            .import_bundle(&bundle(&fixture.entries), None, None, None)
+            .await
+            .unwrap();
+        let registry = Arc::new(crate::mapping::Registry::new());
+        let upstreams = Arc::new(DnsUpstreams::new());
+
+        async fn query(
+            custom: &Arc<Networks>,
+            registry: &Arc<crate::mapping::Registry>,
+            upstreams: &Arc<DnsUpstreams>,
+            name: &str,
+            qtype: HickoryRecordType,
+        ) -> Message {
+            let mut msg = Message::new(0, MessageType::Query, OpCode::Query);
+            msg.metadata.recursion_desired = true;
+            msg.add_query(Query::query(
+                Name::from_ascii(format!("{name}.")).unwrap(),
+                qtype,
+            ));
+            let response = handle_dns_payload_with_custom(
+                registry,
+                upstreams,
+                Some(custom),
+                &msg.to_vec().unwrap(),
+            )
+            .await
+            .unwrap();
+            Message::from_vec(&response).unwrap()
+        }
+
+        let a = query(
+            &fixture.custom,
+            &registry,
+            &upstreams,
+            "example.peerlan",
+            HickoryRecordType::A,
+        )
+        .await;
+        assert_eq!(a.metadata.response_code, ResponseCode::NoError);
+        assert!(matches!(
+            a.answers.first().map(|record| &record.data),
+            Some(RData::A(ip)) if ip.0.to_string() == "192.0.2.10"
+        ));
+
+        let cname = query(
+            &fixture.custom,
+            &registry,
+            &upstreams,
+            "www.example.peerlan",
+            HickoryRecordType::A,
+        )
+        .await;
+        assert!(matches!(
+            cname.answers.first().map(|record| &record.data),
+            Some(RData::CNAME(name)) if name.0.to_string() == "example.peerlan."
+        ));
+
+        // Multiple AAAA records form one RRset and are returned together.
+        let multi = query(
+            &fixture.custom,
+            &registry,
+            &upstreams,
+            "multi.example.peerlan",
+            HickoryRecordType::AAAA,
+        )
+        .await;
+        let mut ips: Vec<String> = multi
+            .answers
+            .iter()
+            .filter_map(|record| match &record.data {
+                RData::AAAA(ip) => Some(ip.0.to_string()),
+                _ => None,
+            })
+            .collect();
+        ips.sort();
+        assert_eq!(ips, vec!["2001:db8::20", "2001:db8::21"]);
+
+        // An EndpointID in an AAAA value resolves to the overlay address.
+        let peer = SecretKey::from_bytes(&[11u8; 32]).public();
+        let dns_yaml = format!(
+            "records:\n  - name: peer.example.peerlan\n    type: AAAA\n    ttl: 60\n    value: {}\n",
+            peer.to_z32()
+        );
+        let entries = EntriesJws::sign(
+            &dns_yaml,
+            OffsetDateTime::now_utc() + time::Duration::seconds(1),
+            &fixture.root,
+            &fixture.signing,
+            &fixture.signing_key,
+        )
+        .unwrap();
+        fixture
+            .custom
+            .import_bundle(&entries.jws, None, None, None)
+            .await
+            .unwrap();
+        let peer_answer = query(
+            &fixture.custom,
+            &registry,
+            &upstreams,
+            "peer.example.peerlan",
+            HickoryRecordType::AAAA,
+        )
+        .await;
+        assert!(matches!(
+            peer_answer.answers.first().map(|record| &record.data),
+            Some(RData::AAAA(ip)) if ip.0 == crate::mapping::Registry::derive_ip(peer)
+        ));
+        assert_eq!(
+            fixture
+                .custom
+                .resolve_endpoint_by_name("peer.example.peerlan"),
+            Some(peer)
+        );
+    }
+
+    #[tokio::test]
+    async fn newer_signing_grant_resets_entries_version_sequence() {
+        let now = OffsetDateTime::now_utc();
+        let fixture = fixture(now);
+        // Simulate a compromised key publishing a far-future entries version.
+        let future = EntriesJws::sign(
+            ENTRIES,
+            now + time::Duration::days(3650),
+            &fixture.root,
+            &fixture.signing,
+            &fixture.signing_key,
+        )
+        .unwrap();
+        fixture
+            .custom
+            .import_bundle(&bundle(&future), None, None, None)
+            .await
+            .unwrap();
+
+        let new_key = SecretKey::generate();
+        let newer = SigningGrant::sign(
+            &fixture.root,
+            &fixture.root_key,
+            &new_key,
+            &[EndpointEntry::new(
+                SecretKey::from_bytes(&[5u8; 32]).public(),
+                "seed",
+            )],
+            false,
+            now + time::Duration::seconds(1),
+            None,
+            None,
+        )
+        .unwrap();
+        let recovered = EntriesJws::sign(
+            ENTRIES,
+            now + time::Duration::seconds(1),
+            &fixture.root,
+            &newer,
+            &new_key,
+        )
+        .unwrap();
+        fixture
+            .custom
+            .import_bundle(&bundle(&recovered), None, None, None)
+            .await
+            .unwrap();
+        let info = fixture.custom.zone_info(fixture.root.kid).unwrap();
+        assert_eq!(
+            info.entries_version,
+            Some(format_time(recovered.version).unwrap())
+        );
+        assert_eq!(
+            info.seeds,
+            vec![EndpointEntry::new(
+                SecretKey::from_bytes(&[5u8; 32]).public(),
+                "seed"
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn signing_high_water_blocks_old_key() {
+        let now = OffsetDateTime::now_utc();
+        let fixture = fixture(now);
+        fixture
+            .custom
+            .import_bundle(&bundle(&fixture.entries), None, None, None)
+            .await
+            .unwrap();
+
+        let new_key = SecretKey::generate();
+        let newer = SigningGrant::sign(
+            &fixture.root,
+            &fixture.root_key,
+            &new_key,
+            &[EndpointEntry::new(
+                SecretKey::from_bytes(&[4u8; 32]).public(),
+                "seed",
+            )],
+            false,
+            now + time::Duration::seconds(1),
+            None,
+            None,
+        )
+        .unwrap();
+        let entries = EntriesJws::sign(
+            ENTRIES,
+            now + time::Duration::seconds(2),
+            &fixture.root,
+            &newer,
+            &new_key,
+        )
+        .unwrap();
+        fixture
+            .custom
+            .import_bundle(&bundle(&entries), None, None, None)
+            .await
+            .unwrap();
+
+        // Replaying the old key with a newer entries version is still rejected.
+        let old_newer = EntriesJws::sign(
+            ENTRIES,
+            now + time::Duration::seconds(3),
+            &fixture.root,
+            &fixture.signing,
+            &fixture.signing_key,
+        )
+        .unwrap();
+        assert!(
+            fixture
+                .custom
+                .import_bundle(&bundle(&old_newer), None, None, None)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn members_and_dns_snapshots_are_stored_together() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let custom = Networks::load(dir.path()).unwrap();
+        let root_key = SecretKey::generate();
+        let signing_key = SecretKey::generate();
+        let member = SecretKey::from_bytes(&[7u8; 32]).public();
+        let other = SecretKey::from_bytes(&[9u8; 32]).public();
+        let seed = SecretKey::from_bytes(&[8u8; 32]).public();
+        let now = OffsetDateTime::now_utc();
+        let root = RootGrant::generate("example.com", None, None, &root_key).unwrap();
+        let signing = SigningGrant::sign(
+            &root,
+            &root_key,
+            &signing_key,
+            &[EndpointEntry::new(seed, "seed")],
+            false,
+            now,
+            None,
+            None,
+        )
+        .unwrap();
+        let members_yaml = format!(
+            "members:\n  - endpoint: {}\n    description: Alice\n  - endpoint: {}\n    description: Bob\n",
+            member.to_z32(),
+            other.to_z32()
+        );
+        let members = MembersJws::sign(&members_yaml, now, &signing, &signing_key).unwrap();
+        let dns_yaml = format!(
+            "records:\n  - name: alice.example.com\n    type: AAAA\n    ttl: 60\n    value: {}\n",
+            member.to_z32()
+        );
+        let entries = EntriesJws::sign(&dns_yaml, now, &root, &signing, &signing_key).unwrap();
+
+        let outcome = custom
+            .import_bundle(&entries.jws, Some(&members.jws), None, None)
+            .await
+            .unwrap();
+        assert!(outcome.full_state);
+        assert_eq!(outcome.member_count, 3);
+        assert_eq!(outcome.seeds.len(), 1);
+
+        let info = custom.zone_info(root.kid).unwrap();
+        assert!(info.full_state);
+        assert_eq!(info.member_count, 3);
+        assert_eq!(info.members_version, Some(format_time(now).unwrap()));
+
+        let members_yaml = custom.export_members_yaml(root.kid).unwrap();
+        assert!(members_yaml.contains("members:"));
+        let dns_yaml = custom.export_entries_yaml(root.kid).unwrap();
+        assert!(dns_yaml.contains("records:"));
+
+        let full = custom.export_invite(root.kid, seed).unwrap();
+        assert_eq!(full.lines().count(), 2);
+        assert!(full.ends_with('\n'));
+        let server = custom.export_invite(root.kid, member).unwrap();
+        assert_eq!(server.lines().count(), 2);
+        let client = custom.export_invite(root.kid, other).unwrap();
+        assert_eq!(client.lines().count(), 1);
+        assert!(client.ends_with('\n'));
+    }
+
+    #[tokio::test]
+    async fn inconsistent_members_and_dns_pair_is_rejected() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let custom = Networks::load(dir.path()).unwrap();
+        let root_key = SecretKey::generate();
+        let signing_key = SecretKey::generate();
+        let member = SecretKey::from_bytes(&[7u8; 32]).public();
+        let now = OffsetDateTime::now_utc();
+        let root = RootGrant::generate("example.com", None, None, &root_key).unwrap();
+        let signing = SigningGrant::sign(
+            &root,
+            &root_key,
+            &signing_key,
+            &[EndpointEntry::new(
+                SecretKey::from_bytes(&[8u8; 32]).public(),
+                "seed",
+            )],
+            false,
+            now,
+            None,
+            None,
+        )
+        .unwrap();
+        let members = MembersJws::sign("members: []\n", now, &signing, &signing_key).unwrap();
+        let dns_yaml = format!(
+            "records:\n  - name: alice.example.com\n    type: AAAA\n    ttl: 60\n    value: {}\n",
+            member.to_z32()
+        );
+        let entries = EntriesJws::sign(&dns_yaml, now, &root, &signing, &signing_key).unwrap();
+
+        assert!(
+            custom
+                .import_bundle(&entries.jws, Some(&members.jws), None, None)
+                .await
+                .is_err()
+        );
+    }
+}

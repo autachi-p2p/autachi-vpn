@@ -1,0 +1,56 @@
+[package]
+name = "peerlan-mobile"
+version.workspace = true
+edition.workspace = true
+description = "Mobile (KMP) UniFFI wrapper around the PeerLAN core"
+publish = false
+
+[lib]
+name = "peerlan_mobile"
+# `cdylib` is the Android JNI artifact (`libpeerlan_mobile.so`); `lib` lets the
+# host build produce a normal library for UniFFI library-mode bindgen and lets
+# the `uniffi-bindgen` bin resolve.  The iOS static library is built with
+# `cargo rustc --crate-type staticlib` (see app-ios/scripts/build-peerlan-mobile.sh):
+# iOS cannot link dylibs, so the `cdylib` artifact would fail on device.
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+# The PeerLAN core.  Mobile never touches the desktop-only surface (service
+# install, OS DNS config); those are no-ops / cfg'd out on Android.
+peerlan = { path = "../peerlan" }
+# EndpointId parsing for `node_ipv6()`.
+iroh = { workspace = true }
+# Proc-macro / library-mode UniFFI: no UDL file, no build.rs scaffolding.
+# `cli` pulls in `uniffi_bindgen_main` for the tiny bindgen bin target.
+uniffi = { version = "0.32", features = ["cli"] }
+
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "registry"] }
+
+# Android JNI bridge that hands the JavaVM + app Context to ndk-context (so
+# iroh-dns can read the system DNS servers over JNI).  Our `.so` is loaded by
+# JNA (UniFFI), which does not register JNI native methods; Kotlin's
+# VpnNative.init calls System.loadLibrary and then this init once.
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-context = "0.1"
+jni = "0.22"
+# Tracing layer that writes to Android's logcat (app stderr is not reliably
+# captured on all devices, so stderr-based logging is not enough for
+# on-device diagnostics).
+tracing-android = "0.2"
+
+[[bin]]
+# Library-mode bindgen entry point: `cargo run -p peerlan-mobile --bin uniffi-bindgen
+# -- generate --library <path to cdylib/lib> --language kotlin --out-dir <dir>`.
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[lints]
+workspace = true

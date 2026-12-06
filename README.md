@@ -1,0 +1,388 @@
+# PeerLAN
+
+**PeerLAN** creates a peer-to-peer IPv6 VPN with a stateful firewall and
+virtual networks for access-rights management. Connect to other computers as if they were on your local LAN.
+
+## Features
+
+- **Peer-to-peer IPv6 VPN** — every node gets a stable IPv6 address in
+  `0200::/8`, derived from its public key (EndpointID). Traffic flows directly
+  between peers. Relays by default only help with hole-punching. Relay forwarding of
+  application data is opt-in per custom relay set and is never used for the default n0 relays.
+- **Decentralized** — care was taken to not depend on third-party services as much as possible and to allow easily self-hostable alternatives.
+  Only an Iroh relay must exist.
+  You can use the n0 provided default relay or self-host your own.
+  Apart from that, member management and DNS entry management is decentralized and synchronized directly between the peers.
+  Updates can be triggered from any seed or server member.
+  There is no central coordinator and everything is designed to be redundant.
+  Note: Within your LAN, mDNS is used, so discovery and state update works even without Internet access (though limited to your LAN of course).
+- **Minimal power consumption** — the mobile app only opens connections on demand and stays completely offline otherwise, except when it serves a network as a DNS-listed server.
+  Even the Iroh relay connection is closed, so there is no battery drain in the background.
+- **Virtual networks** — the VPN is split into virtual networks.
+  Peers must be members of the same network in order to allow communication.
+  A signing grant (certificate and private key) is required in order to edit/sign the members list.
+- **DNS** — each network defines which domain belongs to it (e.g. mymesh.peerlan).
+  You manage all DNS entries for that domain (e.g. phone.mymesh.peerlan points to your phone) via the signing grant.
+  The network name may carry `@`-separated identifiers (e.g. mymesh.peerlan@10-dev) so overlapping networks can share a domain.
+  Only members which have a DNS name (usually an AAAA record) are reachable by other members.
+  Members without a DNS entry can't be connected to and they also don't get any information about the members list.
+  Such client-only members only know about the reachable servers in the VPN, but they're invisible to other client-only members.
+- **Firewall rules** — expose no ports, all ports, or specific
+  ports/ranges/protocols to members of selected networks. Outbound
+  connections are tracked, so replies are allowed without exposing anything.
+- **Loopback service proxying** — mark an exposed port with `/localhost_v4` or
+  `/localhost_v6` to reach a service that only listens on `127.0.0.1` or
+  `::1`, both from peers and locally via the node's overlay address.
+  This way you can more easily expose services only to yourself and trusted networks,
+  but not your LAN/WiFi.
+- **Encrypted transport** — iroh QUIC with node-ID authentication and
+  end-to-end encryption; hole punching for NAT traversal.
+- **Discovery** — mDNS on the LAN and n0 DNS on the internet, plus custom
+  relay sets for fully private meshes.
+- **Router role** — forward selected IPv6 ranges for members of selected
+  networks.
+- **DoH/DoT upstream** — optionally you can enable forwarding of all DNS queries
+  through DoH/DoT upstreams, replacing the default DNS in your operating system.
+
+## Architecture
+
+Every node has a mesh address in `0200::/8`, derived from its iroh key. The
+OS routes that prefix into PeerLAN's TUN device, so apps reach peers over
+plain IPv6:
+
+```
+ sending node                                          receiving node
+ app → OS → TUN → PeerLAN ══ QUIC datagrams (iroh) ══▶ PeerLAN → TUN → OS → app
+                    │        direct or via relay         │
+                    └ resolver, peer lookup              └ firewall, conntrack
+```
+
+PeerLAN answers DNS for trusted network names itself, picks the peer for each
+packet by its destination address and sends it as a QUIC datagram. The
+receiver checks the packet against its firewall before it reaches the OS. See
+[doc/arch.md](doc/arch.md) for details.
+
+## Quick start
+
+The example uses Linux; the config directory table below lists the macOS and
+Windows paths.
+
+### 1. Install the daemon and get the node identity
+
+Install the service once. The daemon generates the node key on first start, and
+`install` grants the invoking sudo user operator access so every later command
+runs without sudo:
+
+```bash
+sudo peerlan install
+peerlan info
+```
+
+If the install was not run through `sudo` from a user shell, grant the operator
+explicitly once:
+
+```bash
+sudo peerlan operator set <user>
+```
+
+`peerlan info` prints the EndpointID and overlay IPv6 address. The seed node's
+EndpointID is part of the root-signed signing grant, so use it in
+`network.yaml`.
+
+The system config directory contains a `config/` folder for the operator's
+transport settings and a `state/` folder owned by the daemon. The daemon's
+control socket is open to local reads; mutations require root or the configured
+operator.
+
+| Platform | Directory |
+|------|-------|
+| Linux | `/etc/peerlan/` |
+| macOS | `/Library/Application Support/peerlan/` |
+| Windows | `%ProgramData%\peerlan\` |
+
+`--config DIR` and `PEERLAN_CONFIG_DIR` override the base directory. The daemon
+reads `DIR/config/config.yaml` and writes `DIR/state/`.
+
+### 2. Create the root-signed network
+
+Create `network.yaml` with the network name (its DNS domain plus optional
+`@`-separated identifiers), seeds, DNS entries and members:
+
+```yaml
+domain: mymesh.peerlan
+open: false
+seeds:
+  - endpoint: <seed-endpoint-id-z32>
+    description: Seed server
+dns:
+  - name: server.mymesh.peerlan
+    value: <seed-endpoint-id-z32>
+members:
+  - endpoint: <member-endpoint-id-z32>
+    description: Alice's laptop
+```
+
+At least one seed is required. Every seed and member needs a description.
+Seeds are implicit members. `type` defaults to `AAAA` and `ttl` to 3600, so
+most DNS records only need `name` and `value`.
+
+The `domain` field is the full network name. Append `@`-separated identifiers
+to run multiple overlapping networks on the same DNS domain, e.g.
+`domain: mymesh.peerlan@10-dev@team`; see
+[Network names and DNS domains](doc/custom-dns.md#network-names-and-dns-domains).
+
+Create the root and signing keys, then import the initial state. The one-step
+shortcut is:
+
+```bash
+peerlan network create network.yaml
+```
+
+By default the root and signing keys are stored in the daemon state
+(`<config dir>/state/network/mymesh.peerlan/`) and reused by later commands;
+back up `root.json`. Keeping the root offline, running the steps individually
+and importing existing keys are described in
+[Commands](doc/custom-dns.md#commands).
+
+### 3. Publish the initial members and DNS state
+
+Sign and import the contents of `network.yaml` (with `network create` this
+already happened):
+
+```bash
+peerlan network import network.yaml
+```
+
+Import only stores the signed state. A running node keeps it in sync
+automatically; there is no post-import one-shot sync.
+
+By default the import signs with the signing key in daemon state;
+`--signing <file>` uses a signing file from another node instead.
+
+### 4. Configure transport and load packet policy
+
+`config.yaml` only contains endpoint/discovery settings. Edit it as root and
+restart the service when it changes. Unknown keys are ignored with a warning
+(never a fatal error), so a newer config doesn't strand an older daemon. Legacy
+`firewall` / `routed_networks` / `routes` keys are warned about and ignored;
+use the policy commands below.
+
+```bash
+sudo mkdir -p /etc/peerlan/config
+sudo vi /etc/peerlan/config/config.yaml
+```
+
+```yaml
+# Optional strict DNS mode: forward every query outside trusted roots to
+# these servers, tried in order.
+dns_upstreams:
+  - "https://dns.quad9.net/dns-query"
+  - "https://cloudflare-dns.com/dns-query"
+  - "tls://1.1.1.1"
+```
+
+Firewall and routing rules are daemon-owned state and apply live, without a
+restart:
+
+```bash
+peerlan firewall load ./firewall.yaml
+peerlan route load ./routes.yaml
+peerlan firewall dump --out ./firewall-current.yaml
+peerlan route dump --out ./routes-current.yaml
+peerlan firewall load --empty   # clear all exposed ports
+```
+
+`firewall.yaml` keeps the familiar rule shape:
+
+```yaml
+firewall:
+  - ports: all
+    networks:
+      - "<root-kid-or-network-name>"
+  - ports:
+      - 22
+      - 443/tcp
+    networks: all
+```
+
+`routes.yaml` carries both the router role and client-side routes:
+
+```yaml
+routed_networks:
+  - "<root-kid-or-network-name>"
+routes:
+  - router: "router.mymesh.peerlan"
+    ranges:
+      - "2001:db8::/32"
+```
+
+Port exposure is per firewall rule, so the same machine can be fully exposed
+on one network and only serve one application on another. Exposed ports are
+the inbound side only; outbound connections always work and their replies are
+tracked. A service bound to loopback needs `/localhost_v4` or
+`/localhost_v6` — see
+[Exposing Loopback-Only Services](doc/networking.md#exposing-loopback-only-services).
+
+### 5. Service management
+
+The service is already installed. The remaining root-only operations are:
+
+```bash
+sudo peerlan uninstall          # stop and remove the service
+sudo peerlan uninstall --purge  # also delete the system config directory
+sudo peerlan serve              # foreground daemon (debugging)
+```
+
+To keep the five-second outer-QUIC path/MTU/loss statistics in journald,
+reinstall with `sudo peerlan uninstall && sudo peerlan install --connection-stats`.
+On Linux the flag adds `PEERLAN_CONNECTION_STATS=1` to the systemd unit; follow
+the output with `journalctl -u peerlan -f | grep 'QUIC stats'`.
+
+For debugging, or where no service manager is available, run PeerLAN in the
+foreground instead. After changing `config.yaml`, restart the service:
+
+- Linux: `sudo systemctl restart peerlan`
+- macOS: `sudo launchctl kickstart -k system/com.ensody.peerlan`
+- Windows: `sc stop peerlan && sc start peerlan` (elevated prompt)
+
+### 6. Import an invite
+
+A seed or DNS-listed server gets a full invite (DNS and members) while an
+ordinary client gets a DNS-only invite.
+
+```bash
+peerlan network import ./server.invite
+peerlan network import ./client.invite
+```
+
+The first import of a root prints its network name, its DNS domain, the open
+flag and validity, and asks for confirmation. `-y` skips the prompt but still
+prints the warning.
+
+The mobile apps have the same flow in the **Networks** section via **Join
+network**: join from the clipboard, from an invite file, or directly by
+entering a root key ID/network name and the EndpointID of a node that already
+trusts the network. Joined networks show their name and can be refreshed or
+removed. The node's own EndpointID is shown with a **Copy** button for adding
+it as a member.
+
+A seed or DNS-listed server can also export and re-sign editable state; see
+[Exporting](doc/custom-dns.md#exporting).
+
+### 7. Connect
+
+On machine A, run any service that listens on IPv6, for example:
+
+```bash
+python3 -m http.server --bind :: 8080
+```
+
+From machine B, resolve a name from the signed DNS snapshot and connect:
+
+```bash
+curl -6 "http://server.mymesh.peerlan:8080/"
+```
+
+PeerLAN uses IPv6 exclusively, so use `-6`/`ping6`/`nc -6`:
+
+```bash
+dig server.mymesh.peerlan AAAA
+resolvectl query server.mymesh.peerlan   # Linux with systemd-resolved
+ping6 server.mymesh.peerlan
+```
+
+A trusted root takes over its full DNS domain: every name below it is
+answered by PeerLAN from the signed snapshot, which [sync](doc/sync.md) keeps
+current.
+
+### 8. Show node information
+
+```console
+peerlan info
+```
+
+`peerlan info` prints the EndpointID and overlay IPv6, followed by the same
+trusted-network list as `peerlan network list`.
+
+## More details
+
+- [Architecture](doc/arch.md) — components, packet flow and configuration
+  reference.
+- [Networking details](doc/networking.md) — overlay addressing, firewall,
+  router role (subnet routing), loopback proxy and connection management.
+- [Root-signed networks](doc/custom-dns.md) — trust chain, network names,
+  `network.yaml`, the `peerlan network` commands and invites.
+- [Network sync](doc/sync.md) — how members and DNS snapshots reach every
+  node.
+- [DNS setup and troubleshooting](doc/dns-setup.md) — split DNS per platform,
+  strict mode (`dns_upstreams`), manual Linux setup and cleanup.
+- [Security model](doc/security.md)
+- [Testing limitations](doc/testing-limitations.md)
+
+## Identity and key
+
+The node key is `<config dir>/state/secret.key` (mode 0600). It is generated by
+the daemon on first start and defines the EndpointID and all overlay addresses.
+`peerlan info` prints the public identity. Keep the key secret and back it up;
+deleting it creates a new identity.
+
+Identity reset is deliberate root maintenance: stop the service, remove
+`state/secret.key`, and start the service again. There is no `peerlan key`
+subcommand.
+
+## Environment variables
+
+- `RUST_LOG` — log filter, e.g. `peerlan=debug`,
+  `peerlan::protocol=trace,peerlan=info`. Defaults to `debug` in debug builds and
+  `info` in release builds.
+- `PEERLAN_CONFIG_DIR` — default config directory when `--config` is not given.
+
+## Troubleshooting
+
+### "ERROR: PeerLAN must be run as root"
+
+Only the daemon, install/uninstall and DNS cleanup require root. TUN device
+creation needs elevated privileges; the system service already runs as root.
+In foreground mode use `sudo`:
+
+```bash
+sudo peerlan serve
+```
+
+### "Failed to create TUN device"
+
+The daemon needs root (Administrator on Windows) to open a TUN device. On
+Linux the kernel also needs `/dev/net/tun`; if it is missing, run
+`sudo modprobe tun`. Inside a container, pass the device and the capability
+through, e.g. `--device /dev/net/tun --cap-add NET_ADMIN` for Docker.
+
+### Trusted domains do not resolve
+
+See [DNS troubleshooting](doc/dns-setup.md#troubleshooting).
+
+### No connection to a peer
+
+1. Ensure both nodes are members of the same trusted network.
+2. Check the logs (`RUST_LOG=peerlan=debug` for release builds).
+3. Verify the firewall rule selects the right network and port.
+4. Allow UDP in firewalls; QUIC uses UDP.
+5. Check that the relay servers (or your custom relay sets) are reachable.
+6. For a server behind NAT, configure `forwarded_port` and a router port
+   forward.
+
+### Performance issues
+
+- Check whether a direct connection was established instead of a relay
+  (`RUST_LOG=peerlan::protocol=debug`).
+- The default MTU is 1280 bytes (the IPv6 minimum link MTU) and can be changed
+  in `config.yaml`.
+- Use `RUST_LOG=peerlan=trace` for very detailed packet logging.
+
+## Development
+
+```bash
+cargo test
+cargo doc --open --no-deps
+```
+
+See [More details](#more-details) for the full documentation.

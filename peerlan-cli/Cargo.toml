@@ -1,0 +1,25 @@
+[package]
+name = "peerlan-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "peerlan"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap = { version = "4", features = ["derive"] }
+iroh.workspace = true
+nix = { version = "0.31", features = ["user"] }
+peerlan = { path = "../peerlan" }
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[lints]
+workspace = true

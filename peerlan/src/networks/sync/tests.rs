@@ -1,0 +1,587 @@
+use super::protocol::{Fetch, FetchResponse, SyncReject};
+use super::session::fetch_response;
+use super::*;
+use crate::networks::{EndpointEntry, EntriesJws, MembersJws, RootGrant, SigningGrant};
+use iroh::address_lookup::EndpointData;
+use iroh::address_lookup::memory::MemoryLookup;
+use iroh::endpoint::RelayMode;
+use iroh::endpoint::presets::Minimal;
+use iroh::endpoint_info::EndpointInfo;
+use iroh::{Endpoint, SecretKey, TransportAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use time::OffsetDateTime;
+
+/// One signed network with its keys.
+struct TestNetwork {
+    name: String,
+    root_key: SecretKey,
+    signing_key: SecretKey,
+    root: RootGrant,
+    signing: SigningGrant,
+}
+
+impl TestNetwork {
+    fn new(name: &str, seeds: &[EndpointId], created_at: OffsetDateTime) -> Self {
+        let root_key = SecretKey::generate();
+        let root = RootGrant::generate(name, None, None, &root_key).unwrap();
+        let signing_key = SecretKey::generate();
+        let signing = sign_grant(&root, &root_key, &signing_key, seeds, created_at);
+        Self {
+            name: name.into(),
+            root_key,
+            signing_key,
+            root,
+            signing,
+        }
+    }
+
+    /// Re-signs the network with a new signing grant (e.g. new seeds).
+    fn regrant(&mut self, seeds: &[EndpointId], created_at: OffsetDateTime) {
+        self.signing = sign_grant(
+            &self.root,
+            &self.root_key,
+            &self.signing_key,
+            seeds,
+            created_at,
+        );
+    }
+
+    /// DNS entries; `servers` become DNS-listed servers via AAAA records.
+    fn entries(&self, version: OffsetDateTime, servers: &[EndpointId]) -> EntriesJws {
+        let domain = self.root.scope.domain.clone();
+        let mut yaml = format!(
+            "records:\n  - name: {domain}\n    type: A\n    ttl: 60\n    value: 192.0.2.10\n"
+        );
+        for (index, server) in servers.iter().enumerate() {
+            yaml.push_str(&format!(
+                "  - name: s{index}.{domain}\n    type: AAAA\n    ttl: 60\n    value: {}\n",
+                server.to_z32()
+            ));
+        }
+        EntriesJws::sign(&yaml, version, &self.root, &self.signing, &self.signing_key).unwrap()
+    }
+
+    fn members(&self, version: OffsetDateTime, members: &[EndpointId]) -> MembersJws {
+        let entries = members
+            .iter()
+            .map(|member| EndpointEntry::new(*member, "member"))
+            .collect();
+        MembersJws::sign_entries(entries, version, &self.signing, &self.signing_key).unwrap()
+    }
+}
+
+fn sign_grant(
+    root: &RootGrant,
+    root_key: &SecretKey,
+    signing_key: &SecretKey,
+    seeds: &[EndpointId],
+    created_at: OffsetDateTime,
+) -> SigningGrant {
+    let seeds: Vec<EndpointEntry> = seeds
+        .iter()
+        .map(|seed| EndpointEntry::new(*seed, "seed"))
+        .collect();
+    SigningGrant::sign(
+        root,
+        root_key,
+        signing_key,
+        &seeds,
+        false,
+        created_at,
+        None,
+        None,
+    )
+    .unwrap()
+}
+
+/// A test node with its own trust store and endpoint.
+struct Node {
+    key: SecretKey,
+    id: EndpointId,
+    networks: Arc<Networks>,
+    endpoint: Option<Endpoint>,
+    lookup: MemoryLookup,
+    accepted: Arc<AtomicUsize>,
+    shutdown: CancellationToken,
+    _dir: tempfile::TempDir,
+}
+
+impl Node {
+    fn new() -> Self {
+        let key = SecretKey::generate();
+        let dir = tempfile::TempDir::new().unwrap();
+        Self {
+            id: key.public(),
+            key,
+            networks: Networks::load(dir.path()).unwrap(),
+            endpoint: None,
+            lookup: MemoryLookup::new(),
+            accepted: Arc::new(AtomicUsize::new(0)),
+            shutdown: CancellationToken::new(),
+            _dir: dir,
+        }
+    }
+
+    async fn import(&self, entries: &EntriesJws, members: Option<&MembersJws>) -> Arc<Zone> {
+        self.networks
+            .import_bundle(
+                &entries.jws,
+                members.map(|members| members.jws.as_str()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        self.networks.zone(entries.signing.root.kid).unwrap()
+    }
+
+    /// Binds the endpoint and accepts sync connections. With `manager` the
+    /// node also runs its own sync manager.
+    async fn start(&mut self, manager: bool) {
+        let endpoint = Endpoint::builder(Minimal)
+            .secret_key(self.key.clone())
+            .relay_mode(RelayMode::Disabled)
+            .address_lookup(self.lookup.clone())
+            .bind()
+            .await
+            .unwrap();
+        self.networks.attach_endpoint(
+            Arc::new(endpoint.clone()),
+            self.id,
+            crate::policy::AlpnState::new(false),
+        );
+        if manager {
+            self.networks.spawn_sync_tasks(self.shutdown.clone());
+        }
+        let networks = self.networks.clone();
+        let accepted = self.accepted.clone();
+        let accept_endpoint = endpoint.clone();
+        tokio::spawn(async move {
+            while let Some(incoming) = accept_endpoint.accept().await {
+                let Ok(conn) = incoming.await else {
+                    continue;
+                };
+                if conn.alpn() == super::super::NETWORK_SYNC_ALPN {
+                    accepted.fetch_add(1, Ordering::SeqCst);
+                    let networks = networks.clone();
+                    tokio::spawn(async move {
+                        let _ = networks.handle_sync_connection(conn).await;
+                    });
+                }
+            }
+        });
+        self.endpoint = Some(endpoint);
+    }
+
+    fn knows(&self, other: &Node) {
+        let endpoint = other.endpoint.as_ref().expect("start the node first");
+        self.lookup.set_endpoint_info(EndpointInfo::from_parts(
+            other.id,
+            EndpointData::from_iter(local_addrs(endpoint)),
+        ));
+    }
+
+    async fn stop(self) {
+        self.shutdown.cancel();
+        if let Some(endpoint) = self.endpoint {
+            endpoint.close().await;
+        }
+    }
+}
+
+fn local_addrs(endpoint: &Endpoint) -> Vec<TransportAddr> {
+    endpoint
+        .bound_sockets()
+        .into_iter()
+        .map(|addr| match addr {
+            SocketAddr::V4(v4) => TransportAddr::Ip(SocketAddr::V4(SocketAddrV4::new(
+                Ipv4Addr::LOCALHOST,
+                v4.port(),
+            ))),
+            SocketAddr::V6(v6) => TransportAddr::Ip(SocketAddr::V6(SocketAddrV6::new(
+                Ipv6Addr::LOCALHOST,
+                v6.port(),
+                0,
+                0,
+            ))),
+        })
+        .collect()
+}
+
+async fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
+    timeout(Duration::from_secs(10), async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+fn dns_version(zone: &Zone) -> OffsetDateTime {
+    zone.read(|state| state.entries.version)
+}
+
+fn secs(base: OffsetDateTime, seconds: i64) -> OffsetDateTime {
+    base + time::Duration::seconds(seconds)
+}
+
+#[tokio::test]
+async fn fetch_network_returns_current_snapshots() {
+    let now = OffsetDateTime::now_utc();
+    let mut seed = Node::new();
+    let mut app = Node::new();
+    let network = TestNetwork::new("example.peerlan", &[seed.id, app.id], now);
+    seed.import(
+        &network.entries(secs(now, 1), &[]),
+        Some(&network.members(now, &[])),
+    )
+    .await;
+    seed.start(false).await;
+    app.start(false).await;
+    app.knows(&seed);
+
+    let fetched = app
+        .networks
+        .fetch_network(NetworkSelector::Name(network.name.clone()), seed.id)
+        .await
+        .unwrap();
+    assert!(fetched.dns.is_some());
+    assert!(fetched.members.is_some(), "a seed receives the members");
+
+    let missing = app
+        .networks
+        .fetch_network(NetworkSelector::Name("missing.peerlan".into()), seed.id)
+        .await
+        .unwrap_err();
+    assert!(
+        missing.to_string().contains("does not trust"),
+        "a rejection carries its reason: {missing:#}"
+    );
+
+    app.stop().await;
+    seed.stop().await;
+}
+
+#[tokio::test]
+async fn fetch_response_only_carries_what_the_requester_lacks_and_may_see() {
+    let now = OffsetDateTime::now_utc();
+    let mut seed = Node::new();
+    let server = SecretKey::generate().public();
+    let client = SecretKey::generate().public();
+    let stranger = SecretKey::generate().public();
+    let network = TestNetwork::new("example.peerlan", &[seed.id], now);
+    let entries = network.entries(secs(now, 1), &[server]);
+    let members = network.members(secs(now, 1), &[server, client]);
+    let zone = seed.import(&entries, Some(&members)).await;
+    seed.start(false).await;
+
+    let fetch = |have: SnapshotVersions| Fetch {
+        network: zone.fingerprint.to_hex(),
+        have,
+    };
+    let full = zone.read(ZoneState::versions);
+    // (requester, have, dns sent, members sent / rejection)
+    let tests = [
+        (server, SnapshotVersions::default(), Ok((true, true))),
+        (client, SnapshotVersions::default(), Ok((true, false))),
+        (server, full.clone(), Ok((false, false))),
+        (
+            server,
+            SnapshotVersions {
+                dns: full.dns.clone(),
+                members: None,
+            },
+            Ok((false, true)),
+        ),
+        (
+            stranger,
+            SnapshotVersions::default(),
+            Err(SyncReject::NotAuthorized),
+        ),
+    ];
+    for (requester, have, expected) in tests {
+        let response = fetch_response(&seed.networks, requester, &fetch(have.clone()));
+        let actual = match response {
+            FetchResponse::Network(data) => Ok((data.dns.is_some(), data.members.is_some())),
+            FetchResponse::Rejected(reason) => Err(reason),
+        };
+        assert_eq!(actual, expected, "requester {requester}, have {have:?}");
+    }
+    seed.stop().await;
+}
+
+#[tokio::test]
+async fn client_pulls_initial_and_later_updates() {
+    let now = OffsetDateTime::now_utc();
+    let mut seed = Node::new();
+    let mut client = Node::new();
+    let network = TestNetwork::new("example.peerlan", &[seed.id], now);
+    let members = network.members(now, &[client.id]);
+    let seed_zone = seed
+        .import(&network.entries(secs(now, 2), &[]), Some(&members))
+        .await;
+    let client_zone = client
+        .import(&network.entries(secs(now, 1), &[]), None)
+        .await;
+    seed.start(false).await;
+    client.start(true).await;
+    client.knows(&seed);
+
+    wait_for("the initial pull", || {
+        dns_version(&client_zone) == secs(now, 2)
+    })
+    .await;
+    wait_for("a live feed", || client_zone.sync_streams() == 1).await;
+
+    seed_zone
+        .apply(
+            Some(network.entries(secs(now, 3), &[])),
+            None,
+            SystemTime::now(),
+            true,
+        )
+        .unwrap();
+    seed.networks.notify_network_change();
+    wait_for("the pushed update", || {
+        dns_version(&client_zone) == secs(now, 3)
+    })
+    .await;
+    assert!(!client_zone.read(|state| state.is_full_state()));
+    assert_eq!(seed.accepted.load(Ordering::SeqCst), 1);
+
+    client.stop().await;
+    seed.stop().await;
+}
+
+#[tokio::test]
+async fn networks_share_one_connection_per_peer() {
+    let now = OffsetDateTime::now_utc();
+    let mut seed = Node::new();
+    let mut app = Node::new();
+    let network_a = TestNetwork::new("example.peerlan", &[seed.id], now);
+    let network_b = TestNetwork::new("example.peerlan@10-dev", &[seed.id], now);
+    for network in [&network_a, &network_b] {
+        seed.import(
+            &network.entries(secs(now, 2), &[]),
+            Some(&network.members(now, &[app.id])),
+        )
+        .await;
+    }
+    let app_a = app
+        .import(&network_a.entries(secs(now, 1), &[]), None)
+        .await;
+    seed.start(false).await;
+    app.start(true).await;
+    app.knows(&seed);
+    wait_for("network a", || dns_version(&app_a) == secs(now, 2)).await;
+
+    // A network added later uses the existing connection.
+    let app_b = app
+        .import(&network_b.entries(secs(now, 1), &[]), None)
+        .await;
+    wait_for("network b", || dns_version(&app_b) == secs(now, 2)).await;
+    assert_eq!(app_a.sync_streams(), 1);
+    assert_eq!(app_b.sync_streams(), 1);
+
+    // Removing a network keeps the connection for the other one.
+    app.networks.remove(app_b.fingerprint).unwrap();
+    let seed_a = seed.networks.zone(app_a.fingerprint).unwrap();
+    seed_a
+        .apply(
+            Some(network_a.entries(secs(now, 3), &[])),
+            None,
+            SystemTime::now(),
+            true,
+        )
+        .unwrap();
+    seed.networks.notify_network_change();
+    wait_for("the update after removal", || {
+        dns_version(&app_a) == secs(now, 3)
+    })
+    .await;
+    assert_eq!(
+        seed.accepted.load(Ordering::SeqCst),
+        1,
+        "all networks must share one connection"
+    );
+
+    app.stop().await;
+    seed.stop().await;
+}
+
+#[tokio::test]
+async fn server_pair_keeps_one_connection_and_syncs_both_ways() {
+    let now = OffsetDateTime::now_utc();
+    let mut a = Node::new();
+    let mut b = Node::new();
+    let network = TestNetwork::new("example.peerlan", &[a.id, b.id], now);
+    let members = network.members(now, &[]);
+    let a_zone = a
+        .import(&network.entries(secs(now, 1), &[]), Some(&members))
+        .await;
+    let b_zone = b
+        .import(&network.entries(secs(now, 1), &[]), Some(&members))
+        .await;
+    a.start(false).await;
+    b.start(false).await;
+    a.knows(&b);
+    b.knows(&a);
+    // Both select each other at the same time.
+    a.networks.spawn_sync_tasks(a.shutdown.clone());
+    b.networks.spawn_sync_tasks(b.shutdown.clone());
+    wait_for("feeds on both sides", || {
+        a_zone.sync_streams() == 1 && b_zone.sync_streams() == 1
+    })
+    .await;
+
+    a_zone
+        .apply(
+            Some(network.entries(secs(now, 2), &[])),
+            None,
+            SystemTime::now(),
+            true,
+        )
+        .unwrap();
+    a.networks.notify_network_change();
+    wait_for("a -> b", || dns_version(&b_zone) == secs(now, 2)).await;
+
+    b_zone
+        .apply(
+            Some(network.entries(secs(now, 3), &[])),
+            None,
+            SystemTime::now(),
+            true,
+        )
+        .unwrap();
+    b.networks.notify_network_change();
+    wait_for("b -> a", || dns_version(&a_zone) == secs(now, 3)).await;
+
+    // The tie-break leaves exactly one feed per side.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(a_zone.sync_streams(), 1);
+    assert_eq!(b_zone.sync_streams(), 1);
+
+    a.stop().await;
+    b.stop().await;
+}
+
+#[tokio::test]
+async fn promoted_client_receives_members_with_the_new_dns() {
+    let now = OffsetDateTime::now_utc();
+    let mut seed = Node::new();
+    let mut client = Node::new();
+    let mut network = TestNetwork::new("example.peerlan", &[seed.id], now);
+    let client_zone = client
+        .import(&network.entries(secs(now, 1), &[]), None)
+        .await;
+    // The seed's newer DNS makes the client a DNS-listed server.
+    network.regrant(&[seed.id], secs(now, 1));
+    let seed_zone = seed
+        .import(
+            &network.entries(secs(now, 2), &[client.id]),
+            Some(&network.members(secs(now, 2), &[client.id])),
+        )
+        .await;
+    seed.start(false).await;
+    client.start(true).await;
+    client.knows(&seed);
+
+    wait_for("the promotion", || {
+        client_zone.read(|state| state.is_full_state() && state.is_sync_capable(client.id))
+    })
+    .await;
+    assert_eq!(dns_version(&client_zone), dns_version(&seed_zone));
+
+    client.stop().await;
+    seed.stop().await;
+}
+
+#[tokio::test]
+async fn newer_signing_grant_wins_over_a_higher_version() {
+    let now = OffsetDateTime::now_utc();
+    let mut seed = Node::new();
+    let mut client = Node::new();
+    let mut network = TestNetwork::new("example.peerlan", &[seed.id], now);
+    let members = |network: &TestNetwork| network.members(now, &[client.id]);
+    let client_zone = client
+        .import(&network.entries(secs(now, 10), &[]), None)
+        .await;
+    network.regrant(&[seed.id], secs(now, 1));
+    let rotated = network.entries(secs(now, 5), &[]);
+    seed.import(&rotated, Some(&members(&network))).await;
+    seed.start(false).await;
+    client.start(true).await;
+    client.knows(&seed);
+
+    wait_for("the rotated grant", || {
+        client_zone.read(|state| state.entries.signing.created_at) == secs(now, 1)
+    })
+    .await;
+    assert_eq!(dns_version(&client_zone), secs(now, 5));
+
+    client.stop().await;
+    seed.stop().await;
+}
+
+#[test]
+fn mobile_refresh_is_four_hourly_with_failure_backoff() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let node = Node::new();
+    let network = TestNetwork::new("example.peerlan", &[node.id], OffsetDateTime::now_utc());
+    let zone = runtime.block_on(node.import(
+        &network.entries(OffsetDateTime::now_utc(), &[]),
+        Some(&network.members(OffsetDateTime::now_utc(), &[])),
+    ));
+    let now = SystemTime::now();
+    let mut state = zone.snapshot();
+
+    state.last_success = Some(now);
+    state.last_attempt = None;
+    assert!(!should_refresh_mobile(&state, now));
+
+    state.last_success = Some(now - MOBILE_REFRESH_AGE - Duration::from_secs(1));
+    assert!(should_refresh_mobile(&state, now));
+
+    state.last_attempt = Some(now - Duration::from_secs(60));
+    assert!(!should_refresh_mobile(&state, now));
+
+    state.last_attempt = Some(now - MOBILE_REFRESH_RETRY - Duration::from_secs(1));
+    assert!(should_refresh_mobile(&state, now));
+}
+
+#[test]
+fn client_only_role_drops_full_members() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let node = Node::new();
+    let peer = SecretKey::generate().public();
+    let network = TestNetwork::new("example.peerlan", &[peer], OffsetDateTime::now_utc());
+    let zone = runtime.block_on(node.import(
+        &network.entries(OffsetDateTime::now_utc(), &[]),
+        Some(&network.members(OffsetDateTime::now_utc(), &[])),
+    ));
+    assert!(zone.snapshot().is_full_state());
+    assert!(zone.drop_members_if_client(node.id).unwrap());
+    assert!(!zone.snapshot().is_full_state());
+    assert!(!zone.drop_members_if_client(node.id).unwrap());
+}
+
+#[test]
+fn candidates_are_seeds_and_servers_without_self() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let node = Node::new();
+    let seed = SecretKey::generate().public();
+    let server = SecretKey::generate().public();
+    let network = TestNetwork::new(
+        "example.peerlan",
+        &[node.id, seed],
+        OffsetDateTime::now_utc(),
+    );
+    let zone = runtime.block_on(node.import(
+        &network.entries(OffsetDateTime::now_utc(), &[server]),
+        Some(&network.members(OffsetDateTime::now_utc(), &[server])),
+    ));
+    let candidates = zone.read(|state| sync_candidates(state, node.id));
+    assert_eq!(candidates, BTreeSet::from([seed, server]));
+}

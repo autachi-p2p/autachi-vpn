@@ -1,0 +1,476 @@
+//! The `peerlan` command: runs the node (`serve`) and manages a running node
+//! through its control socket.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use clap::{CommandFactory, Parser, Subcommand};
+
+mod commands;
+
+/// PeerLAN: a peer-to-peer VPN on iroh.
+///
+/// `serve` runs the node, which creates a TUN device and answers DNS for the
+/// trusted network domains; the other commands talk to the running node.
+#[derive(Debug, Parser)]
+#[command(
+    name = "peerlan",
+    version,
+    disable_help_subcommand = true,
+    arg_required_else_help = true
+)]
+struct Cli {
+    /// Config directory containing config/config.yaml and state/
+    #[arg(long = "config", value_name = "DIR", global = true)]
+    config: Option<String>,
+
+    /// Remove the split-DNS settings for trusted network domains (e.g. after
+    /// a crash)
+    #[arg(long)]
+    cleanup_dns: bool,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run the node in the foreground: TUN device, resolver and mesh connections
+    ///
+    /// Discovery, relays, DNS upstreams, MTU and the forwarded port are read
+    /// from config.yaml in the system config directory (e.g.
+    /// /etc/peerlan/config/config.yaml). Use `--config` to specify an
+    /// alternate config directory. Firewall and routing policy live under
+    /// state/ and are managed with `peerlan firewall` and `peerlan route`.
+    ///
+    /// # Config format
+    ///
+    /// ```yaml
+    /// # Global discovery settings
+    /// mdns: true   # mDNS works independently of relay sets
+    ///
+    /// # n0 DNS discovery (uses n0 default relays):
+    /// dns: true
+    ///
+    /// # Custom relay sets (can coexist with dns via separate endpoints):
+    /// relay_sets:
+    ///   - name: "private-mesh"
+    ///     relays:
+    ///       - url: https://my-relay.example.com
+    ///         token: "optional-token"
+    /// ```
+    ///
+    /// DNS uses n0's default relay infrastructure; custom relay sets use
+    /// their own relays and are never mixed into the DNS endpoint.
+    Serve,
+
+    /// Show node information
+    Info,
+
+    /// Firewall policy
+    Firewall {
+        #[command(subcommand)]
+        command: PolicyCommand,
+    },
+
+    /// Routing policy
+    Route {
+        #[command(subcommand)]
+        command: PolicyCommand,
+    },
+
+    /// Local control access
+    Operator {
+        #[command(subcommand)]
+        command: OperatorCommand,
+    },
+
+    /// Root-signed networks (roots, members, DNS and sync)
+    Network {
+        #[command(subcommand)]
+        command: NetworkCommand,
+    },
+
+    /// Install PeerLAN as a system service
+    ///
+    /// Registers PeerLAN with the platform service manager (launchd on macOS,
+    /// systemd on Linux, Windows Service on Windows).  The service references
+    /// the current binary path and uses system-wide config directories.
+    /// Run with sudo.
+    Install {
+        /// Log outer-QUIC connection statistics every five seconds.
+        ///
+        /// Adds `PEERLAN_CONNECTION_STATS=1` to the service environment, so
+        /// the lines land in journald (Linux) or the launchd log (macOS).
+        #[arg(long)]
+        connection_stats: bool,
+    },
+
+    /// Remove the PeerLAN system service
+    ///
+    /// Stops the running service and removes it from the platform service
+    /// manager.  Add --purge to also delete the system config directory.
+    Uninstall {
+        /// Also remove the system config directory and all its contents.
+        #[arg(long)]
+        purge: bool,
+    },
+}
+
+/// Commands shared by the firewall and routing policy documents.
+#[derive(Debug, Subcommand)]
+enum PolicyCommand {
+    /// Replace the live policy from a YAML file
+    Load {
+        /// YAML file (`-` reads stdin)
+        file: Option<PathBuf>,
+        /// Clear the policy
+        #[arg(long)]
+        empty: bool,
+    },
+    /// Print the live policy
+    Dump {
+        /// Write to this file instead of stdout
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum OperatorCommand {
+    /// Allow a local user to run mutating commands without root (root only)
+    Set {
+        /// Username or numeric UID
+        user: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum NetworkCommand {
+    /// Create a network: root grant, signing grant and initial import
+    Create {
+        /// Unified network YAML
+        #[arg(value_name = "NETWORK_YAML")]
+        network_yaml: PathBuf,
+        /// Keep the root key outside daemon state (default: state/network/<name>/root.json)
+        #[arg(long)]
+        offline: bool,
+    },
+
+    /// Generate or import root/signing keys
+    Key {
+        #[command(subcommand)]
+        command: NetworkKeyCommand,
+    },
+
+    /// Export a signed invite for a target endpoint
+    Invite {
+        /// Root key ID (hex) or network name
+        #[arg(value_name = "ROOT_OR_NETWORK_NAME")]
+        selector: String,
+        /// Target EndpointID
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+
+    /// Export the editable network YAML
+    Export {
+        /// Root key ID (hex) or network name
+        #[arg(value_name = "ROOT_OR_NETWORK_NAME")]
+        selector: String,
+        /// Output file
+        #[arg(long, default_value = "network.yaml", value_name = "FILE")]
+        out: PathBuf,
+    },
+
+    /// Join a network through a trusted node
+    Join {
+        /// Root key id (hex) or network name
+        #[arg(value_name = "ROOT_OR_NETWORK_NAME")]
+        selector: String,
+        /// EndpointID of a node that already trusts the root
+        #[arg(long)]
+        via: String,
+        /// Accept a new root without prompting
+        #[arg(short = 'y', long = "yes")]
+        assume_yes: bool,
+    },
+
+    /// Import a network YAML or a signed invite
+    Import {
+        /// network.yaml or invite file
+        input: PathBuf,
+        /// Combined signing key file (defaults to the state file for the YAML network name)
+        #[arg(long)]
+        signing: Option<PathBuf>,
+        /// Accept a new root without prompting
+        #[arg(short = 'y', long = "yes")]
+        assume_yes: bool,
+    },
+
+    /// List trusted networks
+    List,
+
+    /// Show one trusted network
+    Show {
+        /// Root key ID (hex) or network name
+        #[arg(value_name = "ROOT_OR_NETWORK_NAME")]
+        selector: String,
+    },
+
+    /// Force a refresh from the network's seeds or servers
+    Refresh {
+        /// Root key ID (hex) or network name
+        #[arg(value_name = "ROOT_OR_NETWORK_NAME")]
+        selector: String,
+    },
+
+    /// Remove a trusted network and its cache
+    Remove {
+        /// Root key ID (hex) or network name
+        #[arg(value_name = "ROOT_OR_NETWORK_NAME")]
+        selector: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum NetworkKeyCommand {
+    /// Generate a root or signing grant
+    Generate {
+        #[command(subcommand)]
+        command: NetworkKeyGenerateCommand,
+    },
+    /// Store a root and/or signing key file in daemon state
+    Import {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        signing: Option<PathBuf>,
+    },
+    /// Delete stored root and/or signing keys
+    Delete {
+        /// Root key ID (hex) or network name
+        #[arg(value_name = "ROOT_OR_NETWORK_NAME")]
+        selector: String,
+        /// Delete the root key (default: true; use --root=false to keep it)
+        #[arg(
+            long,
+            default_value_t = true,
+            action = clap::ArgAction::Set,
+            num_args = 0..=1,
+            default_missing_value = "true",
+            require_equals = true
+        )]
+        root: bool,
+        /// Delete the signing key (default: true; use --signing=false to keep it)
+        #[arg(
+            long,
+            default_value_t = true,
+            action = clap::ArgAction::Set,
+            num_args = 0..=1,
+            default_missing_value = "true",
+            require_equals = true
+        )]
+        signing: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum NetworkKeyGenerateCommand {
+    /// Generate a root grant and, by default, its signing grant
+    Root {
+        /// Unified network YAML
+        #[arg(value_name = "NETWORK_YAML")]
+        network_yaml: PathBuf,
+        /// Root grant validity in days (0 = no expiry)
+        #[arg(long, default_value_t = 0)]
+        root_valid_days: i64,
+        /// Output file for an offline root (defaults to
+        /// <network-yaml-dir>/<network-name>.root.json). Implies --offline.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Keep the root key outside daemon state; the signing key is still
+        /// stored in state unless --no-signing or --out is used
+        #[arg(long)]
+        offline: bool,
+        /// Do not generate the signing grant
+        #[arg(long)]
+        no_signing: bool,
+    },
+    /// Generate a signing key and a root-signed signing grant
+    Signing {
+        /// Unified network YAML (network name, open and seeds)
+        #[arg(value_name = "NETWORK_YAML")]
+        network_yaml: PathBuf,
+        /// Root key file (defaults to <config>/state/network/<network-name>/root.json)
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Signing grant validity in days (0 = no expiry)
+        #[arg(long, default_value_t = 365)]
+        valid_days: i64,
+        /// Output file (defaults to <config>/state/network/<network-name>/signing.json)
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    if needs_root(&cli) {
+        ensure_root();
+    }
+    init_logging()?;
+
+    if cli.cleanup_dns {
+        return peerlan::dns_config::cleanup_dns(None).await;
+    }
+    let config_dir = peerlan::config::config_dir(cli.config.as_deref());
+    match cli.command {
+        Some(command) => run(command, &config_dir).await,
+        // `arg_required_else_help` handles a bare `peerlan`; this covers
+        // global options without a command.
+        None => {
+            Cli::command().print_help()?;
+            println!();
+            Ok(())
+        }
+    }
+}
+
+async fn run(command: Command, config_dir: &Path) -> Result<()> {
+    use commands::policy;
+    match command {
+        Command::Serve => commands::serve::run(config_dir).await,
+        Command::Info => commands::info::run(config_dir).await,
+        Command::Firewall { command } => {
+            policy::run(config_dir, policy::Document::Firewall, command).await
+        }
+        Command::Route { command } => {
+            policy::run(config_dir, policy::Document::Routes, command).await
+        }
+        Command::Operator {
+            command: OperatorCommand::Set { user },
+        } => commands::operator::set(config_dir, &user).await,
+        Command::Network { command } => run_network(command, config_dir).await,
+        Command::Install { connection_stats } => commands::service::install(connection_stats).await,
+        Command::Uninstall { purge } => commands::service::uninstall(purge),
+    }
+}
+
+async fn run_network(command: NetworkCommand, config_dir: &Path) -> Result<()> {
+    use commands::network;
+    match command {
+        NetworkCommand::Create {
+            network_yaml,
+            offline,
+        } => network::create(config_dir, network_yaml, offline).await,
+        NetworkCommand::Key {
+            command: NetworkKeyCommand::Generate { command },
+        } => match command {
+            NetworkKeyGenerateCommand::Root {
+                network_yaml,
+                root_valid_days,
+                out,
+                offline,
+                no_signing,
+            } => {
+                network::generate_root(
+                    config_dir,
+                    network_yaml,
+                    root_valid_days,
+                    out,
+                    offline,
+                    no_signing,
+                )
+                .await
+            }
+            NetworkKeyGenerateCommand::Signing {
+                root,
+                network_yaml,
+                valid_days,
+                out,
+            } => network::generate_signing(config_dir, root, network_yaml, valid_days, out).await,
+        },
+        NetworkCommand::Key {
+            command: NetworkKeyCommand::Import { root, signing },
+        } => network::key_import(config_dir, root, signing).await,
+        NetworkCommand::Key {
+            command:
+                NetworkKeyCommand::Delete {
+                    selector,
+                    root,
+                    signing,
+                },
+        } => network::key_delete(config_dir, selector, root, signing).await,
+        NetworkCommand::Invite { selector, to, out } => {
+            network::invite(config_dir, selector, to, out).await
+        }
+        NetworkCommand::Export { selector, out } => {
+            network::export(config_dir, selector, out).await
+        }
+        NetworkCommand::Join {
+            selector,
+            via,
+            assume_yes,
+        } => network::join(config_dir, selector, via, assume_yes).await,
+        NetworkCommand::Import {
+            input,
+            signing,
+            assume_yes,
+        } => network::import(config_dir, input, signing, assume_yes).await,
+        NetworkCommand::List => network::list(config_dir).await,
+        NetworkCommand::Show { selector } => network::show(config_dir, selector).await,
+        NetworkCommand::Refresh { selector } => network::refresh(config_dir, selector).await,
+        NetworkCommand::Remove { selector } => network::remove(config_dir, selector).await,
+    }
+}
+
+/// Debug builds log at debug level, release builds at info (they strip
+/// debug and trace at compile time via `release_max_level_info`).
+/// `RUST_LOG` overrides this.
+fn default_log_level() -> &'static str {
+    if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "info"
+    }
+}
+
+/// Logs to stdout in tracing-subscriber's default format (with targets, no
+/// file/line or thread IDs). `RUST_LOG` replaces the default filter.
+fn init_logging() -> Result<()> {
+    use tracing_subscriber::EnvFilter;
+    let level = default_log_level();
+    let filter = EnvFilter::try_from_default_env().or_else(|_| {
+        EnvFilter::try_new(format!(
+            "peerlan={level},iroh_utils={level},netwatch={level}"
+        ))
+    })?;
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+    Ok(())
+}
+
+/// `serve` creates the TUN device, `install`/`uninstall` manage the system
+/// service and `--cleanup-dns` changes system DNS. Every other command uses
+/// the node's authenticated control socket.
+fn needs_root(cli: &Cli) -> bool {
+    cli.cleanup_dns
+        || matches!(
+            cli.command,
+            Some(Command::Serve | Command::Install { .. } | Command::Uninstall { .. })
+        )
+}
+
+/// Exits with a hint unless running as root. On Windows the commands fail on
+/// their own when not elevated.
+fn ensure_root() {
+    #[cfg(unix)]
+    if !nix::unistd::Uid::effective().is_root() {
+        eprintln!("This command needs root, which also selects the system config directory.");
+        eprintln!("Run it with sudo.");
+        std::process::exit(1);
+    }
+}

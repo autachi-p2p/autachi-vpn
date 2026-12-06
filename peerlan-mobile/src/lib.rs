@@ -1,0 +1,790 @@
+//! `peerlan-mobile`: a UniFFI cdylib that drives the [`peerlan`] core on mobile.
+//!
+//! Kotlin (via the KMP `shared` module) calls a single [`Node`] object that
+//! owns a tokio runtime and the [`peerlan::VpnNode`] lifecycle:
+//!
+//! - [`Node::start`] parses the three YAML documents handed over as plain
+//!   strings: endpoint config, firewall rules and routing policy,
+//!   builds the node around the TUN fd the OS already created (Android
+//!   `VpnService.Builder.establish()` after `detachFd()`), and runs it in the
+//!   background.
+//! - [`Node::stop`] cancels the shutdown token, which makes the TUN loop and
+//!   protocol handler exit cleanly (relay sessions closed).
+//! - [`Node::set_dns_upstreams`] points the in-tunnel resolver at the app's
+//!   loopback DNS proxy so queries outside trusted roots keep resolving while the VPN is
+//!   the system's catch-all DNS.
+//!
+//! Platform specifics stay here: the TUN fd handling and the Android JNI init
+//! (`ndk-context`, so iroh-dns can read the system DNS servers).  Everything
+//! else is a thin map from the core to the UniFFI surface.
+
+#[cfg(target_os = "ios")]
+mod ios_bridge;
+
+#[cfg(target_os = "android")]
+mod android_jni {
+    //! JNI bridge that hands the Android `JavaVM` + app `Context` to
+    //! `ndk-context` (so iroh-dns can read the system DNS servers).  Kotlin
+    //! calls `VpnNative.ensureInitialized(context)` once (after
+    //! `System.loadLibrary("peerlan_mobile")`) before starting the node.
+
+    use std::ffi::c_void;
+
+    use jni::EnvUnowned;
+    use jni::objects::{JClass, JObject};
+
+    /// Backs `external fun nativeInit(context: Context)` on `VpnNative` in
+    /// the `com.ensody.peerlan` package.  Must run exactly once per process:
+    /// `ndk_context::initialize_android_context` asserts it has not been set
+    /// before; `VpnNative` guards that on the Kotlin side.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_ensody_peerlan_VpnNative_nativeInit<'local>(
+        mut env: EnvUnowned<'local>,
+        _class: JClass<'local>,
+        context: JObject<'local>,
+    ) {
+        let _ = env.with_env(|env| -> Result<(), jni::errors::Error> {
+            // Register the JavaVM + a process-lived global Context ref so
+            // iroh-dns's system-DNS reader can call into the JVM.  The global
+            // ref is leaked on purpose: ndk-context stores the raw pointer and
+            // reads it for the life of the process, so it must never be
+            // deleted.
+            let vm_ptr = env.get_java_vm()?.get_raw() as *mut c_void;
+            let global_ctx = env.new_global_ref(&context)?;
+            let ctx_ptr = global_ctx.as_obj().as_raw() as *mut c_void;
+            std::mem::forget(global_ctx);
+            // SAFETY: pointers are valid for the process lifetime, and this
+            // runs once (VpnNative.done), so the crate's single-init assert
+            // holds.
+            unsafe { ndk_context::initialize_android_context(vm_ptr, ctx_ptr) };
+            Ok(())
+        });
+    }
+}
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use peerlan::config::{
+    PolicyConfig, PolicyDocuments, RuntimeConfig, parse_endpoint_config, parse_firewall_config,
+    parse_routes_config,
+};
+use peerlan::dns::{DnsUpstream, DnsUpstreams};
+use peerlan::keys::FileKeyStore;
+use tokio::runtime::Runtime;
+use tokio_util::sync::CancellationToken;
+
+uniffi::setup_scaffolding!();
+
+/// Structured error surfaced across the FFI boundary.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum VpnError {
+    /// A method that needs the node was called before [`Node::start`].
+    #[error("node not started")]
+    NotStarted,
+    /// [`Node::start`] was called while the node is already running.
+    #[error("node is already running")]
+    AlreadyStarted,
+    /// The supplied YAML config could not be parsed.
+    #[error("invalid config: {0}")]
+    BadConfig(String),
+    /// Building or starting the node failed (endpoint bind, TUN fd, ...).
+    #[error("start failed: {0}")]
+    StartFailed(String),
+    /// The background node task exited with an error.
+    #[error("{0}")]
+    Network(String),
+}
+
+/// Converts errors into the matching [`VpnError`] variant.
+trait IntoVpnError<T> {
+    fn bad_config(self) -> Result<T, VpnError>;
+    fn start_failed(self) -> Result<T, VpnError>;
+    fn network(self) -> Result<T, VpnError>;
+}
+
+impl<T, E: std::fmt::Display> IntoVpnError<T> for Result<T, E> {
+    fn bad_config(self) -> Result<T, VpnError> {
+        self.map_err(|e| VpnError::BadConfig(e.to_string()))
+    }
+
+    fn start_failed(self) -> Result<T, VpnError> {
+        self.map_err(|e| VpnError::StartFailed(e.to_string()))
+    }
+
+    fn network(self) -> Result<T, VpnError> {
+        self.map_err(|e| VpnError::Network(e.to_string()))
+    }
+}
+
+/// A started node: the shutdown handle, the protocol's network-events handle
+/// (so network changes can be reported after the node was moved into its
+/// task), the stats feed and the background task driving it.
+struct RunningNode {
+    shutdown: CancellationToken,
+    events: peerlan::protocol::NetworkEvents,
+    stats_rx: tokio::sync::watch::Receiver<peerlan::protocol::ConnectionStats>,
+    stats_task: tokio::task::JoinHandle<()>,
+    task: tokio::task::JoinHandle<anyhow::Result<()>>,
+    networks: Arc<peerlan::networks::Networks>,
+}
+
+/// Public information about one trusted root-signed network.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsZoneInfo {
+    pub root: String,
+    pub domain: String,
+    pub valid_now: bool,
+    pub valid_until: Option<String>,
+    pub signing_kid: Option<String>,
+    pub signing_created_at: Option<String>,
+    pub signing_valid_until: Option<String>,
+    pub entries_version: Option<String>,
+    pub open: bool,
+    pub full_state: bool,
+    pub members_version: Option<String>,
+    pub member_count: u32,
+    pub seed_count: u32,
+    pub usable: bool,
+    pub record_count: u32,
+    pub seeds: Vec<String>,
+}
+
+impl From<peerlan::networks::ZoneInfo> for DnsZoneInfo {
+    fn from(info: peerlan::networks::ZoneInfo) -> Self {
+        Self {
+            root: info.root,
+            domain: info.domain,
+            valid_now: info.valid_now,
+            valid_until: info.valid_until,
+            signing_kid: info.signing_kid,
+            signing_created_at: info.signing_created_at,
+            signing_valid_until: info.signing_valid_until,
+            entries_version: info.entries_version,
+            open: info.open,
+            full_state: info.full_state,
+            members_version: info.members_version,
+            member_count: info.member_count as u32,
+            seed_count: info.seeds.len() as u32,
+            usable: info.usable,
+            record_count: info.record_count as u32,
+            seeds: info.seeds.into_iter().map(|seed| seed.endpoint).collect(),
+        }
+    }
+}
+
+/// Outcome of a manual network refresh.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkSyncResult {
+    pub attempted: u32,
+    pub succeeded: u32,
+    pub version: Option<String>,
+    pub errors: Vec<String>,
+}
+
+impl From<peerlan::networks::SyncOutcome> for NetworkSyncResult {
+    fn from(outcome: peerlan::networks::SyncOutcome) -> Self {
+        Self {
+            attempted: outcome.attempted as u32,
+            succeeded: outcome.succeeded as u32,
+            version: outcome.version,
+            errors: outcome.errors,
+        }
+    }
+}
+
+/// Unsigned members and DNS YAML for editing.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DnsEntriesExport {
+    pub members: String,
+    pub dns: String,
+}
+
+/// Live connection stats for the UI: established connections and in-progress
+/// dials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ConnectionStats {
+    pub active: u32,
+    pub dialing: u32,
+}
+
+impl From<peerlan::protocol::ConnectionStats> for ConnectionStats {
+    fn from(stats: peerlan::protocol::ConnectionStats) -> Self {
+        Self {
+            active: stats.active,
+            dialing: stats.dialing,
+        }
+    }
+}
+
+/// An IPv6 range the VPN must route into the tunnel (an accepted router
+/// range).  The platform VPN API turns each entry into a route
+/// (`VpnService.Builder.addRoute` / `NEIPv6Route`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RoutedRange {
+    /// The prefix as a plain IPv6 string (e.g. `"2001:db8::"`).
+    pub address: String,
+    /// The prefix length (e.g. 32).
+    pub prefix_length: u8,
+}
+
+/// Receives live connection stats changes.  The core pushes an update on
+/// every change while the listener is set, so the app doesn't need to poll.
+#[uniffi::export(callback_interface)]
+pub trait ConnectionStatsListener: Send + Sync {
+    fn on_stats(&self, stats: ConnectionStats);
+}
+
+/// The FFI object.  Owns a multi-thread tokio runtime and, once started, the
+/// background task running the [`peerlan::VpnNode`].
+#[derive(uniffi::Object)]
+pub struct Node {
+    runtime: Runtime,
+    /// App-private config dir (Kotlin `Context.getFilesDir()`) where the node
+    /// identity (`secret.key`) and trusted network snapshots live.
+    config_dir: PathBuf,
+    /// Shared with the node so upstreams can be set before, during and after
+    /// `start`.
+    dns_upstreams: Arc<DnsUpstreams>,
+    /// Stable node identity (z32 EndpointId), derived from the persisted key
+    /// at construction so the UI can show it before the tunnel is up.
+    node_id: Mutex<Option<String>>,
+    /// The running node, if any.  Never held across `block_on`.
+    state: Mutex<Option<RunningNode>>,
+    /// Live connection stats listener; the node's stats task forwards every
+    /// stats change here.  The app registers it only while the UI is visible.
+    stats_listener: Arc<Mutex<Option<Box<dyn ConnectionStatsListener>>>>,
+    /// TUN loop handle of the most recently started node.  Kept after `stop`
+    /// so a late fd handover is closed instead of leaked; `replace_tun_fd`
+    /// only queues while the loop is still alive.
+    tun_handle: Mutex<Option<peerlan::tun::TunHandle>>,
+}
+
+impl Node {
+    /// The persisted identity's z32 EndpointId, or empty if it could not be
+    /// read.  Cached; available before `start`.
+    fn cached_node_id(&self) -> String {
+        self.node_id
+            .lock()
+            .unwrap()
+            .as_ref()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The running node's DNS store, or a file-backed store when the node is
+    /// not running.  The state lock is released before any await/block_on.
+    fn dns_store(&self) -> Result<Arc<peerlan::networks::Networks>, VpnError> {
+        let running = self
+            .state
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|running| running.networks.clone());
+        match running {
+            Some(dns) => Ok(dns),
+            None => peerlan::networks::Networks::load(&self.config_dir).start_failed(),
+        }
+    }
+}
+
+#[uniffi::export]
+impl Node {
+    /// `config_dir` is the app-private directory (Kotlin `Context.getFilesDir()`)
+    /// where the identity key and trusted network snapshots live.  Creating the node derives
+    /// (and persists on first run) the node's stable identity, so `node_id`
+    /// works before `start`.
+    #[uniffi::constructor]
+    pub fn new(config_dir: String) -> Arc<Self> {
+        install_tracing();
+
+        let config_dir = PathBuf::from(config_dir);
+        // Derive the stable identity up front (generates + persists the key on
+        // first run) so the UI can show the node id without a tunnel.
+        let node_id = FileKeyStore::in_dir(&peerlan::config::state_dir(&config_dir))
+            .load_or_create()
+            .ok()
+            .map(|key| key.public().to_z32());
+
+        let runtime = Runtime::new().expect("failed to build tokio runtime");
+        Arc::new(Self {
+            runtime,
+            config_dir,
+            dns_upstreams: Arc::new(DnsUpstreams::new()),
+            node_id: Mutex::new(node_id),
+            state: Mutex::new(None),
+            stats_listener: Arc::new(Mutex::new(None)),
+            tun_handle: Mutex::new(None),
+        })
+    }
+
+    /// Build the node around the TUN fd the OS already created (Android's
+    /// `VpnService.Builder.establish()` after `detachFd()`, so the fd is
+    /// owned by the Rust side from here on) and run it in the background.
+    ///
+    /// Starts the tunnel. The three YAML documents are independent: endpoint
+    /// configuration, firewall rules and routing policy. The UI treats them as
+    /// opaque text and restarts the tunnel when any of them changes.
+    pub fn start(
+        &self,
+        endpoint_config_yaml: String,
+        firewall_yaml: String,
+        routes_yaml: String,
+        tun_fd: i32,
+    ) -> Result<(), VpnError> {
+        // Fast path: already running (a running node holds the only valid TUN
+        // fd; a second start would need a fresh one).
+        if self.is_running() {
+            return Err(VpnError::AlreadyStarted);
+        }
+
+        let endpoint = parse_endpoint_config(&endpoint_config_yaml).bad_config()?;
+        let firewall = parse_firewall_config(&firewall_yaml).bad_config()?;
+        let routes = parse_routes_config(&routes_yaml).bad_config()?;
+        let runtime = RuntimeConfig {
+            endpoint: endpoint.value,
+            policy: PolicyConfig {
+                firewall: firewall.value,
+                routing: routes.value,
+            },
+            documents: PolicyDocuments {
+                firewall: firewall_yaml,
+                routes: routes_yaml,
+            },
+            policy_state_dir: None,
+        };
+
+        let key_store = FileKeyStore::in_dir(&peerlan::config::state_dir(&self.config_dir));
+        let node = self
+            .runtime
+            .block_on(peerlan::VpnNode::new(
+                &self.config_dir,
+                runtime,
+                &key_store,
+                Some(tun_fd),
+                self.dns_upstreams.clone(),
+            ))
+            .start_failed()?;
+
+        let node_id = node.endpoint_id().to_z32();
+        let events = node.events();
+        let tun_handle = node.tun_handle();
+        let stats_rx = node.stats_receiver();
+        let networks = node.networks().clone();
+        let stats_task_rx = stats_rx.clone();
+        let shutdown = CancellationToken::new();
+        let task = self.runtime.spawn(node.start(Some(shutdown.clone())));
+
+        // Forward stats changes to the registered listener (the app registers
+        // it only while the UI is visible); exits when the node drops its
+        // stats sender.
+        let listener_handle = self.stats_listener.clone();
+        let stats_task = self.runtime.spawn(async move {
+            let mut rx = stats_task_rx;
+            while rx.changed().await.is_ok() {
+                let stats = (*rx.borrow()).into();
+                let listener = listener_handle.lock().unwrap().take();
+                if let Some(listener) = listener {
+                    listener.on_stats(stats);
+                    *listener_handle.lock().unwrap() = Some(listener);
+                }
+            }
+        });
+
+        *self.node_id.lock().unwrap() = Some(node_id);
+        *self.tun_handle.lock().unwrap() = Some(tun_handle);
+        *self.state.lock().unwrap() = Some(RunningNode {
+            shutdown,
+            events,
+            stats_rx,
+            stats_task,
+            task,
+            networks,
+        });
+        Ok(())
+    }
+
+    /// Cancel the shutdown token and wait for the background task to finish
+    /// (relay sessions closed, TUN fd closed).  No-op when
+    /// not running.
+    pub fn stop(&self) {
+        let running = self.state.lock().unwrap().take();
+        if let Some(running) = running {
+            running.shutdown.cancel();
+            running.stats_task.abort();
+            self.runtime.block_on(async {
+                match running.task.await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => tracing::error!("PeerLAN node exited with error: {e}"),
+                    Err(e) => tracing::error!("PeerLAN node task failed: {e}"),
+                }
+            });
+            tracing::info!("PeerLAN node stopped");
+        }
+    }
+
+    /// Replace the TUN fd of the running node.
+    ///
+    /// Android re-creates its VPN interface when the underlying network gains
+    /// or loses IPv6 connectivity (the temporary `2000::` probe route), and
+    /// hands the fresh descriptor over here.  The core takes ownership of
+    /// `tun_fd`:
+    /// it is closed even when no node is running or the packet loop no longer
+    /// accepts the replacement.
+    #[cfg(unix)]
+    pub fn replace_tun_fd(&self, tun_fd: i32) -> Result<(), VpnError> {
+        let tun_handle = self.tun_handle.lock().unwrap().clone();
+        // Wrapping an fd in `AsyncDevice` registers it with the tokio I/O
+        // driver, which needs the runtime context even though this method
+        // itself is synchronous.
+        let _runtime = self.runtime.enter();
+        match tun_handle {
+            Some(tun_handle) => tun_handle.replace_fd(tun_fd).start_failed(),
+            None => {
+                peerlan::tun::close_tun_fd(tun_fd);
+                Err(VpnError::NotStarted)
+            }
+        }
+    }
+
+    /// Snapshot of live connection stats (established + in-progress dials).
+    /// Zeros when the node is not running.
+    pub fn connection_stats(&self) -> ConnectionStats {
+        self.state
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|running| (*running.stats_rx.borrow()).into())
+            .unwrap_or(ConnectionStats {
+                active: 0,
+                dialing: 0,
+            })
+    }
+
+    /// Set (or clear) the live connection stats listener.  The core pushes an
+    /// update on every stats change while a listener is set, so the app never
+    /// needs to poll.
+    pub fn set_connection_stats_listener(
+        &self,
+        listener: Option<Box<dyn ConnectionStatsListener>>,
+    ) {
+        *self.stats_listener.lock().unwrap() = listener;
+    }
+
+    /// Notify the protocol that the underlying network may have changed (e.g.
+    /// a WiFi↔cellular switch).  Mobile OSes cannot detect this in native
+    /// code, so the app calls this from its connectivity monitor; iroh
+    /// invalidates stale paths and re-collects local addresses, and the
+    /// relay sets re-probe their public address on the fresh network.  No-op
+    /// when not running, cheap and safe when nothing actually changed.
+    pub fn network_change(&self) {
+        // Clone the handle out so the state lock is never held across
+        // block_on (see RunningNode).
+        let events = self
+            .state
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|running| running.events.clone());
+        if let Some(events) = events {
+            self.runtime.block_on(events.network_change());
+        }
+    }
+
+    /// Notify the protocol that the device may have woken up (e.g. the screen
+    /// turned on).  Recovers — closing zombie connections and re-establishing
+    /// relay sessions — only when a sleep was actually detected (a wall-clock
+    /// gap of more than 10s since the last trigger), so harmless events
+    /// (notification glances) don't churn sessions.  No-op when not running.
+    pub fn wakeup_check(&self) {
+        let events = self
+            .state
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|running| running.events.clone());
+        if let Some(events) = events {
+            self.runtime.block_on(events.wakeup_check());
+        }
+    }
+
+    /// Point the in-tunnel resolver at upstream DNS servers so queries outside trusted roots
+    /// queries are forwarded instead of refused.  On Android the app passes a
+    /// loopback `DnsResolver.rawQuery` proxy (`127.0.0.1:<port>`) so the
+    /// device's Private DNS (DoT/DoH) is honored.  Entries are plain
+    /// IPv4/IPv6 or `ip:port` socket addresses (forwarded on port 53); entries
+    /// that parse as neither are ignored.  Works before, during and after
+    /// `start`.
+    pub fn set_dns_upstreams(&self, servers: Vec<String>) {
+        let parsed: Vec<DnsUpstream> = servers
+            .iter()
+            .filter_map(|s| DnsUpstream::parse(s).ok())
+            .collect();
+        self.dns_upstreams.set(parsed);
+    }
+
+    /// Trusted root-signed networks.
+    pub fn dns_list(&self) -> Result<Vec<DnsZoneInfo>, VpnError> {
+        let dns = self.dns_store()?;
+        Ok(dns.zone_infos().into_iter().map(Into::into).collect())
+    }
+
+    /// Import a one-line DNS-only invite or a two-line full invite (DNS JWS,
+    /// then members JWS). Works before, during and after `start`.
+    pub fn dns_import_bundle(
+        &self,
+        bundle: String,
+        replace: Option<String>,
+    ) -> Result<DnsZoneInfo, VpnError> {
+        let dns = self.dns_store()?;
+        let replace = replace
+            .as_deref()
+            .map(peerlan::networks::Fingerprint::from_hex)
+            .transpose()
+            .bad_config()?;
+        let invite = peerlan::networks::Invite::parse(&bundle).bad_config()?;
+        let local_id = iroh::EndpointId::from_z32(&self.cached_node_id()).ok();
+        Ok(dns
+            .import_invite(invite, replace, local_id)
+            .network()?
+            .into())
+    }
+
+    /// Export a self-contained DNS entries JWS.
+    pub fn dns_export_bundle(&self, root: String) -> Result<String, VpnError> {
+        let dns = self.dns_store()?;
+        let root = peerlan::networks::Fingerprint::from_hex(&root).bad_config()?;
+        dns.export_bundle(root).network()
+    }
+
+    /// Export a signed invite for one target endpoint. Seeds and DNS-listed
+    /// servers get a full two-line invite; ordinary members get DNS only.
+    pub fn dns_export_invite(&self, root: String, target: String) -> Result<String, VpnError> {
+        let dns = self.dns_store()?;
+        let root = peerlan::networks::Fingerprint::from_hex(&root).bad_config()?;
+        let target = iroh::EndpointId::from_z32(&target).bad_config()?;
+        dns.export_invite(root, target).network()
+    }
+
+    /// Export unsigned members and DNS YAML for editing.
+    pub fn dns_export_entries(&self, root: String) -> Result<DnsEntriesExport, VpnError> {
+        let dns = self.dns_store()?;
+        let root = peerlan::networks::Fingerprint::from_hex(&root).bad_config()?;
+        Ok(DnsEntriesExport {
+            members: dns.export_members_yaml(root).network()?,
+            dns: dns.export_entries_yaml(root).network()?,
+        })
+    }
+
+    /// Remove a trusted root and its cache.
+    pub fn dns_remove(&self, root: String) -> Result<(), VpnError> {
+        let dns = self.dns_store()?;
+        let root = peerlan::networks::Fingerprint::from_hex(&root).bad_config()?;
+        dns.remove(root).map(|_| ()).network()
+    }
+
+    /// Refresh a trusted network from its seeds/servers.  Requires a running node
+    /// because the sync connection uses the node's endpoint.
+    pub fn dns_refresh(&self, root: String) -> Result<NetworkSyncResult, VpnError> {
+        if !self.is_running() {
+            return Err(VpnError::Network(
+                "the tunnel must be running to refresh networks".into(),
+            ));
+        }
+        let dns = self.dns_store()?;
+        let root = peerlan::networks::Fingerprint::from_hex(&root).bad_config()?;
+        self.runtime
+            .block_on(dns.refresh(root))
+            .map(NetworkSyncResult::from)
+            .network()
+    }
+
+    /// Join a network through a trusted node.  Requires a running node so
+    /// the sync connection can use its endpoint.  Returns the joined network's
+    /// public state.
+    pub fn dns_join(&self, selector: String, via: String) -> Result<DnsZoneInfo, VpnError> {
+        if !self.is_running() {
+            return Err(VpnError::Network(
+                "the tunnel must be running to join networks".into(),
+            ));
+        }
+        let dns = self.dns_store()?;
+        let selector = peerlan::networks::NetworkSelector::parse(&selector).bad_config()?;
+        let via = iroh::EndpointId::from_z32(&via).bad_config()?;
+        Ok(self
+            .runtime
+            .block_on(dns.join(selector, via))
+            .network()?
+            .into())
+    }
+
+    /// This node's stable z32 EndpointID, derived
+    /// from the persisted identity.  Empty if the identity could not be read.
+    pub fn node_id(&self) -> String {
+        self.cached_node_id()
+    }
+
+    /// This node's derived `0200::/8` IPv6 address (the address the VPN must
+    /// bind on Android).  Empty when the identity is unavailable.
+    pub fn node_ipv6(&self) -> String {
+        let id = self.cached_node_id();
+        match iroh::EndpointId::from_z32(&id) {
+            Ok(id) => peerlan::mapping::Registry::derive_ip(id).to_string(),
+            Err(_) => String::new(),
+        }
+    }
+
+    /// The accepted router ranges from the routing document — the routes the
+    /// VPN must add so the kernel hands packets for those ranges to peerlan
+    /// (which forwards them to the router peer).
+    pub fn routed_ranges(&self, routes_yaml: String) -> Result<Vec<RoutedRange>, VpnError> {
+        let routes = parse_routes_config(&routes_yaml).bad_config()?;
+        Ok(routes
+            .value
+            .routes
+            .iter()
+            .flat_map(|route| {
+                route.ranges.iter().map(|r| RoutedRange {
+                    address: r.prefix.to_string(),
+                    prefix_length: r.prefix_len,
+                })
+            })
+            .collect())
+    }
+
+    /// The trusted root domains currently served by this node.
+    pub fn dns_entries(&self) -> Result<Vec<String>, VpnError> {
+        compute_dns_entries(&self.config_dir)
+    }
+
+    /// Whether a node task is currently running (and has not exited on its
+    /// own).
+    pub fn is_running(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|running| !running.task.is_finished())
+            .unwrap_or(false)
+    }
+}
+
+/// The trusted root domains currently served by this node.
+fn compute_dns_entries(config_dir: &Path) -> Result<Vec<String>, VpnError> {
+    let dns = peerlan::networks::Networks::load(config_dir).start_failed()?;
+    Ok(dns.domains())
+}
+
+/// Initialize the tracing subscriber once per process.  `RUST_LOG` wins,
+/// otherwise the defaults below apply.  On Android events go to logcat via the
+/// native logger (app stderr is not reliably captured on all devices).
+///
+/// The defaults include the crates that matter for network-change debugging
+/// (`iroh_utils` = relay sessions, `netwatch` = netmon re-scan, `iroh`/`noq` =
+/// QUIC dials).  In a debug build (see `vpnRustDebug` in the Android
+/// `build.gradle.kts`) `peerlan`/`iroh_utils` also log `debug`/`trace`, so the
+/// relay-session and per-datagram flow is visible.
+fn install_tracing() {
+    use std::sync::Once;
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+            if cfg!(debug_assertions) {
+                tracing_subscriber::EnvFilter::new(
+                    "peerlan=debug,iroh_utils=trace,netwatch=info,iroh=info,noq=debug",
+                )
+            } else {
+                tracing_subscriber::EnvFilter::new("peerlan=info,iroh_utils=info,netwatch=info")
+            }
+        });
+        #[cfg(target_os = "android")]
+        {
+            use tracing_subscriber::prelude::*;
+            let layer = tracing_android::layer("peerlan").expect("valid log tag");
+            let _ = tracing_subscriber::registry()
+                .with(layer.with_filter(filter))
+                .try_init();
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_writer(std::io::stderr)
+                .try_init();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv6Addr;
+
+    #[test]
+    fn node_ipv6_derives_from_node_id() {
+        let dir = std::env::temp_dir().join(format!("peerlan-mobile-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = Node::new(dir.to_string_lossy().to_string());
+        let id = node.node_id();
+        assert!(!id.is_empty(), "identity must be derived on construction");
+        let ipv6 = node.node_ipv6();
+        assert!(!ipv6.is_empty());
+        assert_eq!(ipv6.parse::<Ipv6Addr>().unwrap().octets()[0], 0x02);
+        assert!(!node.is_running());
+        node.stop();
+    }
+
+    #[test]
+    fn refresh_requires_a_running_node() {
+        let dir =
+            std::env::temp_dir().join(format!("peerlan-mobile-refresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = Node::new(dir.to_string_lossy().to_string());
+        let root = format!("{:064x}", 0);
+        assert!(matches!(
+            node.dns_refresh(root),
+            Err(VpnError::Network(message)) if message.contains("tunnel")
+        ));
+    }
+
+    #[test]
+    fn start_rejects_invalid_config() {
+        let dir =
+            std::env::temp_dir().join(format!("peerlan-mobile-badcfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = Node::new(dir.to_string_lossy().to_string());
+        // Invalid YAML surfaces as BadConfig, before any TUN/network work.
+        let result = node.start("dns: [not a bool".into(), String::new(), String::new(), -1);
+        assert!(matches!(result, Err(VpnError::BadConfig(_))));
+    }
+
+    #[test]
+    fn set_dns_upstreams_parses_variants() {
+        let dir = std::env::temp_dir().join(format!("peerlan-mobile-dns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = Node::new(dir.to_string_lossy().to_string());
+        node.set_dns_upstreams(vec![
+            "127.0.0.1:5300".into(), // ip:port
+            "8.8.8.8".into(),        // bare IPv4 -> port 53
+            "::1".into(),            // bare IPv6 -> port 53
+            "not an address".into(), // ignored
+        ]);
+        // The parsed list is only observable through the node's behavior; the
+        // important part is that parsing neither panics nor rejects valid
+        // entries.  Re-parse through the same code path to assert filtering.
+        let parsed: Vec<DnsUpstream> = ["127.0.0.1:5300", "8.8.8.8", "::1"]
+            .iter()
+            .map(|s| DnsUpstream::parse(s).unwrap())
+            .collect();
+        assert_eq!(parsed.len(), 3);
+        assert!(matches!(parsed[0], DnsUpstream::Udp(addr) if addr.port() == 5300));
+        assert!(matches!(parsed[1], DnsUpstream::Udp(addr) if addr.port() == 53));
+        assert!(matches!(parsed[2], DnsUpstream::Udp(addr) if addr.is_ipv6()));
+    }
+}

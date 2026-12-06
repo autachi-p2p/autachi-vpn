@@ -1,0 +1,850 @@
+use anyhow::{Context, Result, bail};
+use iroh::EndpointId;
+use peerlan::control::{ControlRequest, ControlResponse};
+use peerlan::networks::{
+    FetchedNetwork, Fingerprint, Invite, NetworkConfig, NetworkSelector, RootGrant, RootKeyFile,
+    SigningGrant, SigningKeyFile, SyncOutcome, ZoneInfo, format_time,
+};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use time::Duration as TimeDuration;
+use time::OffsetDateTime;
+
+/// Root and signing keys stay next to the operator's network YAML, never in
+/// the daemon's root-owned state directory.
+fn operator_key_file(network_yaml: &Path, network_name: &str, kind: &str) -> PathBuf {
+    network_yaml
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!("{network_name}.{kind}.json"))
+}
+
+pub async fn create(config_dir: &Path, config: PathBuf, offline: bool) -> Result<()> {
+    let text = read(&config)?;
+    let config_data = NetworkConfig::from_yaml(&text)?;
+    println!("Creating network {}", config_data.domain);
+    generate_root(config_dir, config, 0, None, offline, false).await?;
+    import_network_yaml(config_dir, &text, None, true).await?;
+    Ok(())
+}
+
+pub async fn generate_root(
+    config_dir: &Path,
+    config_path: PathBuf,
+    root_valid_days: i64,
+    out: Option<PathBuf>,
+    offline: bool,
+    no_signing: bool,
+) -> Result<()> {
+    let config = NetworkConfig::from_yaml(&read(&config_path)?)?;
+    let name = config.domain;
+    let offline = offline || out.is_some();
+    let now = OffsetDateTime::now_utc();
+    let root_secret = iroh::SecretKey::generate();
+    let root_file = RootKeyFile::generate(&name, None, expiry(now, root_valid_days), &root_secret)?;
+    let root = root_file.parse_and_verify()?;
+
+    let signing_file = (!no_signing)
+        .then(|| {
+            SigningKeyFile::generate(
+                &root_file,
+                &config.seeds,
+                config.open,
+                now,
+                None,
+                expiry(now, 365),
+            )
+        })
+        .transpose()?;
+
+    if offline {
+        let out = out.unwrap_or_else(|| operator_key_file(&config_path, &name, "root"));
+        write_private(&out, &root_file.to_json_pretty()?)?;
+        println!("Wrote offline root key to {}", out.display());
+    }
+
+    let mut root_json = None;
+    let mut signing_json = None;
+    if !offline {
+        root_json = Some(root_file.to_json_pretty()?);
+    }
+    if let Some(file) = &signing_file {
+        signing_json = Some(file.to_json_pretty()?);
+    }
+    if root_json.is_some() || signing_json.is_some() {
+        super::request(
+            config_dir,
+            ControlRequest::NetworkKeyStore {
+                root: root_json,
+                signing: signing_json,
+            },
+        )
+        .await?;
+    }
+
+    println!("Network: {}", root.scope.name);
+    println!("Root ID: {}", root.kid);
+    if let Some(not_after) = root.not_after {
+        println!("Expires: {}", format_time(not_after)?);
+    }
+    if let Some(file) = &signing_file {
+        let signing = file.parse_and_verify()?;
+        println!("Signing: {}", signing.kid);
+        println!("Signing key stored in daemon state.");
+    }
+    if !offline {
+        println!("Root key stored in daemon state.");
+    }
+    println!(
+        "IMPORTANT: Back up the root key and keep it offline if this network needs that separation."
+    );
+    Ok(())
+}
+
+pub async fn generate_signing(
+    config_dir: &Path,
+    root: Option<PathBuf>,
+    config_path: PathBuf,
+    valid_days: i64,
+    out: Option<PathBuf>,
+) -> Result<()> {
+    let yaml = read(&config_path)?;
+    let config = NetworkConfig::from_yaml(&yaml)?;
+    let now = OffsetDateTime::now_utc();
+
+    let signing = if let Some(root_path) = root {
+        let root_json = read(&root_path).with_context(|| {
+            format!(
+                "root grant not found at {}; run `peerlan network key generate root` or pass --root",
+                root_path.display()
+            )
+        })?;
+        let root_file = RootKeyFile::from_json(&root_json)?;
+        let root_grant = root_file.parse_and_verify()?;
+        if root_grant.scope.name != config.domain {
+            bail!(
+                "root grant network name {} does not match network.yaml name {}",
+                root_grant.scope.name,
+                config.domain
+            );
+        }
+        let signing_file = SigningKeyFile::generate(
+            &root_file,
+            &config.seeds,
+            config.open,
+            now,
+            None,
+            expiry(now, valid_days),
+        )?;
+        let signing = signing_file.parse_and_verify()?;
+        if let Some(out) = out {
+            write_private(&out, &signing_file.to_json_pretty()?)?;
+            println!("Wrote {}", out.display());
+        } else {
+            super::request(
+                config_dir,
+                ControlRequest::NetworkKeyStore {
+                    root: None,
+                    signing: Some(signing_file.to_json_pretty()?),
+                },
+            )
+            .await?;
+            println!("Signing key stored in daemon state.");
+        }
+        signing
+    } else {
+        if out.is_some() {
+            bail!("pass --root with --out; a local signing key file needs the root key");
+        }
+        let response = super::request(
+            config_dir,
+            ControlRequest::NetworkKeygenSigning {
+                network_yaml: yaml,
+                valid_days,
+            },
+        )
+        .await?;
+        println!("{}", response.message);
+        return Ok(());
+    };
+
+    println!("Network: {}", signing.root.scope.name);
+    println!("Root ID: {}", signing.root.kid);
+    println!("Signing: {}", signing.kid);
+    println!("Open:    {}", if signing.open { "yes" } else { "no" });
+    println!("Created: {}", signing.payload.created_at);
+    if let Some(not_after) = signing.not_after {
+        println!("Expires: {}", format_time(not_after)?);
+    }
+    println!("Seeds:");
+    for seed in &signing.payload.seeds {
+        println!("  {} ({})", seed.endpoint, seed.description);
+    }
+    Ok(())
+}
+
+/// Imports existing root and/or signing key files into daemon state.
+pub async fn key_import(
+    config_dir: &Path,
+    root: Option<PathBuf>,
+    signing: Option<PathBuf>,
+) -> Result<()> {
+    if root.is_none() && signing.is_none() {
+        bail!("pass --root <file> and/or --signing <file>");
+    }
+    let root_json = root.map(|path| read(&path)).transpose()?;
+    let signing_json = signing.map(|path| read(&path)).transpose()?;
+    let response = super::request(
+        config_dir,
+        ControlRequest::NetworkKeyStore {
+            root: root_json,
+            signing: signing_json,
+        },
+    )
+    .await?;
+    println!("{}", response.message);
+    Ok(())
+}
+
+/// Deletes stored root and/or signing key files.
+pub async fn key_delete(
+    config_dir: &Path,
+    selector: String,
+    root: bool,
+    signing: bool,
+) -> Result<()> {
+    let response = super::request(
+        config_dir,
+        ControlRequest::NetworkKeyDelete {
+            selector,
+            root,
+            signing,
+        },
+    )
+    .await?;
+    let result: peerlan::control::NetworkKeyDeleteResponse = serde_json::from_value(
+        response
+            .data
+            .context("control response had no delete result")?,
+    )?;
+    if result.deleted.is_empty() {
+        println!("No key files deleted for {}.", result.network);
+    } else {
+        for kind in result.deleted {
+            println!("Deleted {kind} key for {}.", result.network);
+        }
+    }
+    Ok(())
+}
+
+/// Returns whether `root` is already in the local trust store.
+async fn root_is_known(config_dir: &Path, root: Fingerprint) -> Result<bool> {
+    let response = peerlan::control::request(
+        config_dir,
+        ControlRequest::Show {
+            network: root.to_hex(),
+        },
+    )
+    .await?;
+    Ok(response.ok)
+}
+
+/// Prints a new root's full-takeover warning and asks for confirmation unless
+/// `yes`.
+async fn confirm_new_root(config_dir: &Path, root: &RootGrant, yes: bool) -> Result<()> {
+    if root_is_known(config_dir, root.kid).await? {
+        return Ok(());
+    }
+
+    println!("Network:      {}", root.scope.name);
+    println!("Root ID:      {}", root.kid);
+    if let Some(until) = root.not_after {
+        println!("Valid until:  {}", format_time(until)?);
+    }
+    println!();
+    println!("WARNING: This network will take over DNS domain:");
+    println!("  {}", root.scope.domain);
+    for zone in load_zones(config_dir).await? {
+        if zone.root != root.kid.to_hex() && zone.domain == root.scope.name {
+            bail!(
+                "network name {} is already used by root {}",
+                root.scope.name,
+                zone.root
+            );
+        }
+    }
+    println!();
+    println!("All names under this domain and all its subdomains will be resolved");
+    println!("only by this root's signed DNS entries. The official Internet's DNS");
+    println!("will not be reachable for these names while the root is trusted. The");
+    println!("root owner controls them. Only continue if you trust that owner for");
+    println!("this domain. Avoiding TLD overlap or an excessively broad takeover is");
+    println!("the root owner's responsibility.");
+    if yes {
+        println!("Accepted (--yes).");
+        return Ok(());
+    }
+
+    print!("Trust this root and take over this domain? [y/N] ");
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    if io::stdin().read_line(&mut answer)? == 0 {
+        bail!("import cancelled");
+    }
+    match answer.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" => Ok(()),
+        _ => bail!("import cancelled"),
+    }
+}
+
+pub async fn import(
+    config_dir: &Path,
+    input: PathBuf,
+    signing: Option<PathBuf>,
+    assume_yes: bool,
+) -> Result<()> {
+    let text = read(&input)?;
+    if let Some((dns, members)) = Invite::split(&text) {
+        if signing.is_some() {
+            bail!("--signing is only used when importing network.yaml");
+        }
+        let invite = Invite::from_parts(dns, members)?;
+        return import_invite(config_dir, invite, assume_yes).await;
+    }
+    import_network_yaml(config_dir, &text, signing, assume_yes).await
+}
+
+/// Confirms a new root with the user, then lets the daemon import the
+/// invite.
+async fn import_invite(config_dir: &Path, invite: Invite, assume_yes: bool) -> Result<()> {
+    confirm_new_root(config_dir, invite.root(), assume_yes).await?;
+    let response = super::request(
+        config_dir,
+        ControlRequest::ImportBundle {
+            dns: invite.entries.jws,
+            members: invite.members.map(|members| members.jws),
+            replace: None,
+        },
+    )
+    .await?;
+    print_response(response)
+}
+
+async fn import_network_yaml(
+    config_dir: &Path,
+    yaml: &str,
+    signing: Option<PathBuf>,
+    assume_yes: bool,
+) -> Result<()> {
+    let config = NetworkConfig::from_yaml(yaml)?;
+    if let Some(signing_path) = signing {
+        let signing_file = SigningKeyFile::from_json(&read(&signing_path)?)?;
+        let signing = signing_file.parse_and_verify()?;
+        let signing_key = signing_file.secret_key()?;
+        config.verify(&signing)?;
+        confirm_new_root(config_dir, &signing.root, assume_yes).await?;
+        let now = OffsetDateTime::now_utc();
+        let (entries, members) = config.sign(&signing, &signing_key, now)?;
+        let response = super::request(
+            config_dir,
+            ControlRequest::ImportBundle {
+                dns: entries.jws,
+                members: Some(members.jws),
+                replace: None,
+            },
+        )
+        .await?;
+        return print_response(response);
+    }
+
+    let info: peerlan::control::NetworkKeyInfoResponse = super::request_data(
+        config_dir,
+        ControlRequest::NetworkKeyInfo {
+            network: config.domain.clone(),
+        },
+    )
+    .await?;
+    let grant = info.signing_grant.with_context(|| {
+        format!(
+            "no signing key in daemon state for {}; run `peerlan network key import --signing <file>` or pass --signing",
+            config.domain
+        )
+    })?;
+    let signing = SigningGrant::parse_embedded(&grant)?;
+    confirm_new_root(config_dir, &signing.root, assume_yes).await?;
+    let response = super::request(
+        config_dir,
+        ControlRequest::ImportNetworkYaml {
+            yaml: yaml.to_string(),
+        },
+    )
+    .await?;
+    print_response(response)
+}
+
+pub async fn invite(
+    config_dir: &Path,
+    selector: String,
+    to: String,
+    out: Option<PathBuf>,
+) -> Result<()> {
+    let target = iroh::EndpointId::from_z32(&to)
+        .map_err(|e| anyhow::anyhow!("invalid target endpoint id: {e}"))?;
+    let invite: String = super::request_data(
+        config_dir,
+        ControlRequest::ExportInvite {
+            network: selector,
+            target: target.to_z32(),
+        },
+    )
+    .await?;
+    match out {
+        Some(path) => {
+            write_public(&path, &invite)?;
+            println!("Wrote {}", path.display());
+        }
+        None => print!("{invite}"),
+    }
+    Ok(())
+}
+
+pub async fn join(
+    config_dir: &Path,
+    selector: String,
+    via: String,
+    assume_yes: bool,
+) -> Result<()> {
+    let selector = NetworkSelector::parse(&selector)?;
+    let via =
+        EndpointId::from_z32(&via).map_err(|e| anyhow::anyhow!("invalid join endpoint: {e}"))?;
+    let local = node_endpoint_id(config_dir).await?;
+    let fetched: FetchedNetwork = super::request_data(
+        config_dir,
+        ControlRequest::FetchNetwork {
+            selector: selector.to_string(),
+            via: via.to_z32(),
+        },
+    )
+    .await?;
+    let invite = Invite::from_fetched(fetched, &selector, via, Some(local))?;
+    let dns_only = invite.is_dns_only();
+    import_invite(config_dir, invite, assume_yes).await?;
+    if dns_only {
+        println!(
+            "Joined as a DNS-only client; add a DNS record or seed entry for full membership."
+        );
+    }
+    Ok(())
+}
+
+pub async fn export(config_dir: &Path, selector: String, out: PathBuf) -> Result<()> {
+    let yaml: String = super::request_data(
+        config_dir,
+        ControlRequest::ExportNetwork { network: selector },
+    )
+    .await?;
+    write_public(&out, &yaml)?;
+    println!("Wrote {}", out.display());
+    Ok(())
+}
+
+pub async fn list(config_dir: &Path) -> Result<()> {
+    print_network_list(&load_zones(config_dir).await?);
+    Ok(())
+}
+
+/// All trusted networks, preferring the running daemon's live state.
+pub(crate) async fn load_zones(config_dir: &Path) -> Result<Vec<ZoneInfo>> {
+    super::request_data(config_dir, ControlRequest::List).await
+}
+
+/// The trusted network matching a root key ID or network name.
+async fn load_zone(config_dir: &Path, selector: &str) -> Result<ZoneInfo> {
+    let network = selector.to_string();
+    super::request_data(config_dir, ControlRequest::Show { network }).await
+}
+
+/// The compact network list used by `network list` and `info`.
+pub(crate) fn print_network_list(zones: &[ZoneInfo]) {
+    if zones.is_empty() {
+        println!("No trusted networks.");
+        return;
+    }
+    for zone in zones {
+        print_zone_summary(zone);
+    }
+}
+
+fn print_zone_summary(zone: &ZoneInfo) {
+    println!("Network:  {}", zone.domain);
+    println!("Root ID:  {}", zone.root);
+    println!("Open:     {}", if zone.open { "yes" } else { "no" });
+    println!();
+}
+
+pub async fn show(config_dir: &Path, selector: String) -> Result<()> {
+    print_zone_details(&load_zone(config_dir, &selector).await?);
+    Ok(())
+}
+
+pub async fn remove(config_dir: &Path, selector: String) -> Result<()> {
+    let response = super::request(config_dir, ControlRequest::Remove { network: selector }).await?;
+    println!("{}", response.message);
+    Ok(())
+}
+
+pub async fn refresh(config_dir: &Path, selector: String) -> Result<()> {
+    let response =
+        super::request(config_dir, ControlRequest::Refresh { network: selector }).await?;
+    print_response(response)
+}
+
+fn print_response(response: ControlResponse) -> Result<()> {
+    println!("{}", response.message);
+    if let Some(data) = response.data {
+        if let Ok(sync) = serde_json::from_value::<SyncOutcome>(data.clone()) {
+            print_sync(Some(&sync));
+        } else if let Ok(zone) = serde_json::from_value::<ZoneInfo>(data) {
+            print_zone_details(&zone);
+        }
+    }
+    Ok(())
+}
+
+fn print_sync(sync: Option<&SyncOutcome>) {
+    let Some(sync) = sync else {
+        return;
+    };
+    println!(
+        "Sync:    {}/{} peer(s) reached",
+        sync.succeeded, sync.attempted
+    );
+    if let Some(version) = &sync.version {
+        println!("Version: {version}");
+    }
+    for error in &sync.errors {
+        println!("  error: {error}");
+    }
+}
+
+fn print_zone_details(zone: &ZoneInfo) {
+    println!("Network:         {}", zone.domain);
+    println!("Root ID:         {}", zone.root);
+    println!("Open:            {}", if zone.open { "yes" } else { "no" });
+    println!(
+        "Root valid:      {}",
+        if zone.valid_now { "yes" } else { "no" }
+    );
+    if let Some(until) = &zone.valid_until {
+        println!("Root until:      {until}");
+    }
+    if let Some(kid) = &zone.signing_kid {
+        println!("Signing key:     {kid}");
+    }
+    if let Some(created) = &zone.signing_created_at {
+        println!("Signing version: {created}");
+    }
+    if let Some(until) = &zone.signing_valid_until {
+        println!("Signing until:   {until}");
+    }
+    if let Some(version) = &zone.entries_version {
+        println!("DNS version:     {version}");
+    }
+    if zone.full_state {
+        let version = zone.members_version.as_deref().unwrap_or("unknown");
+        println!("Members:         {} (version {version})", zone.member_count);
+    } else {
+        println!("Members:         unknown (DNS-only client)");
+    }
+    println!(
+        "Records:         {}{}",
+        zone.record_count,
+        if zone.usable {
+            ""
+        } else {
+            " (cache not usable)"
+        }
+    );
+    if !zone.seeds.is_empty() {
+        println!("Seeds:");
+        for seed in &zone.seeds {
+            println!("  {} ({})", seed.endpoint, seed.description);
+        }
+    }
+    println!();
+}
+
+async fn node_endpoint_id(config_dir: &Path) -> Result<EndpointId> {
+    let info: peerlan::control::InfoResponse =
+        super::request_data(config_dir, ControlRequest::Info).await?;
+    Ok(info.endpoint_id)
+}
+
+fn expiry(now: OffsetDateTime, days: i64) -> Option<OffsetDateTime> {
+    (days > 0).then(|| now + TimeDuration::days(days))
+}
+
+fn read(path: &Path) -> Result<String> {
+    std::fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))
+}
+
+fn write_private(path: &Path, contents: &str) -> Result<()> {
+    peerlan::fsutil::write_private(path, contents)
+}
+
+fn write_public(path: &Path, contents: &str) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    Ok(std::fs::write(path, contents)?)
+}
+
+// The tests run a control daemon per temp dir. On Windows the control pipe is
+// the single global `\\.\pipe\peerlan`, so parallel test daemons would clash.
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use peerlan::control::ControlContext;
+    use peerlan::keys::FileKeyStore;
+    use peerlan::networks::Networks;
+    use peerlan::policy::{AlpnState, PolicyRuntime, PolicyTargets};
+    use peerlan::{AccessControl, PolicyDocuments, Registry};
+    use std::sync::Arc;
+    use tokio_util::sync::CancellationToken;
+
+    async fn start_test_daemon(dir: &Path) -> CancellationToken {
+        let networks = Networks::load(dir).unwrap();
+        let registry = Arc::new(Registry::new());
+        let access = Arc::new(AccessControl::new(Vec::new(), Default::default()));
+        let proxy = Arc::new(
+            peerlan::localhost_proxy::LocalhostProxy::bind(
+                std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+                &peerlan::LocalhostPorts::none(),
+            )
+            .await,
+        );
+        let alpns = AlpnState::new(false);
+        let policy = PolicyRuntime::new(
+            access,
+            PolicyTargets {
+                registry,
+                networks: networks.clone(),
+                proxy,
+                relay_sets: Vec::new(),
+                mdns: None,
+                alpns,
+                os_routes_tun: None,
+            },
+            None,
+            PolicyDocuments::empty(),
+        );
+        let endpoint_id = FileKeyStore::in_dir(&peerlan::config::state_dir(dir))
+            .load_or_create()
+            .unwrap()
+            .public();
+        let operator = nix::unistd::Uid::current().as_raw().to_string();
+        peerlan::control::set_operator(dir, &operator).unwrap();
+        let shutdown = CancellationToken::new();
+        peerlan::control::spawn(
+            ControlContext {
+                networks,
+                policy,
+                endpoint_id,
+                config_dir: dir.to_path_buf(),
+            },
+            shutdown.clone(),
+        );
+        for _ in 0..100 {
+            if peerlan::control::is_available(dir) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(peerlan::control::is_available(dir));
+        shutdown
+    }
+
+    #[tokio::test]
+    async fn generate_root_can_skip_signing() {
+        let dir = std::env::temp_dir().join(format!("vpn-root-nosign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let seed = FileKeyStore::in_dir(&peerlan::config::state_dir(&dir))
+            .load_or_create()
+            .unwrap()
+            .public()
+            .to_z32();
+        let config = dir.join("network.yaml");
+        std::fs::write(
+            &config,
+            format!(
+                "domain: nosign.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\n"
+            ),
+        )
+        .unwrap();
+
+        generate_root(&dir, config, 0, None, true, true)
+            .await
+            .unwrap();
+
+        assert!(dir.join("nosign.example.root.json").is_file());
+        assert!(!dir.join("nosign.example.signing.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn generate_store_and_reuse_root_in_state() {
+        let dir = std::env::temp_dir().join(format!("vpn-generate-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let seed = FileKeyStore::in_dir(&peerlan::config::state_dir(&dir))
+            .load_or_create()
+            .unwrap()
+            .public()
+            .to_z32();
+        let config = dir.join("network.yaml");
+        std::fs::write(
+            &config,
+            format!(
+                "domain: keys.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\n"
+            ),
+        )
+        .unwrap();
+        let shutdown = start_test_daemon(&dir).await;
+
+        generate_root(&dir, config.clone(), 0, None, false, false)
+            .await
+            .unwrap();
+        let root_path = peerlan::config::network_root_key_file(&dir, "keys.example");
+        let signing_path = peerlan::config::network_signing_key_file(&dir, "keys.example");
+        assert!(root_path.is_file());
+        assert!(signing_path.is_file());
+        let first_signing = std::fs::read_to_string(&signing_path).unwrap();
+
+        // Re-signing without a root path reuses the root stored in state.
+        generate_signing(&dir, None, config, 30, None)
+            .await
+            .unwrap();
+        let second_signing = std::fs::read_to_string(&signing_path).unwrap();
+        assert_ne!(first_signing, second_signing);
+
+        shutdown.cancel();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn key_delete_removes_only_existing_requested_files() {
+        let dir = std::env::temp_dir().join(format!("vpn-key-delete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let seed = FileKeyStore::in_dir(&peerlan::config::state_dir(&dir))
+            .load_or_create()
+            .unwrap()
+            .public()
+            .to_z32();
+        let config = dir.join("network.yaml");
+        std::fs::write(
+            &config,
+            format!(
+                "domain: delete.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\n"
+            ),
+        )
+        .unwrap();
+        let shutdown = start_test_daemon(&dir).await;
+        generate_root(&dir, config, 0, None, false, false)
+            .await
+            .unwrap();
+        let root_path = peerlan::config::network_root_key_file(&dir, "delete.example");
+        let signing_path = peerlan::config::network_signing_key_file(&dir, "delete.example");
+        assert!(root_path.is_file());
+        assert!(signing_path.is_file());
+
+        key_delete(&dir, "delete.example".into(), true, false)
+            .await
+            .unwrap();
+        assert!(!root_path.exists());
+        assert!(signing_path.is_file());
+
+        key_delete(&dir, "delete.example".into(), true, true)
+            .await
+            .unwrap();
+        assert!(!root_path.exists());
+        assert!(!signing_path.exists());
+
+        shutdown.cancel();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn create_generates_root_signing_and_sync() {
+        let dir = std::env::temp_dir().join(format!("vpn-create-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let seed = FileKeyStore::in_dir(&peerlan::config::state_dir(&dir))
+            .load_or_create()
+            .unwrap()
+            .public()
+            .to_z32();
+        let config = dir.join("network.yaml");
+        std::fs::write(
+            &config,
+            format!(
+                "domain: create.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\ndns: []\nmembers: []\n"
+            ),
+        )
+        .unwrap();
+
+        let shutdown = start_test_daemon(&dir).await;
+        create(&dir, config, false).await.unwrap();
+
+        let base = peerlan::config::network_state_dir(&dir, "create.example");
+        assert!(base.join("root.json").is_file());
+        assert!(base.join("signing.json").is_file());
+        assert!(base.join("sync.json").is_file());
+
+        let by_domain = load_zone(&dir, "create.example").await.unwrap();
+        let by_root = load_zone(&dir, &by_domain.root).await.unwrap();
+        assert_eq!(by_root.domain, "create.example");
+        assert_eq!(by_root.root, by_domain.root);
+        shutdown.cancel();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn create_supports_multiple_identifiers() {
+        let dir =
+            std::env::temp_dir().join(format!("vpn-create-identifiers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let seed = FileKeyStore::in_dir(&peerlan::config::state_dir(&dir))
+            .load_or_create()
+            .unwrap()
+            .public()
+            .to_z32();
+        let name = "create.example@10-dev@team";
+        let config = dir.join("network.yaml");
+        std::fs::write(
+            &config,
+            format!(
+                "domain: {name}\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\ndns: []\nmembers: []\n"
+            ),
+        )
+        .unwrap();
+
+        let shutdown = start_test_daemon(&dir).await;
+        create(&dir, config, false).await.unwrap();
+
+        let base = peerlan::config::network_state_dir(&dir, name);
+        assert!(base.join("root.json").is_file());
+        assert!(base.join("signing.json").is_file());
+        assert!(base.join("sync.json").is_file());
+
+        let zone = load_zone(&dir, name).await.unwrap();
+        assert_eq!(zone.domain, name);
+        shutdown.cancel();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,0 +1,323 @@
+# Root-signed PeerLAN networks
+
+PeerLAN networks are root-signed. This document describes the data model,
+the `peerlan network` CLI, DNS entries and members. How snapshots reach other
+nodes is in [Network sync](sync.md); how members are used for access control
+is in [Networking details](networking.md); how the OS routes DNS queries is in
+[DNS setup](dns-setup.md).
+
+## Trust chain
+
+```text
+root grant (self-signed; network name + DNS domain; optionally offline)
+    └── signing grant (root-signed; signing key, seeds, open, validity)
+            ├── members snapshot (signed by the signing key)
+            └── DNS entries snapshot (signed by the signing key)
+```
+
+Both keys are stored in daemon state by default; `--offline` keeps the root
+outside state. The signing key signs both snapshots. Each
+snapshot embeds the signing grant, which embeds the root, so it is
+self-contained up to the trusted root.
+
+- The signing grant carries the signing key, seed list, open flag and
+  validity. Changing seeds or the open flag requires a new root-signed signing
+  grant; a newer `created_at` wins over higher snapshot versions and may reset
+  the members/DNS version sequences.
+- Members and DNS versions are independent. Equal versions with different
+  bytes are rejected.
+
+## Network names and DNS domains
+
+- A root is identified by exactly one network name. It is a DNS domain plus
+  optional identifiers separated by `@`, for example `mymesh.peerlan`,
+  `mymesh.peerlan@10-dev` or `mymesh.peerlan@10-dev@team`. Identifiers may
+  contain ASCII letters, digits, `-`, `_` and `.`, must not be empty and must
+  not start or end with `.`; `/`, whitespace and other filesystem-problematic
+  symbols are rejected. Everything is lowercase.
+- The DNS domain is the part before the first `@`. `mymesh.peerlan@10-dev`
+  takes over `mymesh.peerlan` and all its subdomains, exactly like the
+  unsuffixed name. The identifiers are not part of any DNS name; they only
+  make overlapping networks distinguishable in commands, config selectors and
+  the trust store.
+- Multiple networks may share the same DNS domain (or use nested domains).
+  Their full network names must still be unique.
+- DNS lookups consider every trusted network whose DNS domain covers the
+  query, ordered lexically by full network name. The first network that
+  defines the queried name wins, so `mymesh.peerlan` overrides
+  `mymesh.peerlan@10-dev`, which overrides `mymesh.peerlan@20-sales`. Later
+  networks still supply names that earlier networks do not define.
+- A query for an unknown name inside the DNS domain is answered from the
+  current snapshot (NXDOMAIN). A passive mobile client refreshes a cache older
+  than four hours first. If no matching network has a usable snapshot, the
+  answer is SERVFAIL. There is no system-resolver fallback inside a root.
+- The root owner is responsible for choosing a domain it controls, avoiding
+  TLD overlap and not taking over more of a public domain than intended.
+- Basic validation rejects wildcards, TLD-only roots, invalid DNS names, and
+  a root that is itself a common public suffix: exactly two labels with a
+  two-letter TLD and a common suffix label such as `co`, `com`, `org`, `net`,
+  `gov`, `edu`, `ac`, `sch`, `nhs`, `ltd`, `plc`. Examples are `co.uk`,
+  `com.au`, `org.uk` and `com.it`. Ordinary subdomains such as
+  `example.co.uk` and `vpn.example.co.uk` are allowed with the takeover
+  warning. This is a short heuristic, not the Public Suffix List.
+- The import confirmation lists the network name and the DNS domain it takes
+  over, and warns that the official Internet's DNS is not reachable for those
+  names while the root is trusted.
+
+## Network YAML
+
+`network.yaml` is the editable source for one network:
+
+```yaml
+domain: mymesh.peerlan@10-dev
+open: false
+seeds:
+  - endpoint: <endpoint-id-z32>
+    description: Seed server
+dns:
+  - name: server.mymesh.peerlan
+    value: <endpoint-id-z32>
+members:
+  - endpoint: <endpoint-id-z32>
+    description: Alice's laptop
+```
+
+- `domain` holds the full network name. The optional `@`-separated identifiers
+  distinguish overlapping networks; DNS records stay below the DNS domain
+  before the first `@`.
+- The seed list must be non-empty; every seed needs a description.
+- Every member needs a description.
+- `dns` records default to `type: AAAA` and `ttl: 3600`, so most only need
+  `name` and `value`.
+
+## Commands
+
+Create the root and signing keys from `network.yaml`. By default both are
+stored in daemon state and reused by later commands:
+
+```bash
+peerlan network key generate root network.yaml --root-valid-days 0
+```
+
+Keep the root offline only when that separation is wanted:
+
+```bash
+peerlan network key generate root network.yaml --offline
+# root: <network-yaml-dir>/<network-name>.root.json
+# signing key: still stored in daemon state
+```
+
+`--out <file>` chooses a different offline root path. `--no-signing` skips
+signing-key generation; create it later with:
+
+```bash
+peerlan network key generate signing \
+  network.yaml \
+  --root <network-name>.root.json \
+  --valid-days 365
+```
+
+Without `--root`, `key generate signing` uses the root stored in daemon state.
+Without `--out`, the new signing key is stored in daemon state. `--out` writes
+a local signing file instead.
+
+Import existing keys into daemon state:
+
+```bash
+peerlan network key import --root root.json --signing signing.json
+```
+
+Importing only `--signing` is enough when the root stays offline. A provided
+root grant must belong to the YAML's network name.
+
+Delete stored keys with:
+
+```bash
+peerlan network key delete <root-key-id-or-network-name>
+# delete only the root:
+peerlan network key delete <root-key-id-or-network-name> --signing=false
+```
+
+Both `--root` and `--signing` default to true. Missing files are ignored; only
+files that actually existed are reported as deleted. Deleting keys does not
+remove the trusted network snapshot.
+
+Publish the network:
+
+```bash
+peerlan network import network.yaml
+```
+
+Import signs with the signing key already in daemon state. `--signing <file>`
+uses an external signing file for this import without storing it. The signing
+grant must have the same network name and the same set of seed endpoints as
+`network.yaml` (order does not matter); the `open` flag must match as well.
+
+Import only stores the signed state. A running node keeps it in sync
+automatically; there is no post-import one-shot sync. The
+`create` command runs `key generate root`, `key generate signing` and the initial import
+in one step:
+
+```bash
+peerlan network create network.yaml
+# or, with an offline root:
+peerlan network create network.yaml --offline
+```
+
+### State layout
+
+The daemon state holds the reusable keys and signed snapshots:
+
+```text
+<config dir>/
+  state/
+    secret.key
+    network/
+      <network-name>/
+        root.json      # root private key + self-signed root grant
+        signing.json   # signing private key + root-signed signing grant
+        sync.json      # cached signed DNS and members snapshots
+```
+
+With `--offline`/`--out`, the root file lives outside state instead. The root
+file must be backed up. The signing file may be copied to other nodes that need
+to publish members or DNS updates. `sync.json` is managed by PeerLAN. All
+private files are mode `0600`.
+
+### Exporting
+
+Dump the current full state as an editable `network.yaml` (seed/DNS-server
+nodes only):
+
+```bash
+peerlan network export <root-key-id-or-network-name> --out ./network.yaml
+```
+
+The YAML is written in the order `domain`, `open`, `seeds`, `dns`, `members`.
+Members and seeds are sorted by description and then by the z32 endpoint, so
+related entries stay together. Edit the file, then re-import it:
+
+```bash
+peerlan network import ./network.yaml --signing mymesh.signing
+```
+
+### Joining through a node
+
+If you already have another member's EndpointID, you can join through it
+without an invite file:
+
+```bash
+peerlan network join <root-key-id-or-network-name> --via <endpoint-id>
+```
+
+The daemon must be running. If you are already an effective member of that
+network, the command prints a warning and does nothing. Otherwise it asks the
+given node for the DNS and members snapshots over the normal sync protocol and
+imports them with the same network-name/confirmation checks as an invite.
+
+The inviter must have added your EndpointID to the network first. A DNS-only
+response is accepted for a client-only member. Full members state requires
+your endpoint to be listed in DNS (a server) or as a seed.
+
+### Invites
+
+Export a signed invite for one target endpoint:
+
+```bash
+peerlan network invite <root-key-id-or-network-name> --to <endpoint-id> --out server.invite
+peerlan network invite <root-key-id-or-network-name> --to <endpoint-id> --out client.jws
+```
+
+- A seed or DNS-listed server gets a full two-line invite: DNS JWS, then
+  members JWS.
+- An ordinary member gets a one-line DNS-only invite.
+- A target that is not a member or seed is rejected.
+- Export always writes a trailing newline. Import accepts an optional final
+  newline and rejects more than two non-empty lines.
+
+Import a client or full invite:
+
+```bash
+peerlan network import client.jws
+peerlan network import server.invite
+```
+
+The first trust of a new root prints the full-takeover warning and prompts.
+`-y` / `--yes` skips the prompt but still prints the warning. A full invite is
+rejected for ordinary clients even if the file leaks. A full network name can
+belong to only one trusted root; importing a second root with the same name is
+rejected. Different names may share a DNS domain.
+
+### Inspecting
+
+```bash
+peerlan network list
+peerlan network show <root-key-id-or-network-name>
+peerlan network refresh <root-key-id-or-network-name>
+peerlan network remove <root-key-id-or-network-name>
+```
+
+`list` shows each network's name, root ID and open status. `show`
+additionally prints the signing grant version, members (when known), DNS
+version, record count and seeds.
+
+## DNS entries
+
+The `dns` section of `network.yaml`:
+
+```yaml
+dns:
+  - name: alice.mymesh.peerlan
+    value: <endpoint-id-z32>
+
+  - name: www.mymesh.peerlan
+    type: A
+    value: 192.0.2.10
+
+  - name: short-lived.mymesh.peerlan
+    ttl: 60
+    value: <endpoint-id-z32>
+```
+
+- `type` defaults to `AAAA`; `ttl` defaults to 3600 seconds.
+- Owner names must be at or below the network's DNS domain (the part before
+  the first `@`).
+- Records use `value` for a single plain value or the TXT-only `values` list.
+- `AAAA` values may be IPv6 literals or EndpointID z32 strings. An EndpointID
+  resolves to the peer's overlay IPv6 address.
+- `A` values are IPv4 literals.
+- CNAME/MX/NS/SRV/PTR/TXT values remain ordinary DNS values.
+- The `.peerlan` suffix is not special.
+
+## Members
+
+```yaml
+members:
+  - endpoint: <endpoint-id-z32>
+    description: Alice's laptop
+```
+
+Every member needs a non-empty description.
+
+- The whole members snapshot is signed once; descriptions are plain signed
+  payload fields.
+- At most 1000 explicit members are allowed.
+- Seeds from the signing grant are implicit members and do not need a
+  members entry.
+- A node that stops being a seed or DNS-listed server for a network drops its
+  cached members snapshot.
+- For closed networks, every `AAAA` value that is an EndpointID must be in the
+  effective member set (explicit members plus seeds). Extra members
+  without DNS records are allowed.
+- Open networks still store the members list but ignore it for access.
+
+## Sync and access
+
+- Sync keeps every node's snapshots current; see [Network sync](sync.md).
+  Ordinary clients are offered DNS only; seeds and DNS-listed servers are also
+  offered the members snapshot.
+- Because a DNS-only client never receives the members snapshot, it can only
+  report the number of seeds; the mobile UI labels the total member count as
+  unknown in that case.
+- Inbound access, `firewall` and `routed_networks` selectors and router
+  targets are described in [Networking details](networking.md).

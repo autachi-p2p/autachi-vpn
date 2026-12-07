@@ -314,15 +314,21 @@ async fn build_records(
                 record_name(&record.value)?,
             )),
         )]),
-        RecordType::Txt => Ok(vec![Record::from_rdata(
-            query_name.clone(),
-            ttl,
-            RData::TXT(TXT::new(if record.values.is_empty() {
-                vec![record.value.clone()]
+        RecordType::Txt => {
+            let values = if record.values.is_empty() {
+                std::slice::from_ref(&record.value)
             } else {
-                record.values.clone()
-            })),
-        )]),
+                record.values.as_slice()
+            };
+            // Each character-string is limited to 255 bytes.
+            let txt = TXT::try_new(values.iter().map(|v| v.as_bytes()))
+                .map_err(|e| anyhow::anyhow!("invalid TXT value: {e}"))?;
+            Ok(vec![Record::from_rdata(
+                query_name.clone(),
+                ttl,
+                RData::TXT(txt),
+            )])
+        }
     }
 }
 

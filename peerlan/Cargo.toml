@@ -72,7 +72,7 @@ system-configuration = "0.8"
 core-foundation = "0.10"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61.2", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -94,7 +94,7 @@ libc = "=0.2.189"
 
 [dev-dependencies]
 tempfile = "3"
-nix = { version = "0.31", features = ["user"] }
+nix = { version = "0.32", features = ["user"] }
 # Live relay/pkarr servers and endpoint helpers for the end-to-end tests.
 iroh = { workspace = true, features = ["test-utils"] }
 tokio = { workspace = true }

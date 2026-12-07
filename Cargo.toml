@@ -18,9 +18,9 @@ data-encoding = "2"
 data-encoding-macro = "0.1"
 # DNS message parsing only; the resolver has no socket of its own.
 hickory-proto = "0.26"
-iroh = "1.5"
-iroh-relay = "1.5"
-noq = { version = "1.5", default-features = false, features = ["rustls"] }
+iroh = "1.6"
+iroh-relay = "1.6"
+noq = { version = "1.6", default-features = false, features = ["rustls"] }
 rand = { version = "0.10", features = ["sys_rng"] }
 serde = { version = "1", features = ["derive"] }
 serde_ignored = "0.1"

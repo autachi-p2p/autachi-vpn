@@ -22,7 +22,7 @@ peerlan = { path = "../peerlan" }
 iroh = { workspace = true }
 # Proc-macro / library-mode UniFFI: no UDL file, no build.rs scaffolding.
 # `cli` pulls in `uniffi_bindgen_main` for the tiny bindgen bin target.
-uniffi = { version = "0.32", features = ["cli"] }
+uniffi = { version = "0.33", features = ["cli"] }
 
 tokio = { workspace = true }
 tokio-util = { workspace = true }

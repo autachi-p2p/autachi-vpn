@@ -308,6 +308,7 @@ impl VpnNode {
                 lookup: RelaySetLookup::RelayOnly,
                 hold: None,
                 data_over_relay: set_config.data_over_relay,
+                min_protocol_version: iroh::RelayProtocolVersion::V3,
             });
             builder = builder.add_custom_transport(Arc::new(set.clone()));
             relay_sets.push(Arc::new(set.clone()));

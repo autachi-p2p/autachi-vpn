@@ -12,6 +12,7 @@
 
 mod entries;
 mod grant;
+mod grant_key;
 mod invite;
 mod members;
 mod network_config;
@@ -26,6 +27,7 @@ pub use grant::{
     RootKeyFile, SigningGrant, SigningKeyFile, format_time, normalize_name, normalize_network_name,
     normalize_root_domain, parse_time, validate_dns_name,
 };
+pub use grant_key::{GrantPublicKey, GrantSecretKey};
 pub use invite::Invite;
 pub use members::{MembersInput, MembersJws, MembersPayload};
 pub use network_config::NetworkConfig;
@@ -701,8 +703,8 @@ records:
     struct Fixture {
         custom: Arc<Networks>,
         _dir: tempfile::TempDir,
-        root_key: SecretKey,
-        signing_key: SecretKey,
+        root_key: GrantSecretKey,
+        signing_key: GrantSecretKey,
         root: RootGrant,
         signing: SigningGrant,
         entries: EntriesJws,
@@ -711,8 +713,8 @@ records:
     fn fixture(created_at: OffsetDateTime) -> Fixture {
         let dir = tempfile::TempDir::new().unwrap();
         let custom = Networks::load(dir.path()).unwrap();
-        let root_key = SecretKey::generate();
-        let signing_key = SecretKey::generate();
+        let root_key = GrantSecretKey::generate();
+        let signing_key = GrantSecretKey::generate();
         let root = RootGrant::generate("example.peerlan", None, None, &root_key).unwrap();
         let signing = SigningGrant::sign(
             &root,
@@ -750,8 +752,8 @@ records:
         records: &str,
         created_at: OffsetDateTime,
     ) -> Arc<Zone> {
-        let root_key = SecretKey::generate();
-        let signing_key = SecretKey::generate();
+        let root_key = GrantSecretKey::generate();
+        let signing_key = GrantSecretKey::generate();
         let root = RootGrant::generate(name, None, None, &root_key).unwrap();
         let signing = SigningGrant::sign(
             &root,
@@ -802,8 +804,8 @@ records:
             .await
             .unwrap();
 
-        let other_root_key = SecretKey::generate();
-        let other_signing_key = SecretKey::generate();
+        let other_root_key = GrantSecretKey::generate();
+        let other_signing_key = GrantSecretKey::generate();
         let other_root =
             RootGrant::generate("example.peerlan", None, None, &other_root_key).unwrap();
         let other_seed =
@@ -1088,8 +1090,8 @@ records:
         let now = OffsetDateTime::now_utc();
         let dir = tempfile::TempDir::new().unwrap();
         let custom = Networks::load(dir.path()).unwrap();
-        let root_key = SecretKey::generate();
-        let signing_key = SecretKey::generate();
+        let root_key = GrantSecretKey::generate();
+        let signing_key = GrantSecretKey::generate();
         let root = RootGrant::generate("example.peerlan", None, None, &root_key).unwrap();
         let signing = SigningGrant::sign(
             &root,
@@ -1269,7 +1271,7 @@ records:
             .await
             .unwrap();
 
-        let new_key = SecretKey::generate();
+        let new_key = GrantSecretKey::generate();
         let newer = SigningGrant::sign(
             &fixture.root,
             &fixture.root_key,
@@ -1321,7 +1323,7 @@ records:
             .await
             .unwrap();
 
-        let new_key = SecretKey::generate();
+        let new_key = GrantSecretKey::generate();
         let newer = SigningGrant::sign(
             &fixture.root,
             &fixture.root_key,
@@ -1372,8 +1374,8 @@ records:
     async fn members_and_dns_snapshots_are_stored_together() {
         let dir = tempfile::TempDir::new().unwrap();
         let custom = Networks::load(dir.path()).unwrap();
-        let root_key = SecretKey::generate();
-        let signing_key = SecretKey::generate();
+        let root_key = GrantSecretKey::generate();
+        let signing_key = GrantSecretKey::generate();
         let member = SecretKey::from_bytes(&[7u8; 32]).public();
         let other = SecretKey::from_bytes(&[9u8; 32]).public();
         let seed = SecretKey::from_bytes(&[8u8; 32]).public();
@@ -1434,8 +1436,8 @@ records:
     async fn inconsistent_members_and_dns_pair_is_rejected() {
         let dir = tempfile::TempDir::new().unwrap();
         let custom = Networks::load(dir.path()).unwrap();
-        let root_key = SecretKey::generate();
-        let signing_key = SecretKey::generate();
+        let root_key = GrantSecretKey::generate();
+        let signing_key = GrantSecretKey::generate();
         let member = SecretKey::from_bytes(&[7u8; 32]).public();
         let now = OffsetDateTime::now_utc();
         let root = RootGrant::generate("example.com", None, None, &root_key).unwrap();

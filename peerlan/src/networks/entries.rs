@@ -1,5 +1,6 @@
 //! Signed DNS entries payloads for root-signed networks.
 
+use super::GrantSecretKey;
 use super::grant::{
     DomainScope, RootGrant, SigningGrant, format_time, normalize_name, parse_time,
     validate_dns_name,
@@ -7,7 +8,7 @@ use super::grant::{
 use super::snapshot::{SignedSnapshot, SnapshotPayload};
 pub use crate::one_or_many::OneOrMany;
 use anyhow::{Context, Result, bail};
-use iroh::{EndpointId, SecretKey};
+use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -432,7 +433,7 @@ impl EntriesJws {
         version: OffsetDateTime,
         root: &RootGrant,
         signing: &SigningGrant,
-        signing_key: &SecretKey,
+        signing_key: &GrantSecretKey,
     ) -> Result<Self> {
         let payload = EntriesPayload::from_yaml(entries_yaml, version, root, signing)?;
         Self::sign_payload(payload, signing, signing_key)
@@ -443,7 +444,7 @@ impl EntriesJws {
         version: OffsetDateTime,
         root: &RootGrant,
         signing: &SigningGrant,
-        signing_key: &SecretKey,
+        signing_key: &GrantSecretKey,
     ) -> Result<Self> {
         let payload = EntriesPayload::from_records(records, version, root, signing)?;
         Self::sign_payload(payload, signing, signing_key)

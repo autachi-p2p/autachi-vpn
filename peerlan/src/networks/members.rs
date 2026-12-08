@@ -1,9 +1,10 @@
 //! Signed members snapshots for root-signed networks.
 
+use super::GrantSecretKey;
 use super::grant::{EndpointEntry, SigningGrant, format_time, normalize_entries};
 use super::snapshot::{SignedSnapshot, SnapshotPayload};
 use anyhow::{Context, Result, bail};
-use iroh::{EndpointId, SecretKey};
+use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use time::OffsetDateTime;
@@ -60,7 +61,7 @@ impl MembersJws {
         members_yaml: &str,
         version: OffsetDateTime,
         signing: &SigningGrant,
-        signing_key: &SecretKey,
+        signing_key: &GrantSecretKey,
     ) -> Result<Self> {
         let input: MembersInput =
             yaml_serde::from_str(members_yaml).context("failed to parse members YAML")?;
@@ -76,7 +77,7 @@ impl MembersJws {
         members: Vec<EndpointEntry>,
         version: OffsetDateTime,
         signing: &SigningGrant,
-        signing_key: &SecretKey,
+        signing_key: &GrantSecretKey,
     ) -> Result<Self> {
         let payload = MembersPayload {
             format: MEMBERS_FORMAT,
@@ -154,7 +155,7 @@ mod tests {
 
     #[test]
     fn duplicate_members_are_rejected() {
-        let endpoint = SecretKey::from_bytes(&[1u8; 32]).public().to_z32();
+        let endpoint = iroh::SecretKey::from_bytes(&[1u8; 32]).public().to_z32();
         let members = vec![
             EndpointEntry {
                 endpoint: endpoint.clone(),
@@ -170,7 +171,7 @@ mod tests {
 
     #[test]
     fn members_require_a_description() {
-        let endpoint = SecretKey::from_bytes(&[1u8; 32]).public().to_z32();
+        let endpoint = iroh::SecretKey::from_bytes(&[1u8; 32]).public().to_z32();
         let members = vec![EndpointEntry {
             endpoint,
             description: "   ".into(),
@@ -180,8 +181,8 @@ mod tests {
 
     #[test]
     fn members_are_sorted_by_endpoint() {
-        let a = SecretKey::from_bytes(&[1u8; 32]).public().to_z32();
-        let b = SecretKey::from_bytes(&[2u8; 32]).public().to_z32();
+        let a = iroh::SecretKey::from_bytes(&[1u8; 32]).public().to_z32();
+        let b = iroh::SecretKey::from_bytes(&[2u8; 32]).public().to_z32();
         let members = normalize_members(vec![
             EndpointEntry {
                 endpoint: b.clone(),

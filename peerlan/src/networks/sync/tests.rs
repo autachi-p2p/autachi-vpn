@@ -1,7 +1,9 @@
 use super::protocol::{Fetch, FetchResponse, SyncReject};
 use super::session::fetch_response;
 use super::*;
-use crate::networks::{EndpointEntry, EntriesJws, MembersJws, RootGrant, SigningGrant};
+use crate::networks::{
+    EndpointEntry, EntriesJws, GrantSecretKey, MembersJws, RootGrant, SigningGrant,
+};
 use iroh::address_lookup::EndpointData;
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::RelayMode;
@@ -15,17 +17,17 @@ use time::OffsetDateTime;
 /// One signed network with its keys.
 struct TestNetwork {
     name: String,
-    root_key: SecretKey,
-    signing_key: SecretKey,
+    root_key: GrantSecretKey,
+    signing_key: GrantSecretKey,
     root: RootGrant,
     signing: SigningGrant,
 }
 
 impl TestNetwork {
     fn new(name: &str, seeds: &[EndpointId], created_at: OffsetDateTime) -> Self {
-        let root_key = SecretKey::generate();
+        let root_key = GrantSecretKey::generate();
         let root = RootGrant::generate(name, None, None, &root_key).unwrap();
-        let signing_key = SecretKey::generate();
+        let signing_key = GrantSecretKey::generate();
         let signing = sign_grant(&root, &root_key, &signing_key, seeds, created_at);
         Self {
             name: name.into(),
@@ -73,8 +75,8 @@ impl TestNetwork {
 
 fn sign_grant(
     root: &RootGrant,
-    root_key: &SecretKey,
-    signing_key: &SecretKey,
+    root_key: &GrantSecretKey,
+    signing_key: &GrantSecretKey,
     seeds: &[EndpointId],
     created_at: OffsetDateTime,
 ) -> SigningGrant {

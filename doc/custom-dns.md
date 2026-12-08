@@ -27,6 +27,28 @@ self-contained up to the trusted root.
 - Members and DNS versions are independent. Equal versions with different
   bytes are rejected.
 
+### Signatures
+
+Grants and snapshots are compact JWS, and root and signing keys are JWKs,
+using the post-quantum/traditional composite `ML-DSA-87-ES384` from
+draft-ietf-jose-pq-composite-sigs (Composite ML-DSA of RFC 10073,
+`COMPSIG-MLDSA87-ECDSA-P384-SHA512`):
+
+- A JWK has `kty` `AKP`, `alg` `ML-DSA-87-ES384`, `pub` (ML-DSA-87 public key
+  `||` uncompressed P-384 point, 2689 bytes) and, for private keys, `priv`
+  (32-byte ML-DSA seed `||` RFC 5915 ECPrivateKey, 96 bytes).
+- Both algorithms sign `M' = Prefix || Label || 0x00 || SHA-512(signing
+  input)`; ML-DSA uses the label as its context and hedged signing, ECDSA
+  uses SHA-384. A signature (ML-DSA signature `||` DER ECDSA signature, about
+  4.7 KB) is only valid if both components verify, so forging one requires
+  breaking both ML-DSA-87 and P-384.
+- The key ID is SHA3-256 over the canonical public JWK
+  `{"alg":…,"kty":"AKP","pub":…}`.
+- Because every snapshot embeds its signing grant and the root grant, the
+  keys and signatures add up: a root grant is about 11 KB, a signing grant
+  about 27 KB and each snapshot about 42 KB, so a two-line invite is about
+  85 KB.
+
 ## Network names and DNS domains
 
 - A root is identified by exactly one network name. It is a DNS domain plus

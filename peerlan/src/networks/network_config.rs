@@ -1,11 +1,11 @@
 //! Unified editable network YAML: network name, policy, seeds, DNS and members.
 
+use super::GrantSecretKey;
 use super::entries::{DnsRecord, EntriesJws};
 use super::grant::{EndpointEntry, SigningGrant, normalize_network_name};
 use super::members::MembersJws;
 use super::store::ZoneState;
 use anyhow::{Context, Result, bail};
-use iroh::SecretKey;
 use std::collections::BTreeSet;
 use time::OffsetDateTime;
 
@@ -111,7 +111,7 @@ impl NetworkConfig {
     pub fn sign(
         &self,
         signing: &SigningGrant,
-        signing_key: &SecretKey,
+        signing_key: &GrantSecretKey,
         version: OffsetDateTime,
     ) -> Result<(EntriesJws, MembersJws)> {
         self.verify(signing)?;
@@ -160,8 +160,8 @@ mod tests {
 
     #[test]
     fn seed_order_does_not_matter_and_signs_snapshots() {
-        let root_key = SecretKey::from_bytes(&[5u8; 32]);
-        let signing_key = SecretKey::from_bytes(&[6u8; 32]);
+        let root_key = GrantSecretKey::generate();
+        let signing_key = GrantSecretKey::generate();
         let root = RootGrant::generate("example.peerlan", None, None, &root_key).unwrap();
         let a = seed(7);
         let b = seed(8);
@@ -201,8 +201,8 @@ mod tests {
 
     #[test]
     fn identifiers_are_not_part_of_dns_names() {
-        let root_key = SecretKey::from_bytes(&[31u8; 32]);
-        let signing_key = SecretKey::from_bytes(&[32u8; 32]);
+        let root_key = GrantSecretKey::generate();
+        let signing_key = GrantSecretKey::generate();
         let root = RootGrant::generate("example.peerlan@10-dev", None, None, &root_key).unwrap();
         let signing = SigningGrant::sign(
             &root,
@@ -252,8 +252,8 @@ mod tests {
 
     #[test]
     fn seed_descriptions_must_match_the_signing_grant() {
-        let root_key = SecretKey::from_bytes(&[21u8; 32]);
-        let signing_key = SecretKey::from_bytes(&[22u8; 32]);
+        let root_key = GrantSecretKey::generate();
+        let signing_key = GrantSecretKey::generate();
         let root = RootGrant::generate("example.peerlan", None, None, &root_key).unwrap();
         let granted_seed = EndpointEntry {
             endpoint: seed(23).endpoint,
@@ -286,8 +286,8 @@ mod tests {
 
     #[test]
     fn seeds_must_match_the_signing_grant() {
-        let root_key = SecretKey::from_bytes(&[1u8; 32]);
-        let signing_key = SecretKey::from_bytes(&[2u8; 32]);
+        let root_key = GrantSecretKey::generate();
+        let signing_key = GrantSecretKey::generate();
         let root = RootGrant::generate("example.peerlan", None, None, &root_key).unwrap();
         let granted_seed = seed(3);
         let config_seed = seed(4);

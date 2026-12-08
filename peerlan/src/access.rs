@@ -224,7 +224,8 @@ pub fn collect_localhost_ports(rules: &[FirewallRule]) -> Result<LocalhostPorts,
 mod tests {
     use super::*;
     use crate::networks::{
-        EndpointEntry, EntriesJws, Fingerprint, MembersJws, RootGrant, SigningGrant,
+        EndpointEntry, EntriesJws, Fingerprint, GrantSecretKey, MembersJws, PublicJwk, RootGrant,
+        SigningGrant,
     };
     use crate::ports::{PortProtocol, PortRange};
     use iroh::SecretKey;
@@ -237,13 +238,16 @@ mod tests {
 
     async fn add_zone(
         dns: &Arc<Networks>,
-        root_key: &SecretKey,
-        signing_key: &SecretKey,
+        root_key: &GrantSecretKey,
+        signing_key: &GrantSecretKey,
         open: bool,
         members: &[EndpointId],
         full_state: bool,
     ) -> Fingerprint {
-        let domain = format!("net{}.test", root_key.public().to_z32());
+        let kid = PublicJwk::from_public(&root_key.public())
+            .thumbprint()
+            .unwrap();
+        let domain = format!("net{}.test", &kid.to_hex()[..16]);
         let root = RootGrant::generate(&domain, None, None, root_key).unwrap();
         let seed = EndpointEntry::new(key(90).public(), "seed");
         let now = OffsetDateTime::now_utc();
@@ -308,8 +312,24 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let dns = Networks::load(dir.path()).unwrap();
         let peer = key(1).public();
-        let first = add_zone(&dns, &key(2), &key(3), false, &[peer], true).await;
-        let second = add_zone(&dns, &key(4), &key(5), false, &[peer], true).await;
+        let first = add_zone(
+            &dns,
+            &GrantSecretKey::generate(),
+            &GrantSecretKey::generate(),
+            false,
+            &[peer],
+            true,
+        )
+        .await;
+        let second = add_zone(
+            &dns,
+            &GrantSecretKey::generate(),
+            &GrantSecretKey::generate(),
+            false,
+            &[peer],
+            true,
+        )
+        .await;
         let access = AccessControl::new(
             vec![rule("22", first), rule("443", second)],
             NetworkSelection::default(),
@@ -328,8 +348,24 @@ mod tests {
         let dns = Networks::load(dir.path()).unwrap();
         let member = key(1).public();
         let outsider = key(2).public();
-        let first = add_zone(&dns, &key(3), &key(4), false, &[member], true).await;
-        let _second = add_zone(&dns, &key(5), &key(6), false, &[outsider], true).await;
+        let first = add_zone(
+            &dns,
+            &GrantSecretKey::generate(),
+            &GrantSecretKey::generate(),
+            false,
+            &[member],
+            true,
+        )
+        .await;
+        let _second = add_zone(
+            &dns,
+            &GrantSecretKey::generate(),
+            &GrantSecretKey::generate(),
+            false,
+            &[outsider],
+            true,
+        )
+        .await;
         let access = AccessControl::new(vec![rule("22", first)], NetworkSelection::default());
 
         assert!(
@@ -351,7 +387,15 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let dns = Networks::load(dir.path()).unwrap();
         let member = key(1).public();
-        let root = add_zone(&dns, &key(2), &key(3), false, &[member], true).await;
+        let root = add_zone(
+            &dns,
+            &GrantSecretKey::generate(),
+            &GrantSecretKey::generate(),
+            false,
+            &[member],
+            true,
+        )
+        .await;
         let name = dns.zone(root).unwrap().snapshot().root.scope.name.clone();
         let access = AccessControl::new(
             vec![FirewallRule {
@@ -375,7 +419,15 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let dns = Networks::load(dir.path()).unwrap();
         let peer = key(7).public();
-        let root = add_zone(&dns, &key(8), &key(9), true, &[], true).await;
+        let root = add_zone(
+            &dns,
+            &GrantSecretKey::generate(),
+            &GrantSecretKey::generate(),
+            true,
+            &[],
+            true,
+        )
+        .await;
         let access = AccessControl::new(vec![rule("80", root)], NetworkSelection::default());
         let peer_access = access.evaluate(peer, &dns);
         assert!(peer_access.authorized);
@@ -387,7 +439,15 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let dns = Networks::load(dir.path()).unwrap();
         let peer = key(10).public();
-        let root = add_zone(&dns, &key(11), &key(12), false, &[], false).await;
+        let root = add_zone(
+            &dns,
+            &GrantSecretKey::generate(),
+            &GrantSecretKey::generate(),
+            false,
+            &[],
+            false,
+        )
+        .await;
         let access = AccessControl::new(vec![rule("22", root)], NetworkSelection::default());
         let peer_access = access.evaluate(peer, &dns);
         assert!(!peer_access.authorized);
@@ -399,8 +459,24 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let dns = Networks::load(dir.path()).unwrap();
         let peer = key(13).public();
-        let without_peer = add_zone(&dns, &key(14), &key(15), false, &[], true).await;
-        let with_peer = add_zone(&dns, &key(16), &key(17), false, &[peer], true).await;
+        let without_peer = add_zone(
+            &dns,
+            &GrantSecretKey::generate(),
+            &GrantSecretKey::generate(),
+            false,
+            &[],
+            true,
+        )
+        .await;
+        let with_peer = add_zone(
+            &dns,
+            &GrantSecretKey::generate(),
+            &GrantSecretKey::generate(),
+            false,
+            &[peer],
+            true,
+        )
+        .await;
 
         let access = AccessControl::new(
             Vec::new(),

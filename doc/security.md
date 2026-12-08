@@ -29,6 +29,9 @@ only summarized here:
 PeerLAN trusts:
 
 - iroh's QUIC/TLS 1.3 implementation and Ed25519 keys;
+- the composite ML-DSA-87 / ECDSA P-384 signatures of grants and snapshots,
+  which stay secure as long as either algorithm is unbroken (see
+  [Signatures](custom-dns.md#signatures));
 - the local operating system: file permissions, process isolation and the
   TUN device, which only root can create;
 - roots that the operator explicitly imported with `peerlan network import`.

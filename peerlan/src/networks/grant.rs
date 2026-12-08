@@ -1,4 +1,5 @@
-//! Ed25519 JWS/JWK grants for root-signed networks.
+//! Composite ML-DSA-87 / ECDSA P-384 JWS/JWK grants for root-signed networks
+//! (see [`super::grant_key`]).
 //!
 //! A self-signed root grant is the trust anchor. Importing it trusts one
 //! organization/group for exactly the DNS domain in the root grant, so the
@@ -9,9 +10,10 @@
 //! policy. The signing key signs members and DNS snapshots. This keeps the
 //! root key offline and makes seeds/policy root-controlled.
 
+use super::grant_key::{self, GrantPublicKey, GrantSecretKey};
 use anyhow::{Context, Result, bail};
 use data_encoding::BASE64URL_NOPAD;
-use iroh::{EndpointId, PublicKey, SecretKey, Signature};
+use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Sha3_256};
 use std::collections::BTreeMap;
@@ -185,63 +187,64 @@ fn b64_decode(value: &str) -> Result<Vec<u8>> {
         .context("invalid base64url data")
 }
 
-/// Public Ed25519 JWK.
+/// JWK key type of composite keys (RFC 9964).
+const KTY: &str = "AKP";
+
+/// Public composite JWK.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicJwk {
     pub kty: String,
-    pub crv: String,
-    pub x: String,
+    pub alg: String,
+    #[serde(rename = "pub")]
+    pub public: String,
 }
 
 impl PublicJwk {
-    pub fn from_public(key: &PublicKey) -> Self {
+    pub fn from_public(key: &GrantPublicKey) -> Self {
         Self {
-            kty: "OKP".into(),
-            crv: "Ed25519".into(),
-            x: b64_encode(key.as_bytes()),
+            kty: KTY.into(),
+            alg: grant_key::ALG.into(),
+            public: b64_encode(&key.to_bytes()),
         }
     }
 
-    pub fn to_public_key(&self) -> Result<PublicKey> {
-        validate_jwk_alg(&self.kty, &self.crv)?;
-        let bytes = b64_decode(&self.x)?;
-        let bytes: [u8; 32] = bytes
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("Ed25519 public key must be 32 bytes"))?;
-        PublicKey::from_bytes(&bytes).map_err(|e| anyhow::anyhow!("invalid public key: {e}"))
+    pub fn to_public_key(&self) -> Result<GrantPublicKey> {
+        validate_jwk_alg(&self.kty, &self.alg)?;
+        GrantPublicKey::from_bytes(&b64_decode(&self.public)?)
     }
 
     pub fn thumbprint(&self) -> Result<Fingerprint> {
         // Canonical public JWK: required members in lexicographic order.
         let canonical = format!(
-            "{{\"crv\":\"{}\",\"kty\":\"{}\",\"x\":\"{}\"}}",
-            self.crv, self.kty, self.x
+            "{{\"alg\":\"{}\",\"kty\":\"{}\",\"pub\":\"{}\"}}",
+            self.alg, self.kty, self.public
         );
         Ok(Fingerprint(Sha3_256::digest(canonical.as_bytes()).into()))
     }
 }
 
-/// Private Ed25519 JWK.  Never stored by the daemon and never put in a grant.
+/// Private composite JWK.  Never stored by the daemon and never put in a grant.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PrivateJwk {
     pub kty: String,
-    pub crv: String,
-    pub x: String,
-    pub d: String,
+    pub alg: String,
+    #[serde(rename = "pub")]
+    pub public: String,
+    #[serde(rename = "priv")]
+    pub private: String,
 }
 
 impl PrivateJwk {
     pub fn generate() -> Self {
-        let key = SecretKey::generate();
-        Self::from_secret(&key)
+        Self::from_secret(&GrantSecretKey::generate())
     }
 
-    pub fn from_secret(key: &SecretKey) -> Self {
+    pub fn from_secret(key: &GrantSecretKey) -> Self {
         Self {
-            kty: "OKP".into(),
-            crv: "Ed25519".into(),
-            x: b64_encode(key.public().as_bytes()),
-            d: b64_encode(&key.to_bytes()),
+            kty: KTY.into(),
+            alg: grant_key::ALG.into(),
+            public: b64_encode(&key.public().to_bytes()),
+            private: b64_encode(&key.to_bytes()),
         }
     }
 
@@ -258,19 +261,15 @@ impl PrivateJwk {
     pub fn public_jwk(&self) -> PublicJwk {
         PublicJwk {
             kty: self.kty.clone(),
-            crv: self.crv.clone(),
-            x: self.x.clone(),
+            alg: self.alg.clone(),
+            public: self.public.clone(),
         }
     }
 
-    pub fn secret_key(&self) -> Result<SecretKey> {
-        validate_jwk_alg(&self.kty, &self.crv)?;
-        let d = b64_decode(&self.d)?;
-        let d: [u8; 32] = d
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("Ed25519 private key must be 32 bytes"))?;
-        let key = SecretKey::from_bytes(&d);
-        if !self.x.is_empty() && b64_decode(&self.x)? != key.public().as_bytes() {
+    pub fn secret_key(&self) -> Result<GrantSecretKey> {
+        validate_jwk_alg(&self.kty, &self.alg)?;
+        let key = GrantSecretKey::from_bytes(&b64_decode(&self.private)?)?;
+        if b64_decode(&self.public)? != key.public().to_bytes() {
             bail!("private JWK public key does not match the private key");
         }
         Ok(key)
@@ -281,9 +280,12 @@ impl PrivateJwk {
     }
 }
 
-fn validate_jwk_alg(kty: &str, crv: &str) -> Result<()> {
-    if kty != "OKP" || crv != "Ed25519" {
-        bail!("unsupported JWK key type: {kty}/{crv} (only Ed25519 is supported)");
+fn validate_jwk_alg(kty: &str, alg: &str) -> Result<()> {
+    if kty != KTY || alg != grant_key::ALG {
+        bail!(
+            "unsupported JWK key type: {kty}/{alg} (only {KTY}/{} is supported)",
+            grant_key::ALG
+        );
     }
     Ok(())
 }
@@ -442,7 +444,7 @@ pub(crate) struct JwsParts {
     header_b64: String,
     payload_b64: String,
     pub(crate) payload: Vec<u8>,
-    signature: [u8; 64],
+    signature: Vec<u8>,
 }
 
 impl JwsParts {
@@ -456,13 +458,11 @@ impl JwsParts {
         }
         let header: JwsHeader =
             serde_json::from_slice(&b64_decode(header_b64)?).context("invalid JWS header")?;
-        if header.alg != "EdDSA" {
+        if header.alg != grant_key::ALG {
             bail!("unsupported JWS algorithm: {}", header.alg);
         }
         let payload = b64_decode(payload_b64)?;
-        let signature: [u8; 64] = b64_decode(signature_b64)?
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("JWS signature must be 64 bytes"))?;
+        let signature = b64_decode(signature_b64)?;
         Ok(Self {
             header,
             header_b64: header_b64.to_string(),
@@ -476,24 +476,18 @@ impl JwsParts {
         format!("{}.{}", self.header_b64, self.payload_b64)
     }
 
-    pub(crate) fn verify_with(&self, key: &PublicKey) -> Result<()> {
-        key.verify(
-            self.signing_input().as_bytes(),
-            &Signature::from_bytes(&self.signature),
-        )
-        .map_err(|_| anyhow::anyhow!("invalid JWS signature"))
+    pub(crate) fn verify_with(&self, key: &GrantPublicKey) -> Result<()> {
+        key.verify(self.signing_input().as_bytes(), &self.signature)
+            .context("invalid JWS signature")
     }
 }
 
-pub(crate) fn sign_jws(header: &JwsHeader, payload: &[u8], key: &SecretKey) -> Result<String> {
+pub(crate) fn sign_jws(header: &JwsHeader, payload: &[u8], key: &GrantSecretKey) -> Result<String> {
     let header_b64 = b64_encode(&serde_json::to_vec(header)?);
     let payload_b64 = b64_encode(payload);
     let signing_input = format!("{header_b64}.{payload_b64}");
-    let signature = key.sign(signing_input.as_bytes());
-    Ok(format!(
-        "{signing_input}.{}",
-        b64_encode(&signature.to_bytes())
-    ))
+    let signature = key.sign(signing_input.as_bytes())?;
+    Ok(format!("{signing_input}.{}", b64_encode(&signature)))
 }
 
 pub(crate) fn check_header(parts: &JwsParts, typ: &str, kid: Fingerprint) -> Result<()> {
@@ -512,7 +506,7 @@ pub struct RootGrant {
     pub jws: String,
     pub payload: RootPayload,
     pub kid: Fingerprint,
-    pub public_key: PublicKey,
+    pub public_key: GrantPublicKey,
     pub scope: DomainScope,
     pub not_before: Option<OffsetDateTime>,
     pub not_after: Option<OffsetDateTime>,
@@ -536,7 +530,7 @@ impl RootGrant {
         name: &str,
         not_before: Option<OffsetDateTime>,
         not_after: Option<OffsetDateTime>,
-        root_key: &SecretKey,
+        root_key: &GrantSecretKey,
     ) -> Result<Self> {
         let scope = DomainScope::new(name)?;
         let key = PublicJwk::from_public(&root_key.public());
@@ -549,7 +543,7 @@ impl RootGrant {
             not_after: not_after.map(format_time).transpose()?,
         };
         let header = JwsHeader {
-            alg: "EdDSA".into(),
+            alg: grant_key::ALG.into(),
             kid: kid.to_hex(),
             typ: "peerlan-network-root+jws".into(),
         };
@@ -609,7 +603,7 @@ impl RootKeyFile {
         name: &str,
         not_before: Option<OffsetDateTime>,
         not_after: Option<OffsetDateTime>,
-        root_key: &SecretKey,
+        root_key: &GrantSecretKey,
     ) -> Result<Self> {
         let root = RootGrant::generate(name, not_before, not_after, root_key)?;
         Ok(Self {
@@ -639,7 +633,7 @@ impl RootKeyFile {
         Ok(root)
     }
 
-    pub fn secret_key(&self) -> Result<SecretKey> {
+    pub fn secret_key(&self) -> Result<GrantSecretKey> {
         self.key.secret_key()
     }
 }
@@ -650,7 +644,7 @@ pub struct SigningGrant {
     pub jws: String,
     pub payload: SigningPayload,
     pub kid: Fingerprint,
-    pub public_key: PublicKey,
+    pub public_key: GrantPublicKey,
     /// The root grant embedded in this signing grant.
     pub root: RootGrant,
     /// Whether the network is open (the members list is ignored for access).
@@ -680,8 +674,8 @@ impl SigningGrant {
     #[allow(clippy::too_many_arguments)]
     pub fn sign(
         root: &RootGrant,
-        root_key: &SecretKey,
-        signing_key: &SecretKey,
+        root_key: &GrantSecretKey,
+        signing_key: &GrantSecretKey,
         seeds: &[EndpointEntry],
         open: bool,
         created_at: OffsetDateTime,
@@ -705,7 +699,7 @@ impl SigningGrant {
             not_after: not_after.map(format_time).transpose()?,
         };
         let header = JwsHeader {
-            alg: "EdDSA".into(),
+            alg: grant_key::ALG.into(),
             kid: kid.to_hex(),
             typ: "peerlan-network-signing+jws".into(),
         };
@@ -812,7 +806,7 @@ impl SigningKeyFile {
     ) -> Result<Self> {
         let root_key = root_file.secret_key()?;
         let root = root_file.parse_and_verify()?;
-        let signing_key = SecretKey::generate();
+        let signing_key = GrantSecretKey::generate();
         let signing = SigningGrant::sign(
             &root,
             &root_key,
@@ -850,7 +844,7 @@ impl SigningKeyFile {
         Ok(signing)
     }
 
-    pub fn secret_key(&self) -> Result<SecretKey> {
+    pub fn secret_key(&self) -> Result<GrantSecretKey> {
         self.key.secret_key()
     }
 }
@@ -866,14 +860,6 @@ fn is_valid_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn thumbprint_is_stable() {
-        let key = SecretKey::from_bytes(&[7u8; 32]);
-        let jwk = PublicJwk::from_public(&key.public());
-        assert_eq!(jwk.thumbprint().unwrap(), jwk.thumbprint().unwrap());
-        assert_eq!(jwk.thumbprint().unwrap().to_hex().len(), 64);
-    }
 
     #[test]
     fn network_selector_parses_names_and_root_ids() {
@@ -965,7 +951,7 @@ mod tests {
 
     #[test]
     fn network_name_round_trips_through_a_root_grant() {
-        let root_key = SecretKey::generate();
+        let root_key = GrantSecretKey::generate();
         let root = RootGrant::generate("Example.COM@10-dev@west", None, None, &root_key).unwrap();
         let parsed = RootGrant::parse_and_verify(&root.jws).unwrap();
         assert_eq!(parsed.scope.name, "example.com@10-dev@west");
@@ -975,9 +961,9 @@ mod tests {
 
     #[test]
     fn signing_grant_is_bound_to_its_root() {
-        let root_a_key = SecretKey::generate();
-        let root_b_key = SecretKey::generate();
-        let signing_key = SecretKey::generate();
+        let root_a_key = GrantSecretKey::generate();
+        let root_b_key = GrantSecretKey::generate();
+        let signing_key = GrantSecretKey::generate();
         let root_a = RootGrant::generate("example.peerlan", None, None, &root_a_key).unwrap();
         let root_b = RootGrant::generate("example.peerlan", None, None, &root_b_key).unwrap();
         let signing = SigningGrant::sign(
@@ -985,7 +971,7 @@ mod tests {
             &root_a_key,
             &signing_key,
             &[EndpointEntry::new(
-                SecretKey::from_bytes(&[2u8; 32]).public(),
+                iroh::SecretKey::from_bytes(&[2u8; 32]).public(),
                 "seed",
             )],
             false,
@@ -999,8 +985,8 @@ mod tests {
 
     #[test]
     fn signing_grant_requires_seeds() {
-        let root_key = SecretKey::generate();
-        let signing_key = SecretKey::generate();
+        let root_key = GrantSecretKey::generate();
+        let signing_key = GrantSecretKey::generate();
         let root = RootGrant::generate("example.com", None, None, &root_key).unwrap();
         assert!(
             SigningGrant::sign(
@@ -1020,7 +1006,7 @@ mod tests {
 
     #[test]
     fn root_grant_requires_a_network_name() {
-        let root_key = SecretKey::generate();
+        let root_key = GrantSecretKey::generate();
         assert!(
             RootGrant::generate("", None, None, &root_key).is_err(),
             "trusting a root without a network name must be impossible"
@@ -1029,15 +1015,15 @@ mod tests {
 
     #[test]
     fn root_and_signing_grants_round_trip() {
-        let root_key = SecretKey::generate();
-        let signing_key = SecretKey::generate();
+        let root_key = GrantSecretKey::generate();
+        let signing_key = GrantSecretKey::generate();
         let root = RootGrant::generate("example.peerlan", None, None, &root_key).unwrap();
         let signing = SigningGrant::sign(
             &root,
             &root_key,
             &signing_key,
             &[EndpointEntry::new(
-                SecretKey::from_bytes(&[9u8; 32]).public(),
+                iroh::SecretKey::from_bytes(&[9u8; 32]).public(),
                 "seed",
             )],
             false,

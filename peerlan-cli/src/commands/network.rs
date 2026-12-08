@@ -2,8 +2,8 @@ use anyhow::{Context, Result, bail};
 use iroh::EndpointId;
 use peerlan::control::{ControlRequest, ControlResponse};
 use peerlan::networks::{
-    FetchedNetwork, Fingerprint, Invite, NetworkConfig, NetworkSelector, RootGrant, RootKeyFile,
-    SigningGrant, SigningKeyFile, SyncOutcome, ZoneInfo, format_time,
+    FetchedNetwork, Fingerprint, GrantSecretKey, Invite, NetworkConfig, NetworkSelector, RootGrant,
+    RootKeyFile, SigningGrant, SigningKeyFile, SyncOutcome, ZoneInfo, format_time,
 };
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -41,7 +41,7 @@ pub async fn generate_root(
     let name = config.domain;
     let offline = offline || out.is_some();
     let now = OffsetDateTime::now_utc();
-    let root_secret = iroh::SecretKey::generate();
+    let root_secret = GrantSecretKey::generate();
     let root_file = RootKeyFile::generate(&name, None, expiry(now, root_valid_days), &root_secret)?;
     let root = root_file.parse_and_verify()?;
 

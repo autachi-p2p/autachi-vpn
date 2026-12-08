@@ -6,8 +6,8 @@
 use super::grant::{
     JwsHeader, JwsParts, RootGrant, SigningGrant, check_header, format_time, parse_time, sign_jws,
 };
+use super::grant_key::{self, GrantSecretKey};
 use anyhow::{Context, Result, bail};
-use iroh::SecretKey;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha3::{Digest, Sha3_256};
@@ -45,13 +45,13 @@ impl<P: SnapshotPayload> SignedSnapshot<P> {
     pub(crate) fn sign_payload(
         payload: P,
         signing: &SigningGrant,
-        signing_key: &SecretKey,
+        signing_key: &GrantSecretKey,
     ) -> Result<Self> {
         if signing_key.public() != signing.public_key {
             bail!("signing key does not match the signing grant");
         }
         let header = JwsHeader {
-            alg: "EdDSA".into(),
+            alg: grant_key::ALG.into(),
             kid: signing.kid.to_hex(),
             typ: P::TYP.into(),
         };

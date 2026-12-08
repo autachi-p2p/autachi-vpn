@@ -19,8 +19,8 @@ use peerlan::access::{AccessControl, FirewallRule, NetworkSelection};
 use peerlan::firewall::{ConnectionTracker, FiveTuple};
 use peerlan::mapping::Registry;
 use peerlan::networks::{
-    EndpointEntry, EntriesJws, Fingerprint, MembersJws, NetworkSelector, Networks, RootGrant,
-    SigningGrant,
+    EndpointEntry, EntriesJws, Fingerprint, GrantSecretKey, MembersJws, NetworkSelector, Networks,
+    RootGrant, SigningGrant,
 };
 use peerlan::packet::{OutboundPacket, Packet};
 use peerlan::ports::LocalhostPorts;
@@ -49,12 +49,12 @@ pub struct TestBundle {
     pub dns: String,
     pub members: String,
     pub root: Fingerprint,
-    pub signing_key: SecretKey,
+    pub signing_key: GrantSecretKey,
 }
 
 pub async fn make_bundle(open: bool, members: &[EndpointId], seeds: &[EndpointId]) -> TestBundle {
-    let root_key = SecretKey::generate();
-    let signing_key = SecretKey::generate();
+    let root_key = GrantSecretKey::generate();
+    let signing_key = GrantSecretKey::generate();
     let now = OffsetDateTime::now_utc();
     let root = RootGrant::generate("test.example", None, None, &root_key).unwrap();
     let seeds: Vec<EndpointEntry> = seeds

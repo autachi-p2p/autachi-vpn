@@ -6,6 +6,12 @@ resolver = "2"
 version = "0.1.0"
 edition = "2024"
 
+# Dependencies keep only line tables: backtraces still show file and line,
+# while object files, links and target/ shrink. PeerLAN's own crates keep full
+# debug info for the debugger.
+[profile.dev.package."*"]
+debug = "line-tables-only"
+
 [workspace.lints.rust]
 warnings = "deny"
 

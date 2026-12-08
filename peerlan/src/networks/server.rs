@@ -124,39 +124,32 @@ impl Networks {
                 response.metadata.authoritative = true;
                 CustomAnswer::Answered
             }
-            Lookup::Records(mut records) => {
-                // A/AAAA RRsets are unordered; rotating them gives clients a
-                // simple round-robin view without changing the signed data.
-                if records.len() > 1
-                    && records
-                        .iter()
-                        .all(|record| matches!(record.rtype, RecordType::A | RecordType::Aaaa))
-                {
-                    use rand::seq::SliceRandom;
-                    records.shuffle(&mut rand::rng());
-                }
+            Lookup::Records(records) => {
                 let age = result
                     .state
                     .last_success
                     .and_then(|last| SystemTime::now().duration_since(last).ok())
                     .unwrap_or_default()
                     .as_secs() as u32;
-                let mut answered = false;
-                for record in records {
-                    match build_records(registry, &record, query_name, age).await {
-                        Ok(records) => {
-                            answered |= !records.is_empty();
-                            response.answers.extend(records);
-                        }
-                        Err(e) => {
-                            debug!(
-                                "Skipping DNS record {} {}: {e:#}",
-                                record.name,
-                                record.rtype.as_str()
-                            );
-                        }
-                    }
+                let mut answers: Vec<Record> = records
+                    .iter()
+                    .flat_map(|record| build_records(registry, record, query_name, age))
+                    .collect();
+                // A/AAAA RRsets are unordered; rotating them gives clients a
+                // simple round-robin view without changing the signed data.
+                if answers.len() > 1
+                    && answers.iter().all(|record| {
+                        matches!(
+                            record.record_type(),
+                            HickoryRecordType::A | HickoryRecordType::AAAA
+                        )
+                    })
+                {
+                    use rand::seq::SliceRandom;
+                    answers.shuffle(&mut rand::rng());
                 }
+                let answered = !answers.is_empty();
+                response.answers.extend(answers);
                 if !answered {
                     add_negative_soa(response, &result.zone, &qname);
                 }
@@ -245,91 +238,80 @@ fn record_name(name: &str) -> Result<Name> {
         .map_err(|e| anyhow::anyhow!("invalid DNS name '{name}': {e}"))
 }
 
-async fn build_records(
+/// The resource records for `record` under `query_name`: one per value, except
+/// TXT, whose values are the strings of a single record. Values that cannot be
+/// encoded are skipped.
+fn build_records(
     registry: &Arc<Registry>,
     record: &DnsRecord,
     query_name: &Name,
     age: u32,
-) -> Result<Vec<Record>> {
+) -> Vec<Record> {
     let ttl = ttl_for(record, age);
-    match record.rtype {
-        RecordType::A => {
-            let ip = record
-                .value
-                .parse::<Ipv4Addr>()
-                .map_err(|_| anyhow::anyhow!("invalid IPv4 value '{}'", record.value))?;
-            Ok(vec![Record::from_rdata(
-                query_name.clone(),
-                ttl,
-                RData::A(A(ip)),
-            )])
-        }
-        RecordType::Aaaa => {
-            if let Ok(ip) = record.value.parse::<Ipv6Addr>() {
-                return Ok(vec![Record::from_rdata(
-                    query_name.clone(),
-                    ttl,
-                    RData::AAAA(AAAA(ip)),
-                )]);
+    let rdata: Vec<RData> = if record.rtype == RecordType::Txt {
+        // Each character-string is limited to 255 bytes.
+        match TXT::try_new(record.value.iter().map(|v| v.as_bytes())) {
+            Ok(txt) => vec![RData::TXT(txt)],
+            Err(e) => {
+                debug!("Skipping TXT record at {query_name}: {e}");
+                vec![]
             }
-            let endpoint = EndpointId::from_z32(&record.value)
-                .map_err(|_| anyhow::anyhow!("invalid AAAA value '{}'", record.value))?;
-            let ip = registry.register_endpoint(endpoint);
-            Ok(vec![Record::from_rdata(
-                query_name.clone(),
-                ttl,
-                RData::AAAA(AAAA(ip)),
-            )])
         }
-        RecordType::Cname => Ok(vec![Record::from_rdata(
-            query_name.clone(),
-            ttl,
-            RData::CNAME(CNAME(record_name(&record.value)?)),
-        )]),
-        RecordType::Ns => Ok(vec![Record::from_rdata(
-            query_name.clone(),
-            ttl,
-            RData::NS(NS(record_name(&record.value)?)),
-        )]),
-        RecordType::Ptr => Ok(vec![Record::from_rdata(
-            query_name.clone(),
-            ttl,
-            RData::PTR(PTR(record_name(&record.value)?)),
-        )]),
-        RecordType::Mx => Ok(vec![Record::from_rdata(
-            query_name.clone(),
-            ttl,
-            RData::MX(MX::new(
-                record.preference.unwrap_or(10),
-                record_name(&record.value)?,
-            )),
-        )]),
-        RecordType::Srv => Ok(vec![Record::from_rdata(
-            query_name.clone(),
-            ttl,
-            RData::SRV(SRV::new(
-                record.priority.unwrap_or(0),
-                record.weight.unwrap_or(0),
-                record.port.unwrap_or(0),
-                record_name(&record.value)?,
-            )),
-        )]),
-        RecordType::Txt => {
-            let values = if record.values.is_empty() {
-                std::slice::from_ref(&record.value)
-            } else {
-                record.values.as_slice()
+    } else {
+        record
+            .value
+            .iter()
+            .filter_map(|value| match build_rdata(registry, record, value) {
+                Ok(rdata) => Some(rdata),
+                Err(e) => {
+                    debug!(
+                        "Skipping DNS value {value} of {} {}: {e:#}",
+                        query_name,
+                        record.rtype.as_str()
+                    );
+                    None
+                }
+            })
+            .collect()
+    };
+    rdata
+        .into_iter()
+        .map(|rdata| Record::from_rdata(query_name.clone(), ttl, rdata))
+        .collect()
+}
+
+/// The RDATA for one non-TXT `value` of `record`.
+fn build_rdata(registry: &Arc<Registry>, record: &DnsRecord, value: &str) -> Result<RData> {
+    Ok(match record.rtype {
+        RecordType::A => RData::A(A(value
+            .parse::<Ipv4Addr>()
+            .map_err(|_| anyhow::anyhow!("invalid IPv4 value"))?)),
+        RecordType::Aaaa => {
+            let ip = match value.parse::<Ipv6Addr>() {
+                Ok(ip) => ip,
+                Err(_) => {
+                    let endpoint = EndpointId::from_z32(value)
+                        .map_err(|_| anyhow::anyhow!("invalid AAAA value"))?;
+                    registry.register_endpoint(endpoint)
+                }
             };
-            // Each character-string is limited to 255 bytes.
-            let txt = TXT::try_new(values.iter().map(|v| v.as_bytes()))
-                .map_err(|e| anyhow::anyhow!("invalid TXT value: {e}"))?;
-            Ok(vec![Record::from_rdata(
-                query_name.clone(),
-                ttl,
-                RData::TXT(txt),
-            )])
+            RData::AAAA(AAAA(ip))
         }
-    }
+        RecordType::Cname => RData::CNAME(CNAME(record_name(value)?)),
+        RecordType::Ns => RData::NS(NS(record_name(value)?)),
+        RecordType::Ptr => RData::PTR(PTR(record_name(value)?)),
+        RecordType::Mx => RData::MX(MX::new(
+            record.preference.unwrap_or(10),
+            record_name(value)?,
+        )),
+        RecordType::Srv => RData::SRV(SRV::new(
+            record.priority.unwrap_or(0),
+            record.weight.unwrap_or(0),
+            record.port.unwrap_or(0),
+            record_name(value)?,
+        )),
+        RecordType::Txt => anyhow::bail!("TXT values form one record"),
+    })
 }
 
 fn add_negative_soa(response: &mut Message, zone: &Arc<Zone>, qname: &str) {

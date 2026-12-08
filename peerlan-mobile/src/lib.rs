@@ -654,6 +654,14 @@ impl Node {
             .collect())
     }
 
+    /// The TUN MTU the platform VPN interface must use: the endpoint config's
+    /// `mtu`, or the default when the document does not parse (`start` then
+    /// fails anyway).
+    pub fn tun_mtu(&self, endpoint_config_yaml: String) -> u16 {
+        parse_endpoint_config(&endpoint_config_yaml)
+            .map_or(peerlan::DEFAULT_TUN_MTU, |config| config.value.mtu)
+    }
+
     /// The trusted root domains currently served by this node.
     pub fn dns_entries(&self) -> Result<Vec<String>, VpnError> {
         compute_dns_entries(&self.config_dir)

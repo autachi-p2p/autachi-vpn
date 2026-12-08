@@ -47,6 +47,7 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
         setTunnelNetworkSettings(
             tunnelNetworkSettings(
                 nodeIpv6: node.nodeIpv6(),
+                mtu: node.tunMtu(endpointConfigYaml: endpointConfig),
                 fullDnsProxy: endpointConfig.split(separator: "\n").contains {
                     $0.trimmingCharacters(in: .whitespaces).hasPrefix("dns_upstreams:")
                 },
@@ -171,6 +172,7 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
         }
         let settings = tunnelNetworkSettings(
             nodeIpv6: node.nodeIpv6(),
+            mtu: node.tunMtu(endpointConfigYaml: endpointConfig),
             fullDnsProxy: fullDnsProxy,
             matchDomains: matchDomains
         )
@@ -187,11 +189,12 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
 
     private func tunnelNetworkSettings(
         nodeIpv6: String,
+        mtu: UInt16,
         fullDnsProxy: Bool,
         matchDomains: [String]
     ) -> NEPacketTunnelNetworkSettings {
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "vpn")
-        settings.mtu = 1280
+        settings.mtu = NSNumber(value: mtu)
 
         // Route only PeerLAN's 0200::/8 plus the accepted router ranges into the
         // tunnel; the rest of the traffic keeps using the underlying network,

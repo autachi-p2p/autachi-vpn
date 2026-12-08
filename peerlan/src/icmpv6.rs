@@ -4,7 +4,7 @@
 //! packet exceeds it, PeerLAN synthesizes a PTB as if it came from the peer,
 //! so the local stack reduces the path MTU instead of black-holing traffic.
 
-use crate::packet::{ipv6_checksum, new_ipv6_packet};
+use crate::packet::{IPV6_MIN_MTU, ipv6_checksum, new_ipv6_packet};
 use std::net::Ipv6Addr;
 
 /// IPv6 next-header value for ICMPv6.
@@ -12,13 +12,11 @@ const ICMPV6: u8 = 58;
 
 /// ICMPv6 type for "Packet Too Big" (RFC 4443 §3.2).
 const PACKET_TOO_BIG: u8 = 2;
-/// IPv6 minimum link MTU; a PTB must never advertise less.
-const MIN_MTU: u16 = 1280;
 
 /// Builds an ICMPv6 Packet Too Big for `packet`, addressed back to its local
 /// source. Returns `None` for a non-IPv6 packet or an invalid MTU.
 pub(crate) fn build_packet_too_big(packet: &[u8], mtu: u16) -> Option<Vec<u8>> {
-    if mtu < MIN_MTU || packet.len() < 40 || packet[0] >> 4 != 6 {
+    if mtu < IPV6_MIN_MTU || packet.len() < 40 || packet[0] >> 4 != 6 {
         return None;
     }
 
@@ -32,7 +30,7 @@ pub(crate) fn build_packet_too_big(packet: &[u8], mtu: u16) -> Option<Vec<u8>> {
     // Keep the ICMPv6 packet within IPv6's minimum link MTU. The quoted
     // packet needs at least the IPv6 header plus the first transport bytes;
     // the local stack uses it to match the flow.
-    let quoted_len = packet.len().min(1280 - 40 - 8);
+    let quoted_len = packet.len().min(usize::from(IPV6_MIN_MTU) - 40 - 8);
     let payload_len = 8 + quoted_len;
     // The peer (original destination) reports the problem to our source.
     let mut reply = new_ipv6_packet(ICMPV6, &dst, &src, payload_len);

@@ -14,6 +14,7 @@ use crate::networks::{CustomAnswer, Networks};
 use anyhow::{Context, Result};
 use hickory_proto::op::{Message, OpCode, ResponseCode};
 use hickory_proto::rr::{LowerName, RData, RecordType};
+use hickory_proto::serialize::binary::{BinEncodable, BinEncoder};
 use n0_future::FutureExt;
 use n0_future::boxed::BoxFuture;
 use std::collections::HashMap;
@@ -1040,6 +1041,39 @@ pub async fn handle_dns_payload_with_custom(
     response.to_vec().ok()
 }
 
+/// Smallest DNS payload every UDP client accepts (RFC 1035 §4.2.1).
+const MIN_UDP_PAYLOAD: u16 = 512;
+
+/// Fits `response` into one UDP datagram for the client that sent `query`:
+/// at most the EDNS payload size it advertised (512 bytes without EDNS) and
+/// at most `max_payload`, what fits one TUN packet. An oversized response
+/// keeps the records that fit and gets the TC bit (see doc/dns-setup.md).
+pub fn fit_udp_response(query: &[u8], response: Vec<u8>, max_payload: u16) -> Vec<u8> {
+    let client = Message::from_vec(query)
+        .ok()
+        .and_then(|query| query.edns.map(|edns| edns.max_payload()))
+        .unwrap_or(MIN_UDP_PAYLOAD);
+    let limit = client.max(MIN_UDP_PAYLOAD).min(max_payload);
+    if response.len() <= usize::from(limit) {
+        return response;
+    }
+    let Ok(message) = Message::from_vec(&response) else {
+        debug!(
+            "Cannot parse {}-byte DNS reply to truncate it",
+            response.len()
+        );
+        return response;
+    };
+    let mut buf = Vec::with_capacity(usize::from(limit));
+    let mut encoder = BinEncoder::new(&mut buf);
+    encoder.set_max_size(limit);
+    match message.emit(&mut encoder) {
+        Ok(()) => buf,
+        // Not even the question fits: header, question and OPT only.
+        Err(_) => message.truncate().to_vec().unwrap_or(response),
+    }
+}
+
 /// Timeout for one UDP upstream exchange.
 const UDP_FORWARD_TIMEOUT: Duration = Duration::from_secs(3);
 /// Timeout for one DoT/DoH upstream exchange (includes the TLS handshake).
@@ -1488,6 +1522,66 @@ mod tests {
         let mut msg = Message::new(0, MessageType::Query, OpCode::Query);
         msg.add_query(Query::query(Name::from_ascii(name).unwrap(), qtype));
         msg.to_vec().unwrap()
+    }
+
+    #[test]
+    fn fit_udp_response_truncates_with_tc() {
+        use hickory_proto::op::Edns;
+        use hickory_proto::rr::rdata::AAAA;
+        let name = Name::from_ascii("sync.example.peerlan.").unwrap();
+        let request = |edns: Option<u16>| {
+            let mut msg = Message::new(7, MessageType::Query, OpCode::Query);
+            msg.add_query(Query::query(name.clone(), HickoryRecordType::AAAA));
+            msg.edns = edns.map(|size| {
+                let mut edns = Edns::new();
+                edns.set_max_payload(size);
+                edns
+            });
+            msg.to_vec().unwrap()
+        };
+        let answer = |count: u16| {
+            let mut msg = Message::response(7, OpCode::Query);
+            msg.add_query(Query::query(name.clone(), HickoryRecordType::AAAA));
+            for i in 0..count {
+                let ip = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, i);
+                msg.answers
+                    .push(Record::from_rdata(name.clone(), 60, RData::AAAA(AAAA(ip))));
+            }
+            msg.to_vec().unwrap()
+        };
+        // (case, client EDNS size, answers, TUN payload limit, expected limit, truncated)
+        let cases = [
+            ("fits", None, 5, 1232, 512, false),
+            ("no EDNS caps at 512", None, 100, 1232, 512, true),
+            (
+                "EDNS below 512 still gets 512",
+                Some(256),
+                100,
+                1232,
+                512,
+                true,
+            ),
+            ("EDNS capped by the TUN", Some(4096), 100, 1232, 1232, true),
+            ("EDNS large enough", Some(4096), 100, 4000, 4000, false),
+        ];
+        for (case, edns, count, max_payload, limit, truncated) in cases {
+            let full = Message::from_vec(&answer(count)).unwrap();
+            let fitted = fit_udp_response(&request(edns), answer(count), max_payload);
+            assert!(fitted.len() <= limit, "{case}: {} > {limit}", fitted.len());
+            let msg = Message::from_vec(&fitted).unwrap();
+            assert_eq!(msg.metadata.truncation, truncated, "{case}: TC");
+            assert_eq!(msg.metadata.id, 7, "{case}: id");
+            assert_eq!(msg.queries.len(), 1, "{case}: question");
+            if truncated {
+                assert!(!msg.answers.is_empty(), "{case}: keeps what fits");
+                assert!(
+                    msg.answers.len() < full.answers.len(),
+                    "{case}: drops the rest"
+                );
+            } else {
+                assert_eq!(msg.answers.len(), full.answers.len(), "{case}: unchanged");
+            }
+        }
     }
 
     #[tokio::test]

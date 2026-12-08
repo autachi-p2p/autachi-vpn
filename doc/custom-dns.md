@@ -87,7 +87,7 @@ members:
   before the first `@`.
 - The seed list must be non-empty; every seed needs a description.
 - Every member needs a description.
-- `dns` records default to `type: AAAA` and `ttl: 3600`, so most only need
+- `dns` records default to `type: AAAA` and `ttl: 60`, so most only need
   `name` and `value`.
 
 ## Commands
@@ -274,19 +274,40 @@ dns:
     type: A
     value: 192.0.2.10
 
-  - name: short-lived.mymesh.peerlan
-    ttl: 60
+  - name: long-lived.mymesh.peerlan
+    ttl: 3600
     value: <endpoint-id-z32>
+
+  # Several names for one peer.
+  - name: [db.mymesh.peerlan, cache.mymesh.peerlan]
+    value: <endpoint-id-z32>
+
+  # Several addresses for one name (returned in random order).
+  - name: sync.mymesh.peerlan
+    value: [<endpoint-id-z32>, <endpoint-id-z32>, 2001:db8::5]
+
+  # TXT: the list is the character-strings of one TXT record.
+  - name: info.mymesh.peerlan
+    type: TXT
+    value: [first string, second string]
 ```
 
-- `type` defaults to `AAAA`; `ttl` defaults to 3600 seconds.
+- `type` defaults to `AAAA`; `ttl` defaults to 60 seconds. Answers count the
+  TTL down from the last successful sync of the network, so it never
+  promises data older than that.
+- `name` and `value` each take one string or a list. Every listed name gets
+  every listed value, so one entry can map many names to many addresses.
+  Duplicates are removed and lists are sorted, except for TXT.
+- For `TXT`, the `value` list holds the character-strings (up to 255 bytes
+  each) of a single record; use separate entries for separate TXT records.
+- A `CNAME` takes exactly one value, and no other record may share any of its
+  names.
 - Owner names must be at or below the network's DNS domain (the part before
   the first `@`).
-- Records use `value` for a single plain value or the TXT-only `values` list.
 - `AAAA` values may be IPv6 literals or EndpointID z32 strings. An EndpointID
   resolves to the peer's overlay IPv6 address.
 - `A` values are IPv4 literals.
-- CNAME/MX/NS/SRV/PTR/TXT values remain ordinary DNS values.
+- CNAME/MX/NS/SRV/PTR values are DNS names.
 - The `.peerlan` suffix is not special.
 
 ## Members

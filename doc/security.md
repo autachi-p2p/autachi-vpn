@@ -165,7 +165,7 @@ PeerLAN bounds the memory and work a peer can cause:
   at most 8 extension headers.
 - Sync limits message sizes (1 MiB control, 16 MiB per fetch response) and
   serves at most 16 fetches concurrently; see [Network sync](sync.md).
-- Snapshots hold at most 1000 members, 64 seeds and 10,000 DNS records.
+- Snapshot size is bounded by the fetch response limit.
 - The loopback proxy keeps at most 1024 UDP sessions.
 
 There is no general per-peer bandwidth or packet-rate limit. An authenticated

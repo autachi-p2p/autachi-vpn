@@ -74,6 +74,8 @@ class VpnRunnerImpl(configDir: String) : VpnRunner {
 
     override fun nodeIpv6(): String = node.nodeIpv6()
 
+    override fun tunMtu(endpointConfigYaml: String): Int = node.tunMtu(endpointConfigYaml).toInt()
+
     override fun routedRanges(routesYaml: String): List<RoutedRange> =
         node.routedRanges(routesYaml).map { it.toCommon() }
 

@@ -1,8 +1,8 @@
 //! Unified editable network YAML: network name, policy, seeds, DNS and members.
 
 use super::entries::{DnsRecord, EntriesJws};
-use super::grant::{EndpointEntry, MAX_SEEDS, SigningGrant, normalize_network_name};
-use super::members::{MAX_MEMBERS, MembersJws};
+use super::grant::{EndpointEntry, SigningGrant, normalize_network_name};
+use super::members::MembersJws;
 use super::store::ZoneState;
 use anyhow::{Context, Result, bail};
 use iroh::SecretKey;
@@ -31,11 +31,11 @@ impl NetworkConfig {
     pub fn from_yaml(yaml: &str) -> Result<Self> {
         let config: Self = yaml_serde::from_str(yaml).context("failed to parse network YAML")?;
         let domain = normalize_network_name(&config.domain)?;
-        let seeds = super::grant::normalize_entries(config.seeds, "seed", MAX_SEEDS)?;
+        let seeds = super::grant::normalize_entries(config.seeds, "seed")?;
         if seeds.is_empty() {
             bail!("network YAML must list at least one seed");
         }
-        let members = super::grant::normalize_entries(config.members, "member", MAX_MEMBERS)?;
+        let members = super::grant::normalize_entries(config.members, "member")?;
         Ok(Self {
             domain,
             seeds,
@@ -90,7 +90,7 @@ impl NetworkConfig {
             bail!("network YAML open flag does not match the signing grant");
         }
         let config_seeds: BTreeSet<_> =
-            super::grant::normalize_entries(self.seeds.clone(), "seed", MAX_SEEDS)?
+            super::grant::normalize_entries(self.seeds.clone(), "seed")?
                 .into_iter()
                 .map(|seed| (seed.endpoint, seed.description))
                 .collect();
@@ -184,12 +184,11 @@ mod tests {
                 name: "server.example.peerlan".into(),
                 rtype: RecordType::Aaaa,
                 ttl: 3600,
-                value: seed(9).endpoint,
+                value: seed(9).endpoint.into(),
                 preference: None,
                 priority: None,
                 weight: None,
                 port: None,
-                values: vec![],
             }],
             members: vec![seed(10)],
         };
@@ -220,12 +219,11 @@ mod tests {
             name: name.into(),
             rtype: RecordType::Aaaa,
             ttl: 3600,
-            value: seed(34).endpoint,
+            value: seed(34).endpoint.into(),
             preference: None,
             priority: None,
             weight: None,
             port: None,
-            values: vec![],
         };
         let config = NetworkConfig {
             domain: "example.peerlan@10-dev".into(),

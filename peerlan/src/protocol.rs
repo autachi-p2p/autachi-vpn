@@ -8,7 +8,7 @@ use crate::fragment::FragmentReassembler;
 use crate::log_rate::RateLimit;
 use crate::mapping::Registry;
 use crate::networks::{NETWORK_SYNC_ALPN, Networks};
-use crate::packet::{OutboundPacket, Packet};
+use crate::packet::{IPV6_MIN_MTU, OutboundPacket, Packet};
 use anyhow::{Context, Result};
 use bytes::Bytes;
 use dashmap::DashMap;
@@ -1039,7 +1039,7 @@ impl VpnProtocol {
         conn: &iroh::endpoint::Connection,
         local_mtu: u16,
     ) -> Option<u16> {
-        let local = local_mtu.max(1280);
+        let local = local_mtu.max(IPV6_MIN_MTU);
         let send = async {
             let mut stream = conn.open_uni().await?;
             stream.write_all(&local.to_be_bytes()).await?;
@@ -1057,7 +1057,7 @@ impl VpnProtocol {
             Ok::<u16, anyhow::Error>(peer_mtu)
         };
         match tokio::time::timeout(MTU_EXCHANGE_TIMEOUT, exchange).await {
-            Ok(Ok(peer_mtu)) if peer_mtu >= 1280 => Some(peer_mtu),
+            Ok(Ok(peer_mtu)) if peer_mtu >= IPV6_MIN_MTU => Some(peer_mtu),
             _ => None,
         }
     }
@@ -1249,7 +1249,7 @@ impl Shared {
             return Ok(());
         }
 
-        let peer_mtu = peer_receive_mtu.max(1280);
+        let peer_mtu = peer_receive_mtu.max(IPV6_MIN_MTU);
         let mut payloads = Vec::with_capacity(packets.len());
         for outbound in packets {
             let OutboundPacket {
@@ -1361,7 +1361,7 @@ impl Shared {
                 if !retry.data_over_relay_allowed.load(Ordering::Relaxed) {
                     return Ok(());
                 }
-                let peer_mtu = retry.peer_receive_mtu.max(1280);
+                let peer_mtu = retry.peer_receive_mtu.max(IPV6_MIN_MTU);
                 let retry_payloads: Vec<Bytes> = payloads
                     .into_iter()
                     .filter(|payload| payload.len() <= peer_mtu as usize)

@@ -123,8 +123,8 @@ members:
 ```
 
 At least one seed is required. Every seed and member needs a description.
-Seeds are implicit members. `type` defaults to `AAAA` and `ttl` to 3600, so
-most DNS records only need `name` and `value`.
+Seeds are implicit members. `type` defaults to `AAAA` and `ttl` to 60, so
+most DNS records only need `name` and `value`; both also take a list.
 
 The `domain` field is the full network name. Append `@`-separated identifiers
 to run multiple overlapping networks on the same DNS domain, e.g.

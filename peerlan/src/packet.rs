@@ -1,6 +1,10 @@
 use bytes::Bytes;
 use std::net::Ipv6Addr;
 
+/// IPv6 minimum link MTU (RFC 8200): every IPv6 link and host handles
+/// packets of this size.
+pub const IPV6_MIN_MTU: u16 = 1280;
+
 /// One IP packet as read from or written to the TUN device. Clones share
 /// the buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]

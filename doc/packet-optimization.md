@@ -325,10 +325,9 @@ Relevant defaults from noq 1.5 that PeerLAN inherits:
 - Below-IP fragmentation for packets above the current QUIC datagram limit.
 - QUIC starts at the 1200-byte datagram budget; PMTUD raises it.
 
-The production MTU is the config default of 1280 (`config::default_mtu`), but
-`tun::DEFAULT_TUN_MTU` is 1360 and is used by the TUN unit tests. The constant
-should be aligned to 1280 so tests exercise the same packet sizes as production.
-Fragmentation and the peer receive-MTU exchange make 1360 safe.
+The TUN MTU defaults to `tun::DEFAULT_TUN_MTU` (1280, the IPv6 minimum) on
+every platform, including tests; the mobile apps size their VPN interface from
+`Node::tun_mtu`, so a configured `mtu` reaches the OS interface too.
 
 UDP socket buffers: netwatch requests 7 MiB `SO_RCVBUF`/`SO_SNDBUF`, but
 Linux clamps them to `net.core.rmem_max`/`wmem_max`, and PeerLAN logs a

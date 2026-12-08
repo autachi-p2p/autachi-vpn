@@ -10,6 +10,8 @@
 use crate::access::{FirewallRule, NetworkSelection, collect_localhost_ports};
 use crate::dns::{DnsUpstream, default_base_resolver, parse_base_resolver_entry};
 use crate::networks::NetworkSelector;
+pub use crate::one_or_many::OneOrMany;
+use crate::one_or_many::Scalar;
 use crate::ports::{Ipv6Range, LocalhostPorts, LoopbackFamily, PortProtocol, PortRange, PortSet};
 use anyhow::{Context, Result};
 use iroh::EndpointId;
@@ -119,112 +121,6 @@ pub struct FirewallEntry {
     pub ports: OneOrMany,
     /// `all` or a list of root key IDs or network names.
     pub networks: NetworkSelectionSpec,
-}
-
-/// A YAML scalar read as a string. Unquoted numbers like `80` are accepted
-/// and kept in their decimal form.
-#[derive(Debug, Clone)]
-pub struct Scalar(pub String);
-
-/// Accepts either a single value or a list of values, e.g. port specs
-/// (`"80"`, `443/tcp`, `8000-9000/udp`, also unquoted `80`) or CIDR ranges.
-#[derive(Debug)]
-pub enum OneOrMany {
-    One(String),
-    Many(Vec<String>),
-}
-
-impl Default for OneOrMany {
-    fn default() -> Self {
-        Self::Many(Vec::new())
-    }
-}
-
-impl OneOrMany {
-    pub fn as_slice(&self) -> &[String] {
-        match self {
-            Self::One(value) => std::slice::from_ref(value),
-            Self::Many(values) => values,
-        }
-    }
-}
-
-// Hand-written deserializers are needed because `#[serde(untagged)]` first
-// buffers the value through serde's `Content` type, which turns bare YAML
-// integers like `80` into `Content::U64` and then rejects them as `String`.
-struct ScalarVisitor;
-
-impl<'de> Visitor<'de> for ScalarVisitor {
-    type Value = String;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a string or a number")
-    }
-
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-        Ok(value.to_owned())
-    }
-
-    fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
-        Ok(value)
-    }
-
-    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
-        Ok(value.to_string())
-    }
-
-    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
-        Ok(value.to_string())
-    }
-}
-
-impl<'de> Deserialize<'de> for Scalar {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(ScalarVisitor).map(Scalar)
-    }
-}
-
-impl<'de> Deserialize<'de> for OneOrMany {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct OneOrManyVisitor;
-
-        impl<'de> Visitor<'de> for OneOrManyVisitor {
-            type Value = OneOrMany;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a value or a list of values")
-            }
-
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                ScalarVisitor.visit_str(value).map(OneOrMany::One)
-            }
-
-            fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
-                ScalarVisitor.visit_string(value).map(OneOrMany::One)
-            }
-
-            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
-                ScalarVisitor.visit_u64(value).map(OneOrMany::One)
-            }
-
-            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
-                ScalarVisitor.visit_i64(value).map(OneOrMany::One)
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut sequence: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut values = Vec::new();
-                while let Some(Scalar(value)) = sequence.next_element()? {
-                    values.push(value);
-                }
-                Ok(OneOrMany::Many(values))
-            }
-        }
-
-        deserializer.deserialize_any(OneOrManyVisitor)
-    }
 }
 
 /// YAML form of [`NetworkSelection`]: `all`, one root key ID/network name, or a list.
@@ -745,7 +641,7 @@ pub struct VpnConfig {
     /// Enable mDNS for local network discovery.
     #[serde(default = "default_true")]
     pub mdns: bool,
-    /// TUN device MTU (default: 1280, IPv6 minimum link MTU).
+    /// TUN device MTU (default: [`crate::tun::DEFAULT_TUN_MTU`]).
     #[serde(default = "default_mtu")]
     pub mtu: u16,
     /// Port forwarded by the router/firewall/NAT to this node, making it
@@ -794,7 +690,7 @@ pub struct RoutesConfig {
 }
 
 fn default_mtu() -> u16 {
-    1280
+    crate::tun::DEFAULT_TUN_MTU
 }
 
 /// Parse a relay entry into a [`RelayConfigInfo`].
@@ -942,12 +838,12 @@ pub fn parse_firewall_config(contents: &str) -> Result<Parsed<Vec<FirewallRule>>
 
     let mut firewall = Vec::new();
     for (fi, entry) in config.firewall.iter().enumerate() {
-        let parsed = match &entry.ports {
-            OneOrMany::One(spec) if spec.trim().eq_ignore_ascii_case("all") => ParsedPorts {
+        let parsed = match entry.ports.as_slice() {
+            [spec] if spec.trim().eq_ignore_ascii_case("all") => ParsedPorts {
                 ports: PortSet::all(),
                 localhost: LocalhostPorts::none(),
             },
-            ports => parse_port_config(ports.as_slice()).map_err(|e| {
+            ports => parse_port_config(ports).map_err(|e| {
                 anyhow::anyhow!("Invalid ports at firewall entry {}: {}", fi + 1, e)
             })?,
         };

@@ -107,6 +107,9 @@ public interface VpnRunner {
     /** This node's derived `0200::/8` IPv6 address (the VPN must bind it). */
     public fun nodeIpv6(): String
 
+    /** The MTU the VPN interface must use for [endpointConfigYaml]. */
+    public fun tunMtu(endpointConfigYaml: String): Int
+
     /**
      * The accepted router ranges from `routesYaml` — the routes the VPN must
      * add so the kernel hands packets for those ranges to peerlan.  Throws

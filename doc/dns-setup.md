@@ -42,6 +42,42 @@ dns_upstreams:
 `base_resolver` is an IP-only resolver used to resolve the upstream hostnames.
 It defaults to Quad9/Google/Cloudflare.
 
+## Answer size and transport
+
+The resolver answers over UDP only. Each reply is written back into the TUN as
+one IPv6/UDP packet, so it is capped at the client's EDNS payload size (512
+bytes without EDNS) and at the TUN MTU minus 48 bytes of IPv6/UDP headers
+(1232 bytes at the default MTU of 1280). A larger answer keeps the records
+that fit and sets the TC bit. With compressed names a record takes about 28
+bytes as AAAA and 16 as A, so a 512-byte reply holds about 16 AAAA records
+and a 1232-byte one about 42. A/AAAA answers are shuffled first, so repeated
+queries see different subsets.
+
+Clients retry a truncated answer over TCP. TCP segments to `200::53` get a
+reset, so that retry fails at once; clients that ignore TC use the partial
+answer.
+
+DNS over TCP needs a TCP endpoint for `200::53`. Two ways were evaluated:
+
+- **A real socket on a kernel-owned resolver address** (assign `200::53` to
+  the TUN and bind exactly `[200::53]:53`). Port 53 must not be bound on any
+  other address: hosts often run their own DNS server on `0.0.0.0`/`::`.
+  Desktop daemons run as root, so this works there.
+  - *Android* (tested on an Android 14 emulator, 2026-12): not possible.
+    `ip_unprivileged_port_start` is 1024, so an app UID gets `EACCES` binding
+    port 53 (5353 binds fine), and `VpnService.Builder.addDnsServer` cannot
+    name another port.
+  - *iOS* (XNU, tested on macOS 26 as an unprivileged user): not possible.
+    Ports below 1024 can be bound only on the wildcard address; binding a
+    specific address such as `200::53` or `::1` gets `EACCES`, and the
+    wildcard is ruled out above.
+- **A userspace TCP stack** (e.g. smoltcp) in the TUN packet path. Works the
+  same on every platform; clients switch to TCP only after a UDP reply with
+  the TC bit, so it needs the UDP size limit as well.
+
+Rayfish answers UDP only as well: a reply larger than the MTU becomes an empty
+TC=1 reply, and TCP SYNs to its resolver get a reset so clients fail fast.
+
 ## Verify
 
 Check the OS configuration:

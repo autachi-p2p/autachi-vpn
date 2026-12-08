@@ -120,7 +120,6 @@ pub fn parse_time(value: &str) -> Result<OffsetDateTime> {
         .with_context(|| format!("invalid UTC timestamp: {value}"))
 }
 
-pub const MAX_SEEDS: usize = 64;
 pub const MAX_DESCRIPTION_BYTES: usize = 512;
 
 /// An EndpointID with a mandatory human-readable description.
@@ -147,11 +146,7 @@ impl EndpointEntry {
 pub(crate) fn normalize_entries(
     entries: Vec<EndpointEntry>,
     kind: &str,
-    max: usize,
 ) -> Result<Vec<EndpointEntry>> {
-    if entries.len() > max {
-        bail!("too many {kind}s ({} > {max})", entries.len());
-    }
     let mut by_endpoint = BTreeMap::new();
     for entry in entries {
         let endpoint = EndpointId::from_z32(entry.endpoint.trim())
@@ -698,7 +693,7 @@ impl SigningGrant {
         }
         let key = PublicJwk::from_public(&signing_key.public());
         let kid = key.thumbprint()?;
-        let seeds = normalize_entries(seeds.to_vec(), "seed", MAX_SEEDS)?;
+        let seeds = normalize_entries(seeds.to_vec(), "seed")?;
         let payload = SigningPayload {
             format: 1,
             root_grant: root.jws.clone(),
@@ -735,7 +730,7 @@ impl SigningGrant {
         if payload.seeds.is_empty() {
             bail!("a signing grant must list at least one seed");
         }
-        let seeds = normalize_entries(payload.seeds.clone(), "seed", MAX_SEEDS)?;
+        let seeds = normalize_entries(payload.seeds.clone(), "seed")?;
         let created_at = parse_time(&payload.created_at)?;
         let not_before = payload.not_before.as_deref().map(parse_time).transpose()?;
         let not_after = payload.not_after.as_deref().map(parse_time).transpose()?;

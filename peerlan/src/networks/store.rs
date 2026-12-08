@@ -379,14 +379,15 @@ impl Zone {
                 super::entries::Lookup::Records(records) => {
                     if let Some(endpoint) = records
                         .iter()
-                        .find_map(|record| EndpointId::from_z32(&record.value).ok())
+                        .flat_map(|record| record.value.iter())
+                        .find_map(|value| EndpointId::from_z32(value).ok())
                     {
                         return Some(endpoint);
                     }
                     let cname = records
                         .iter()
                         .find(|record| record.rtype == super::entries::RecordType::Cname)?;
-                    name = cname.value.clone();
+                    name = cname.value.iter().next()?.clone();
                 }
                 _ => return None,
             }

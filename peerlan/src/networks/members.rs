@@ -9,7 +9,6 @@ use std::collections::BTreeSet;
 use time::OffsetDateTime;
 
 pub const MEMBERS_FORMAT: u32 = 1;
-pub const MAX_MEMBERS: usize = 1000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -140,7 +139,7 @@ fn members_for_export(members: &[EndpointEntry]) -> Vec<&EndpointEntry> {
 }
 
 fn normalize_members(members: Vec<EndpointEntry>) -> Result<Vec<EndpointEntry>> {
-    normalize_entries(members, "member", MAX_MEMBERS)
+    normalize_entries(members, "member")
 }
 
 #[cfg(test)]

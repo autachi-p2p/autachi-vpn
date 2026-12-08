@@ -5,6 +5,7 @@ use super::grant::{
     validate_dns_name,
 };
 use super::snapshot::{SignedSnapshot, SnapshotPayload};
+pub use crate::one_or_many::OneOrMany;
 use anyhow::{Context, Result, bail};
 use iroh::{EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
@@ -13,7 +14,6 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use time::OffsetDateTime;
 
 pub const ENTRIES_FORMAT: u32 = 1;
-pub const MAX_RECORDS: usize = 10_000;
 pub const MAX_TTL: u32 = 7 * 24 * 60 * 60;
 
 /// Supported signed DNS record types.
@@ -45,7 +45,9 @@ impl RecordType {
     }
 }
 
-const DEFAULT_TTL: u32 = 3600;
+/// Short, so changed records (e.g. sync peer lists) reach clients quickly. The
+/// resolver is in-process, so re-asking costs nothing noticeable.
+const DEFAULT_TTL: u32 = 60;
 
 fn default_record_type() -> RecordType {
     RecordType::Aaaa
@@ -63,10 +65,13 @@ fn is_default_ttl(ttl: &u32) -> bool {
     *ttl == DEFAULT_TTL
 }
 
+/// One `dns` entry. `name` and `value` each take one string or a list: every
+/// name gets every value. For TXT the values are the character-strings of a
+/// single record instead (see doc/custom-dns.md).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DnsRecord {
-    pub name: String,
+    pub name: OneOrMany,
     #[serde(
         rename = "type",
         default = "default_record_type",
@@ -75,8 +80,8 @@ pub struct DnsRecord {
     pub rtype: RecordType,
     #[serde(default = "default_ttl", skip_serializing_if = "is_default_ttl")]
     pub ttl: u32,
-    #[serde(default)]
-    pub value: String,
+    #[serde(default, skip_serializing_if = "OneOrMany::is_empty")]
+    pub value: OneOrMany,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preference: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -85,23 +90,20 @@ pub struct DnsRecord {
     pub weight: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub values: Vec<String>,
 }
 
 impl DnsRecord {
     fn canonical_key(&self) -> String {
         format!(
-            "{}\u{0}{}\u{0}{:05}\u{0}{}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{}",
-            self.name,
+            "{}\u{0}{}\u{0}{:05}\u{0}{}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}",
+            self.name.0.join("\u{1}"),
             self.rtype.as_str(),
             self.ttl,
-            self.value,
+            self.value.0.join("\u{1}"),
             self.preference,
             self.priority,
             self.weight,
             self.port,
-            self.values.join("\u{1}"),
         )
     }
 }
@@ -180,10 +182,13 @@ impl EntriesPayload {
     pub fn endpoint_ids(&self) -> Result<Vec<EndpointId>> {
         let mut endpoints = BTreeSet::new();
         for record in &self.records {
-            if record.rtype == RecordType::Aaaa
-                && let Ok(endpoint) = EndpointId::from_z32(&record.value)
-            {
-                endpoints.insert(endpoint);
+            if record.rtype == RecordType::Aaaa {
+                endpoints.extend(
+                    record
+                        .value
+                        .iter()
+                        .filter_map(|value| EndpointId::from_z32(value).ok()),
+                );
             }
         }
         Ok(endpoints.into_iter().collect())
@@ -194,7 +199,7 @@ impl EntriesPayload {
         let exact: Vec<DnsRecord> = self
             .records
             .iter()
-            .filter(|record| record.name == name)
+            .filter(|record| record.name.contains(&name))
             .cloned()
             .collect();
         if !exact.is_empty() {
@@ -208,7 +213,7 @@ impl EntriesPayload {
                 let matches: Vec<DnsRecord> = self
                     .records
                     .iter()
-                    .filter(|record| record.name == wildcard)
+                    .filter(|record| record.name.contains(&wildcard))
                     .cloned()
                     .collect();
                 if !matches.is_empty() {
@@ -224,7 +229,8 @@ impl EntriesPayload {
         if self
             .records
             .iter()
-            .any(|record| record.name.ends_with(&format!(".{name}")))
+            .flat_map(|record| record.name.iter())
+            .any(|owner| owner.ends_with(&format!(".{name}")))
         {
             return Lookup::NoData;
         }
@@ -266,27 +272,24 @@ pub enum Lookup {
 }
 
 fn normalize_records(records: Vec<DnsRecord>, scope: &DomainScope) -> Result<Vec<DnsRecord>> {
-    if records.len() > MAX_RECORDS {
-        bail!("too many DNS records ({} > {MAX_RECORDS})", records.len());
-    }
     let mut records = records;
     for record in &mut records {
         normalize_record(record, scope)?;
     }
 
-    let mut names: BTreeMap<String, Vec<&DnsRecord>> = BTreeMap::new();
+    let mut names: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     for record in &records {
-        names.entry(record.name.clone()).or_default().push(record);
+        for name in record.name.iter() {
+            let (all, cnames) = names.entry(name).or_default();
+            *all += 1;
+            *cnames += usize::from(record.rtype == RecordType::Cname);
+        }
     }
-    for (name, records) in &names {
-        let cnames = records
-            .iter()
-            .filter(|record| record.rtype == RecordType::Cname)
-            .count();
+    for (name, (all, cnames)) in names {
         if cnames > 1 {
             bail!("multiple CNAME records at {name}");
         }
-        if cnames == 1 && records.len() > 1 {
+        if cnames == 1 && all > 1 {
             bail!("CNAME at {name} cannot coexist with other records");
         }
     }
@@ -297,88 +300,89 @@ fn normalize_records(records: Vec<DnsRecord>, scope: &DomainScope) -> Result<Vec
 }
 
 fn normalize_record(record: &mut DnsRecord, scope: &DomainScope) -> Result<()> {
-    if record.ttl > MAX_TTL {
-        bail!(
-            "TTL {} exceeds maximum {MAX_TTL} at {}",
-            record.ttl,
-            record.name
-        );
+    if record.name.0.is_empty() {
+        bail!("DNS record needs at least one name");
     }
-    record.name = normalize_owner_name(&record.name)?;
-    if !scope.covers(&record.name) {
-        bail!(
-            "record name {} is outside the root grant's permitted domain",
-            record.name
-        );
+    for name in &mut record.name.0 {
+        *name = normalize_owner_name(name)?;
+        if !scope.covers(name) {
+            bail!("record name {name} is outside the root grant's permitted domain");
+        }
+    }
+    record.name.0.sort();
+    record.name.0.dedup();
+    let owner = record.name.0.join(", ");
+    if record.ttl > MAX_TTL {
+        bail!("TTL {} exceeds maximum {MAX_TTL} at {owner}", record.ttl);
     }
 
-    match record.rtype {
-        RecordType::A => normalize_address_value(record, false)?,
-        RecordType::Aaaa => normalize_address_value(record, true)?,
-        RecordType::Cname | RecordType::Ns | RecordType::Ptr => {
-            record.value = normalize_dns_name(&record.value, false)?;
+    if record.rtype == RecordType::Txt {
+        // The values are one record's character-strings: order matters.
+        if record.value.0.is_empty() {
+            record.value.0.push(String::new());
         }
-        RecordType::Mx => {
-            record.preference.ok_or_else(|| {
-                anyhow::anyhow!("MX record at {} needs a preference", record.name)
-            })?;
-            record.value = normalize_dns_name(&record.value, false)?;
+        if record.value.iter().any(|value| value.len() > 255) {
+            bail!("TXT string at {owner} is longer than 255 bytes");
+        }
+        return Ok(());
+    }
+
+    if record.value.0.is_empty() {
+        bail!("{} record at {owner} needs a value", record.rtype.as_str());
+    }
+    match record.rtype {
+        RecordType::Mx if record.preference.is_none() => {
+            bail!("MX record at {owner} needs a preference")
         }
         RecordType::Srv => {
-            record
-                .port
-                .ok_or_else(|| anyhow::anyhow!("SRV record at {} needs a port", record.name))?;
+            if record.port.is_none() {
+                bail!("SRV record at {owner} needs a port");
+            }
             record.priority.get_or_insert(0);
             record.weight.get_or_insert(0);
-            record.value = normalize_dns_name(&record.value, false)?;
         }
-        RecordType::Txt => {
-            if record.values.is_empty() {
-                record.values.push(record.value.clone());
-            }
-            record.value.clear();
-            for value in &record.values {
-                if value.len() > 255 {
-                    bail!("TXT string at {} is longer than 255 bytes", record.name);
-                }
-            }
+        RecordType::Cname if record.value.0.len() > 1 => {
+            bail!("CNAME at {owner} must have exactly one value")
         }
+        _ => {}
     }
+    for value in &mut record.value.0 {
+        *value = normalize_value(record.rtype, value, &owner)?;
+    }
+    record.value.0.sort();
+    record.value.0.dedup();
     Ok(())
 }
 
-fn normalize_address_value(record: &mut DnsRecord, ipv6: bool) -> Result<()> {
-    let value = record.value.trim();
-    if !ipv6 {
-        let ip = value.parse::<Ipv4Addr>().map_err(|_| {
-            anyhow::anyhow!(
-                "A record at {} must contain an IPv4 address (got '{value}')",
-                record.name
-            )
-        })?;
-        record.value = ip.to_string();
-        return Ok(());
-    }
-
-    if let Ok(ip) = value.parse::<Ipv6Addr>() {
-        if ip.octets()[0] == 0x02 {
-            bail!(
-                "AAAA record at {} uses the PeerLAN overlay range",
-                record.name
-            );
+/// Normalize one non-TXT value of a `rtype` record at `owner`.
+fn normalize_value(rtype: RecordType, value: &str, owner: &str) -> Result<String> {
+    let value = value.trim();
+    match rtype {
+        RecordType::A => {
+            let ip = value.parse::<Ipv4Addr>().map_err(|_| {
+                anyhow::anyhow!("A record at {owner} must contain an IPv4 address (got '{value}')")
+            })?;
+            Ok(ip.to_string())
         }
-        record.value = ip.to_string();
-        return Ok(());
+        RecordType::Aaaa => {
+            if let Ok(ip) = value.parse::<Ipv6Addr>() {
+                if ip.octets()[0] == 0x02 {
+                    bail!("AAAA record at {owner} uses the PeerLAN overlay range");
+                }
+                return Ok(ip.to_string());
+            }
+            EndpointId::from_z32(value).map_err(|_| {
+                anyhow::anyhow!(
+                    "AAAA record at {owner} must contain an IPv6 address or an EndpointID"
+                )
+            })?;
+            Ok(value.to_ascii_lowercase())
+        }
+        RecordType::Cname | RecordType::Ns | RecordType::Ptr | RecordType::Mx | RecordType::Srv => {
+            normalize_dns_name(value, false)
+        }
+        RecordType::Txt => Ok(value.to_string()),
     }
-
-    EndpointId::from_z32(value).map_err(|_| {
-        anyhow::anyhow!(
-            "AAAA record at {} must contain an IPv6 address or an EndpointID",
-            record.name
-        )
-    })?;
-    record.value = value.to_ascii_lowercase();
-    Ok(())
 }
 
 fn normalize_owner_name(name: &str) -> Result<String> {
@@ -480,7 +484,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn record_defaults_to_aaaa_with_one_hour_ttl() {
+    fn record_defaults_to_aaaa_with_default_ttl() {
         let input: EntriesInput = yaml_serde::from_str(
             "records:\n  - name: server.example.peerlan\n    value: 192.0.2.1\n",
         )
@@ -500,7 +504,6 @@ mod tests {
             priority: None,
             weight: None,
             port: None,
-            values: vec![],
         };
         let yaml = yaml_serde::to_string(&record).unwrap();
         assert!(!yaml.contains("type:"), "{yaml}");
@@ -522,7 +525,6 @@ mod tests {
                 priority: None,
                 weight: None,
                 port: None,
-                values: vec![],
             }],
         };
         assert!(matches!(
@@ -533,5 +535,132 @@ mod tests {
             payload.lookup("example.peerlan", Some(RecordType::A)),
             Lookup::NoData
         ));
+    }
+
+    fn parse_records(yaml: &str) -> Result<Vec<DnsRecord>> {
+        let input: EntriesInput = yaml_serde::from_str(yaml)?;
+        let scope = DomainScope::new("example.peerlan")?;
+        normalize_records(input.records, &scope)
+    }
+
+    /// Expected `(names, values)` of each stored record.
+    type Stored<'a> = &'a [(&'a [&'a str], &'a [&'a str])];
+
+    #[test]
+    fn names_and_values_take_one_or_many() {
+        // (case, YAML records, expected stored records)
+        let cases: [(&str, &str, Stored); 4] = [
+            (
+                "one name, many IPs",
+                "- name: a.example.peerlan\n  type: A\n  value: [192.0.2.2, 192.0.2.1, 192.0.2.2]\n",
+                &[(&["a.example.peerlan"], &["192.0.2.1", "192.0.2.2"])],
+            ),
+            (
+                "many names, one IP",
+                "- name: [B.example.peerlan, a.example.peerlan]\n  type: A\n  value: 192.0.2.1\n",
+                &[(&["a.example.peerlan", "b.example.peerlan"], &["192.0.2.1"])],
+            ),
+            (
+                "many names, many IPs",
+                "- name: [a.example.peerlan, b.example.peerlan]\n  value: ['2001:db8::2', '2001:db8::1']\n",
+                &[(
+                    &["a.example.peerlan", "b.example.peerlan"],
+                    &["2001:db8::1", "2001:db8::2"],
+                )],
+            ),
+            (
+                "TXT keeps string order",
+                "- name: t.example.peerlan\n  type: TXT\n  value: [z, a]\n",
+                &[(&["t.example.peerlan"], &["z", "a"])],
+            ),
+        ];
+        for (case, yaml, expected) in cases {
+            let records = parse_records(&format!("records:\n{yaml}")).expect(case);
+            let got: Vec<(Vec<&str>, Vec<&str>)> = records
+                .iter()
+                .map(|r| {
+                    (
+                        r.name.iter().map(String::as_str).collect(),
+                        r.value.iter().map(String::as_str).collect(),
+                    )
+                })
+                .collect();
+            let expected: Vec<(Vec<&str>, Vec<&str>)> = expected
+                .iter()
+                .map(|(names, values)| (names.to_vec(), values.to_vec()))
+                .collect();
+            assert_eq!(got, expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn invalid_multi_value_records_are_rejected() {
+        let cases = [
+            ("no name", "- name: []\n  value: '2001:db8::1'\n"),
+            ("no value", "- name: a.example.peerlan\n"),
+            (
+                "CNAME with two targets",
+                "- name: a.example.peerlan\n  type: CNAME\n  value: [b.example.peerlan, c.example.peerlan]\n",
+            ),
+            (
+                "CNAME next to another record via a name list",
+                "- name: a.example.peerlan\n  type: CNAME\n  value: c.example.peerlan\n- name: [a.example.peerlan, b.example.peerlan]\n  value: '2001:db8::1'\n",
+            ),
+            (
+                "one bad value in a list",
+                "- name: a.example.peerlan\n  type: A\n  value: [192.0.2.1, nope]\n",
+            ),
+        ];
+        for (case, yaml) in cases {
+            assert!(
+                parse_records(&format!("records:\n{yaml}")).is_err(),
+                "{case} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn lookup_matches_any_listed_name() {
+        let records = parse_records(
+            "records:\n- name: [a.example.peerlan, b.sub.example.peerlan]\n  value: '2001:db8::1'\n",
+        )
+        .unwrap();
+        let payload = EntriesPayload {
+            format: 1,
+            version: "2026-01-01T00:00:00Z".into(),
+            signing: String::new(),
+            records,
+        };
+        let cases = [
+            ("a.example.peerlan", true),
+            ("b.sub.example.peerlan", true),
+            ("sub.example.peerlan", false),
+        ];
+        for (name, found) in cases {
+            assert_eq!(
+                matches!(
+                    payload.lookup(name, Some(RecordType::Aaaa)),
+                    Lookup::Records(_)
+                ),
+                found,
+                "lookup({name})"
+            );
+        }
+        assert_eq!(
+            payload.lookup("sub.example.peerlan", Some(RecordType::Aaaa)),
+            Lookup::NoData,
+            "empty non-terminal"
+        );
+    }
+
+    #[test]
+    fn single_values_serialize_as_plain_strings() {
+        let records = parse_records(
+            "records:\n- name: a.example.peerlan\n  value: ['2001:db8::1', '2001:db8::2']\n",
+        )
+        .unwrap();
+        let yaml = yaml_serde::to_string(&records).unwrap();
+        assert!(yaml.contains("name: a.example.peerlan\n"), "{yaml}");
+        assert!(yaml.contains("- 2001:db8::2"), "{yaml}");
     }
 }

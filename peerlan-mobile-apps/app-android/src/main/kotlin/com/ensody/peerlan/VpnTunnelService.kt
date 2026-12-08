@@ -154,7 +154,7 @@ class VpnTunnelService : VpnService() {
 
         val includeIpv6Fallback = needsIpv6Fallback(routedRanges)
         val pfd = try {
-            establishTunnel(nodeV6, routedRanges, includeIpv6Fallback)
+            establishTunnel(nodeV6, tunMtu(runner), routedRanges, includeIpv6Fallback)
         } catch (t: Throwable) {
             Log.e(TAG, "VpnService.Builder chain or establish() threw", t)
             null
@@ -212,8 +212,12 @@ class VpnTunnelService : VpnService() {
     }
 
     /** Builds (and establishes) the VPN interface with the current route set. */
+    private fun tunMtu(runner: VpnRunner): Int =
+        runner.tunMtu(VpnPrefs.endpointConfig(applicationContext))
+
     private fun establishTunnel(
         nodeV6: String,
+        mtu: Int,
         routedRanges: List<RoutedRange>,
         includeIpv6Fallback: Boolean,
     ): ParcelFileDescriptor? {
@@ -227,7 +231,7 @@ class VpnTunnelService : VpnService() {
             // unreachable 0.0.0.0/0 to the VPN). Allow the IPv4 family so it
             // falls through to the underlying network instead.
             .allowFamily(android.system.OsConstants.AF_INET)
-            .setMtu(1280)
+            .setMtu(mtu)
         for (range in routedRanges) {
             builder.addRoute(range.address, range.prefixLength)
         }
@@ -286,7 +290,7 @@ class VpnTunnelService : VpnService() {
 
         val nodeV6 = runner.nodeIpv6().ifBlank { "0200::1" }
         val pfd = try {
-            establishTunnel(nodeV6, routedRanges, needed)
+            establishTunnel(nodeV6, tunMtu(runner), routedRanges, needed)
         } catch (t: Throwable) {
             Log.e(TAG, "could not re-establish the VPN for the IPv6 route change", t)
             null

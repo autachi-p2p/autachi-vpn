@@ -23,7 +23,7 @@ use tun_rs::{DeviceBuilder, Layer};
 
 use crate::dns::{DnsUpstreams, MAGIC_DNS_IPV6};
 use crate::firewall::{
-    ConnectionTracker, IPPROTO_UDP, ParsedPacket, TCP_FLAGS_CLOSE, parse_packet,
+    ConnectionTracker, IPPROTO_TCP, IPPROTO_UDP, ParsedPacket, TCP_FLAGS_CLOSE, parse_packet,
 };
 use crate::log_rate::RateLimit;
 use crate::mapping::Registry;
@@ -34,13 +34,14 @@ use crate::protocol::{NetworkEvents, PeerIdDisplay};
 #[cfg(windows)]
 type RawFd = i32;
 
-/// Default TUN MTU: IPv6 minimum link MTU (RFC 2460).
+/// Default TUN MTU on every platform: the IPv6 minimum link MTU (RFC 8200).
 ///
-/// Guaranteed to work on any IPv6 path without fragmentation, including
-/// PPPoE (1492), spec-compliant 4G LTE (1428), and tunneled links.
-/// ~9% smaller than the WireGuard standard of 1420, but avoids path-MTU
-/// issues that plagued early Tailscale/WireGuard deployments.
-pub const DEFAULT_TUN_MTU: u16 = 1360;
+/// Every IPv6 host must accept packets of this size, so it works with any
+/// peer and inner stack. The path below is decoupled from it: packets above
+/// the current QUIC datagram limit are fragmented below IP (`fragment.rs`).
+/// Configurable with `mtu` in the endpoint config; the mobile apps read the
+/// effective value through `Node::tun_mtu`.
+pub const DEFAULT_TUN_MTU: u16 = crate::packet::IPV6_MIN_MTU;
 
 /// Maximum number of DNS queries answered concurrently.
 ///
@@ -429,8 +430,18 @@ impl TunBridge {
         if Ipv6Addr::from(dst) != MAGIC_DNS_IPV6 {
             return false;
         }
+        // There is no TCP resolver yet: reset connection attempts, so a
+        // client retrying a truncated answer over TCP fails at once instead
+        // of waiting for its connect timeout.
+        if packet[6] == IPPROTO_TCP {
+            if let Some(reset) = build_tcp_reset(packet) {
+                let device = Arc::clone(device);
+                tokio::spawn(async move { write_local(&device, &reset).await });
+            }
+            return true;
+        }
         // UDP only, and enough bytes for the UDP header.
-        if packet[6] != 17 || packet.len() < 48 {
+        if packet[6] != IPPROTO_UDP || packet.len() < 48 {
             return true;
         }
         let mut src = [0u8; 16];
@@ -471,6 +482,7 @@ impl TunBridge {
         let events = self.dns.events.clone();
         let dns_payload = packet[48..].to_vec();
         let src = Ipv6Addr::from(src);
+        let max_payload = self.link.mtu.saturating_sub(40 + 8);
         tokio::spawn(async move {
             let _permit = permit;
             // Standby recovery trigger: if the wall-clock gap since the last
@@ -489,6 +501,8 @@ impl TunBridge {
             .await
             {
                 Some(response) => {
+                    let response =
+                        crate::dns::fit_udp_response(&dns_payload, response, max_payload);
                     log_dns_reply(&response);
                     debug!(
                         "Magic DNS reply ({} bytes) to {}:{}",
@@ -497,20 +511,7 @@ impl TunBridge {
                         src_port
                     );
                     let reply = build_dns_reply(src, src_port, &response);
-                    #[cfg(target_os = "linux")]
-                    let result = if device.tcp_gso() {
-                        let mut framed = vec![0u8; VIRTIO_NET_HDR_LEN + reply.len()];
-                        framed[VIRTIO_NET_HDR_LEN..].copy_from_slice(&reply);
-                        device.send(&framed).await
-                    } else {
-                        device.send(&reply).await
-                    };
-                    #[cfg(not(target_os = "linux"))]
-                    let result = device.send(&reply).await;
-                    match result {
-                        Ok(n) => debug!("DNS reply written to TUN ({} bytes)", n),
-                        Err(e) => warn!("Failed to write DNS reply to TUN: {}", e),
-                    }
+                    write_local(&device, &reply).await;
                 }
                 None => warn!(
                     "Magic DNS query unanswered ({} bytes from {}:{})",
@@ -893,6 +894,64 @@ fn change_os_route(add: bool, _tun_name: &str, spec: &str) -> Result<()> {
     Ok(())
 }
 
+/// Writes a locally generated reply (DNS answer, TCP reset) to the TUN.
+async fn write_local(device: &AsyncDevice, reply: &[u8]) {
+    #[cfg(target_os = "linux")]
+    let result = if device.tcp_gso() {
+        let mut framed = vec![0u8; VIRTIO_NET_HDR_LEN + reply.len()];
+        framed[VIRTIO_NET_HDR_LEN..].copy_from_slice(reply);
+        device.send(&framed).await
+    } else {
+        device.send(reply).await
+    };
+    #[cfg(not(target_os = "linux"))]
+    let result = device.send(reply).await;
+    match result {
+        Ok(n) => debug!("Local reply written to TUN ({n} bytes)"),
+        Err(e) => warn!("Failed to write local reply to TUN: {e}"),
+    }
+}
+
+/// Builds the TCP reset answering `packet`, an IPv6 TCP segment without
+/// extension headers sent to the magic resolver (RFC 9293 §3.10.7.1).
+/// Returns `None` for a malformed segment or one that is itself a reset.
+fn build_tcp_reset(packet: &[u8]) -> Option<Vec<u8>> {
+    const FIN: u8 = 0x01;
+    const SYN: u8 = 0x02;
+    const RST: u8 = 0x04;
+    const ACK: u8 = 0x10;
+    let tcp = packet.get(40..)?;
+    let data_offset = usize::from(tcp.get(12)? >> 4) * 4;
+    if data_offset < 20 || tcp.len() < data_offset {
+        return None;
+    }
+    let flags = tcp[13];
+    if flags & RST != 0 {
+        return None;
+    }
+    let src = Ipv6Addr::from(<[u8; 16]>::try_from(&packet[8..24]).ok()?);
+    let seq = u32::from_be_bytes(tcp[4..8].try_into().ok()?);
+    let ack = u32::from_be_bytes(tcp[8..12].try_into().ok()?);
+    let (reply_seq, reply_ack, reply_flags) = if flags & ACK != 0 {
+        (ack, 0, RST)
+    } else {
+        let len = (tcp.len() - data_offset) as u32
+            + u32::from(flags & SYN != 0)
+            + u32::from(flags & FIN != 0);
+        (0, seq.wrapping_add(len), RST | ACK)
+    };
+    let mut p = new_ipv6_packet(IPPROTO_TCP, &MAGIC_DNS_IPV6, &src, 20);
+    p[40..42].copy_from_slice(&tcp[2..4]);
+    p[42..44].copy_from_slice(&tcp[0..2]);
+    p[44..48].copy_from_slice(&reply_seq.to_be_bytes());
+    p[48..52].copy_from_slice(&reply_ack.to_be_bytes());
+    p[52] = 5 << 4;
+    p[53] = reply_flags;
+    let checksum = ipv6_checksum(&MAGIC_DNS_IPV6, &src, IPPROTO_TCP, &p[40..]);
+    p[56..58].copy_from_slice(&checksum.to_be_bytes());
+    Some(p)
+}
+
 /// Build an IPv6 UDP reply to a DNS query: source is the magic resolver,
 /// destination is the query's source. The UDP checksum is mandatory for IPv6
 /// and is computed over the pseudo-header.
@@ -936,6 +995,50 @@ mod tests {
 
     fn peer(seed: u8) -> iroh::EndpointId {
         iroh::SecretKey::from_bytes(&[seed; 32]).public()
+    }
+
+    #[test]
+    fn tcp_resets_to_the_magic_resolver() {
+        let client: Ipv6Addr = "200::7".parse().unwrap();
+        let segment = |flags: u8, seq: u32, ack: u32, payload: usize| {
+            let mut p = new_ipv6_packet(IPPROTO_TCP, &client, &MAGIC_DNS_IPV6, 20 + payload);
+            p[40..42].copy_from_slice(&40000u16.to_be_bytes());
+            p[42..44].copy_from_slice(&53u16.to_be_bytes());
+            p[44..48].copy_from_slice(&seq.to_be_bytes());
+            p[48..52].copy_from_slice(&ack.to_be_bytes());
+            p[52] = 5 << 4;
+            p[53] = flags;
+            p
+        };
+        // (case, flags, seq, ack, payload, expected (seq, ack, flags))
+        let cases = [
+            ("SYN", 0x02, 1000, 0, 0, Some((0, 1001, 0x14))),
+            ("ACK with data", 0x18, 1000, 5000, 10, Some((5000, 0, 0x04))),
+            ("FIN without ACK", 0x01, 1000, 0, 0, Some((0, 1001, 0x14))),
+            ("RST", 0x04, 1000, 0, 0, None),
+        ];
+        for (case, flags, seq, ack, payload, expected) in cases {
+            let reset = build_tcp_reset(&segment(flags, seq, ack, payload));
+            let Some((exp_seq, exp_ack, exp_flags)) = expected else {
+                assert!(reset.is_none(), "{case}: no reply");
+                continue;
+            };
+            let reset = reset.unwrap_or_else(|| panic!("{case}: reply"));
+            assert_eq!(&reset[8..24], &MAGIC_DNS_IPV6.octets(), "{case}: src");
+            assert_eq!(&reset[24..40], &client.octets(), "{case}: dst");
+            assert_eq!(&reset[40..44], &[0, 53, 0x9c, 0x40], "{case}: ports");
+            let word = |at: usize| u32::from_be_bytes(reset[at..at + 4].try_into().unwrap());
+            assert_eq!(
+                (word(44), word(48), reset[53]),
+                (exp_seq, exp_ack, exp_flags),
+                "{case}"
+            );
+            assert_eq!(
+                ipv6_checksum(&MAGIC_DNS_IPV6, &client, IPPROTO_TCP, &reset[40..]),
+                0,
+                "{case}: checksum"
+            );
+        }
     }
 
     /// A bridge for `local`'s address plus the receiving end of its

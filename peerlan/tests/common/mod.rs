@@ -72,7 +72,14 @@ pub async fn make_bundle(open: bool, members: &[EndpointId], seeds: &[EndpointId
         None,
     )
     .unwrap();
-    let entries = EntriesJws::sign("records: []\n", now, &root, &signing, &signing_key).unwrap();
+    let entries = EntriesJws::sign(
+        "n0: true\nrecords: []\n",
+        now,
+        &root,
+        &signing,
+        &signing_key,
+    )
+    .unwrap();
     let members: String = members
         .iter()
         .map(|endpoint| {
@@ -400,7 +407,7 @@ async fn build_node_with_options(
     let reachable = access.is_reachable();
     let endpoint_id = secret.public();
     let ip = Registry::derive_ip(endpoint_id);
-    let (endpoint, lookup) = build_endpoint(secret, reachable, transport).await;
+    let (endpoint, lookup) = build_endpoint(secret.clone(), reachable, transport).await;
     let addrs = peer_addrs(&endpoint);
 
     let registry = Arc::new(Registry::new());
@@ -419,7 +426,12 @@ async fn build_node_with_options(
             mtu,
         },
         to_network_rx,
-        relay_sets: Vec::new(),
+        relay_pool: iroh_utils::RelayPool::new(iroh_utils::RelayPoolOptions {
+            identity: iroh_utils::NodeIdentity::new(secret.clone()),
+            reachable: false,
+            targets: None,
+            hold: None,
+        }),
         data_over_relay: Arc::new(DataOverRelayPolicy::new()),
         dns_upstreams: Arc::new(peerlan::dns::DnsUpstreams::new()),
         mdns: None,

@@ -173,16 +173,6 @@ internal object IosVpnController : VpnController {
         return response.network()
     }
 
-    override suspend fun joinNetwork(selector: String, via: String): NetworkInfo {
-        if (!isTunnelConnected()) {
-            throw VpnNetworkException("start the tunnel to join networks")
-        }
-        val response = providerRequest(
-            networkRequest("join", selector = selector, via = via),
-        )
-        return response.network()
-    }
-
     override suspend fun refreshNetwork(root: String): NetworkRefreshResult {
         if (!isTunnelConnected()) {
             throw VpnNetworkException("start the tunnel to refresh networks")

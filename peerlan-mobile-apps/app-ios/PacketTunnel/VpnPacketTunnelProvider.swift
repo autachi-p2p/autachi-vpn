@@ -298,16 +298,6 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
                 let zone = try node.dnsImportBundle(bundle: invite, replace: nil)
                 refreshDnsSettings()
                 return Self.jsonResponse(["ok": true, "zone": Self.zoneJson(zone)])
-            case "join":
-                guard let selector = request["selector"] as? String else {
-                    return Self.errorResponse("missing root key ID or network name")
-                }
-                guard let via = request["via"] as? String else {
-                    return Self.errorResponse("missing join endpoint")
-                }
-                let zone = try node.dnsJoin(selector: selector, via: via)
-                refreshDnsSettings()
-                return Self.jsonResponse(["ok": true, "zone": Self.zoneJson(zone)])
             case "remove":
                 guard let root = request["root"] as? String else {
                     return Self.errorResponse("missing root")

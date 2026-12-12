@@ -1,9 +1,8 @@
 use anyhow::{Context, Result, bail};
-use iroh::EndpointId;
 use peerlan::control::{ControlRequest, ControlResponse};
 use peerlan::networks::{
-    FetchedNetwork, Fingerprint, GrantSecretKey, Invite, NetworkConfig, NetworkSelector, RootGrant,
-    RootKeyFile, SigningGrant, SigningKeyFile, SyncOutcome, ZoneInfo, format_time,
+    Fingerprint, GrantSecretKey, Invite, NetworkConfig, RootGrant, RootKeyFile, SigningGrant,
+    SigningKeyFile, SyncOutcome, ZoneInfo, format_time,
 };
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -386,16 +385,18 @@ async fn import_network_yaml(
 pub async fn invite(
     config_dir: &Path,
     selector: String,
-    to: String,
+    to: Option<String>,
     out: Option<PathBuf>,
 ) -> Result<()> {
-    let target = iroh::EndpointId::from_z32(&to)
+    let target = to
+        .map(|to| iroh::EndpointId::from_z32(&to))
+        .transpose()
         .map_err(|e| anyhow::anyhow!("invalid target endpoint id: {e}"))?;
     let invite: String = super::request_data(
         config_dir,
         ControlRequest::ExportInvite {
             network: selector,
-            target: target.to_z32(),
+            target: target.map(|target| target.to_z32()),
         },
     )
     .await?;
@@ -405,35 +406,6 @@ pub async fn invite(
             println!("Wrote {}", path.display());
         }
         None => print!("{invite}"),
-    }
-    Ok(())
-}
-
-pub async fn join(
-    config_dir: &Path,
-    selector: String,
-    via: String,
-    assume_yes: bool,
-) -> Result<()> {
-    let selector = NetworkSelector::parse(&selector)?;
-    let via =
-        EndpointId::from_z32(&via).map_err(|e| anyhow::anyhow!("invalid join endpoint: {e}"))?;
-    let local = node_endpoint_id(config_dir).await?;
-    let fetched: FetchedNetwork = super::request_data(
-        config_dir,
-        ControlRequest::FetchNetwork {
-            selector: selector.to_string(),
-            via: via.to_z32(),
-        },
-    )
-    .await?;
-    let invite = Invite::from_fetched(fetched, &selector, via, Some(local))?;
-    let dns_only = invite.is_dns_only();
-    import_invite(config_dir, invite, assume_yes).await?;
-    if dns_only {
-        println!(
-            "Joined as a DNS-only client; add a DNS record or seed entry for full membership."
-        );
     }
     Ok(())
 }
@@ -575,12 +547,6 @@ fn print_zone_details(zone: &ZoneInfo) {
     println!();
 }
 
-async fn node_endpoint_id(config_dir: &Path) -> Result<EndpointId> {
-    let info: peerlan::control::InfoResponse =
-        super::request_data(config_dir, ControlRequest::Info).await?;
-    Ok(info.endpoint_id)
-}
-
 fn expiry(now: OffsetDateTime, days: i64) -> Option<OffsetDateTime> {
     (days > 0).then(|| now + TimeDuration::days(days))
 }
@@ -633,7 +599,12 @@ mod tests {
                 registry,
                 networks: networks.clone(),
                 proxy,
-                relay_sets: Vec::new(),
+                relay_pool: iroh_utils::RelayPool::new(iroh_utils::RelayPoolOptions {
+                    identity: iroh_utils::NodeIdentity::new(iroh::SecretKey::generate()),
+                    reachable: false,
+                    targets: None,
+                    hold: None,
+                }),
                 mdns: None,
                 alpns,
                 os_routes_tun: None,
@@ -681,7 +652,7 @@ mod tests {
         std::fs::write(
             &config,
             format!(
-                "domain: nosign.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\n"
+                "domain: nosign.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\nn0: true\n"
             ),
         )
         .unwrap();
@@ -709,7 +680,7 @@ mod tests {
         std::fs::write(
             &config,
             format!(
-                "domain: keys.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\n"
+                "domain: keys.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\nn0: true\n"
             ),
         )
         .unwrap();
@@ -749,7 +720,7 @@ mod tests {
         std::fs::write(
             &config,
             format!(
-                "domain: delete.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\n"
+                "domain: delete.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\nn0: true\n"
             ),
         )
         .unwrap();
@@ -792,7 +763,7 @@ mod tests {
         std::fs::write(
             &config,
             format!(
-                "domain: create.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\ndns: []\nmembers: []\n"
+                "domain: create.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\nn0: true\ndns: []\nmembers: []\n"
             ),
         )
         .unwrap();
@@ -829,7 +800,7 @@ mod tests {
         std::fs::write(
             &config,
             format!(
-                "domain: {name}\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\ndns: []\nmembers: []\n"
+                "domain: {name}\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\nn0: true\ndns: []\nmembers: []\n"
             ),
         )
         .unwrap();

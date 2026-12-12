@@ -189,6 +189,9 @@ firewall:
   exists.
 - Application data is never forwarded over an n0 relay; custom relay sets can
   opt in with `data_over_relay: true`.
+- Mesh addresses (`0200::/8`) are never advertised, accepted from lookups or
+  preferred as paths (iroh-utils excludes `0200::/7`), so iroh connections,
+  PeerLAN's own included, never run through the tunnel.
 
 `Path::is_selected` is iroh's transmit preference, not a reachability signal.
 It is chosen by iroh's endpoint-level path selector across all connections to

@@ -62,8 +62,6 @@ private data class NetworkRequest(
     val op: String,
     val invite: String? = null,
     val root: String? = null,
-    val selector: String? = null,
-    val via: String? = null,
 )
 
 private val networkJson = Json { ignoreUnknownKeys = true }
@@ -72,9 +70,7 @@ internal fun networkRequest(
     op: String,
     invite: String? = null,
     root: String? = null,
-    selector: String? = null,
-    via: String? = null,
-): String = networkJson.encodeToString(NetworkRequest(op, invite, root, selector, via))
+): String = networkJson.encodeToString(NetworkRequest(op, invite, root))
 
 internal fun parseNetworkResponse(text: String): NetworkResponse =
     networkJson.decodeFromString(text)

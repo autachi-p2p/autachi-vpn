@@ -16,7 +16,7 @@ use crate::ports::Ipv6Range;
 use crate::protocol::ALPN;
 use anyhow::Result;
 use iroh::Endpoint;
-use iroh_utils::{MdnsLookup, RelaySetControl};
+use iroh_utils::{MdnsLookup, RelayPool};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -97,8 +97,8 @@ pub struct PolicyTargets {
     pub registry: Arc<Registry>,
     pub networks: Arc<Networks>,
     pub proxy: Arc<LocalhostProxy>,
-    /// Relay sets and mDNS publish this node only while it is reachable.
-    pub relay_sets: Vec<Arc<dyn RelaySetControl>>,
+    /// The relay pool and mDNS publish this node only while it is reachable.
+    pub relay_pool: RelayPool,
     pub mdns: Option<MdnsLookup>,
     pub alpns: Arc<AlpnState>,
     /// TUN interface that receives OS routes for the accepted router ranges.
@@ -230,9 +230,7 @@ impl PolicyRuntime {
 
         let reachable = self.access.is_reachable();
         self.targets.alpns.set_data_reachable(reachable);
-        for set in &self.targets.relay_sets {
-            set.set_reachable(reachable);
-        }
+        self.targets.relay_pool.set_reachable(reachable);
         if let Some(mdns) = &self.targets.mdns {
             mdns.set_respond(reachable);
         }

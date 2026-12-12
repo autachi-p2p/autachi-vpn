@@ -126,9 +126,6 @@ public interface VpnRunner {
     /** Import a one- or two-line invite and return the joined network. */
     public suspend fun importInvite(invite: String): NetworkInfo
 
-    /** Join a network through a trusted node (the tunnel must be running). */
-    public suspend fun joinNetwork(selector: String, via: String): NetworkInfo
-
     /** Refresh a network from its seeds/servers (the tunnel must be running). */
     public suspend fun refreshNetwork(root: String): NetworkRefreshResult
 

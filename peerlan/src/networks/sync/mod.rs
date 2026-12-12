@@ -28,8 +28,8 @@ pub use protocol::FetchedNetwork;
 
 use super::snapshot::SnapshotVersions;
 use super::{
-    EntriesJws, IS_MOBILE, MOBILE_REFRESH_AGE, MOBILE_REFRESH_RETRY, MembersJws, NetworkSelector,
-    Networks, SyncOutcome, Zone, ZoneState,
+    EntriesJws, IS_MOBILE, MOBILE_REFRESH_AGE, MOBILE_REFRESH_RETRY, MembersJws, Networks,
+    SyncOutcome, Zone, ZoneState,
 };
 use anyhow::{Context, Result, bail};
 use iroh::EndpointId;
@@ -53,17 +53,6 @@ const SYNC_TIMEOUT: Duration = Duration::from_secs(10);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl Networks {
-    /// Fetches the current DNS and members snapshots for `selector` from `via`
-    /// without changing local state.
-    pub async fn fetch_network(
-        self: &Arc<Self>,
-        selector: NetworkSelector,
-        via: EndpointId,
-    ) -> Result<FetchedNetwork> {
-        self.fetch_once(via, &selector.to_string(), SnapshotVersions::default())
-            .await
-    }
-
     /// Manual refresh: try every sync candidate once.
     pub(crate) async fn sync_all(self: &Arc<Self>, zone: &Arc<Zone>) -> SyncOutcome {
         let mut outcome = SyncOutcome::default();

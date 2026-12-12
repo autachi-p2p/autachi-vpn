@@ -17,7 +17,6 @@ use anyhow::{Context, Result};
 use iroh::EndpointId;
 use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
-use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -76,41 +75,6 @@ impl PolicyDocuments {
             routes: EMPTY_ROUTES.into(),
         }
     }
-}
-
-// ── Relay set ────────────────────────────────────────────────────
-
-/// A single relay entry within a relay set.
-#[derive(Debug, Deserialize)]
-pub struct RelayEntry {
-    /// Relay server URL (e.g. `https://my-relay.example.com`).
-    pub url: String,
-    /// Optional authorization token sent to the relay.
-    ///
-    /// On native targets the token is sent as an `Authorization: Bearer`
-    /// header on the WebSocket upgrade request.
-    #[serde(default)]
-    pub token: Option<String>,
-}
-
-/// A group of relay servers for NAT traversal.
-///
-/// Each relay set gets its own custom transport on the shared endpoint so
-/// that its relays stay independent of other sets.  Relay URLs must not
-/// overlap across sets and must not include n0's default relays.
-#[derive(Debug, Deserialize)]
-pub struct RelaySet {
-    /// Optional human-readable name.
-    #[serde(default)]
-    pub name: Option<String>,
-    /// Relay entries for this set.
-    pub relays: Vec<RelayEntry>,
-    /// Whether tunneled application data may use this set's relays.
-    ///
-    /// Defaults to `false`: the relays are used for discovery and hole
-    /// punching, but normal traffic only flows over direct IP paths.
-    #[serde(default)]
-    pub data_over_relay: bool,
 }
 
 /// A single `firewall:` entry in the config file.
@@ -314,32 +278,12 @@ impl<'de> Deserialize<'de> for ForwardedPort {
 
 // ── Flattened endpoint configuration ─────────────────────────────
 
-/// Parsed relay configuration ready for endpoint construction.
-#[derive(Debug, Clone)]
-pub struct RelayConfigInfo {
-    /// The relay server URL.
-    pub url: iroh::RelayUrl,
-    /// Optional authorization token.
-    pub token: Option<String>,
-}
-
-/// One relay set and its data policy.
-#[derive(Debug, Clone)]
-pub struct RelaySetConfig {
-    /// Parsed relay entries of the set.
-    pub relays: Vec<RelayConfigInfo>,
-    /// Whether tunneled application data may use the set's relays.
-    pub data_over_relay: bool,
-}
-
-/// All discovery/relay configuration extracted from the config file.
+/// Endpoint configuration extracted from the config file.
 ///
-/// Each relay set maps to a custom transport on the shared iroh endpoint.
-/// DNS uses the n0 relay set, and mDNS works independently of relays.
+/// Relays (n0 and custom relay sets) are not configured here: they are part
+/// of each network's signed snapshot.
 #[derive(Debug, Clone)]
 pub struct VpnEndpointConfig {
-    /// Whether n0 DNS (iroh.link) discovery is enabled.
-    pub dns: bool,
     /// Whether mDNS discovery is enabled.
     pub mdns: bool,
     /// TUN device MTU in bytes.
@@ -355,22 +299,12 @@ pub struct VpnEndpointConfig {
     /// the `dns_upstreams` hostnames, replacing the system resolver.  Defaults
     /// to Quad9/Google/Cloudflare (IPv4 + IPv6) via DoH with UDP fallback.
     pub base_resolver: Vec<DnsUpstream>,
-    /// Parsed relay sets (one endpoint per entry).
-    pub relay_configs: Vec<RelaySetConfig>,
 }
 
 // ── Helpers ──────────────────────────────────────────────────────
 
 fn default_true() -> bool {
     true
-}
-
-/// The n0 default relay URL used by the N0 preset.  We prevent users
-/// from listing it in their custom relay sets because those relays
-/// belong to the DNS discovery channel.
-fn is_n0_default_relay(url: &str) -> bool {
-    let trimmed = url.trim();
-    trimmed.contains("relay.n0.iroh.link") || trimmed.contains("relay.iroh.network")
 }
 
 // ── Config directory resolution ──────────────────────────────────
@@ -635,9 +569,6 @@ fn parse_route_ranges(
 /// Top-level endpoint configuration file.
 #[derive(Debug, Deserialize)]
 pub struct VpnConfig {
-    /// Enable n0 DNS (iroh.link) for global address discovery.
-    #[serde(default = "default_true")]
-    pub dns: bool,
     /// Enable mDNS for local network discovery.
     #[serde(default = "default_true")]
     pub mdns: bool,
@@ -668,9 +599,6 @@ pub struct VpnConfig {
     /// Quad9, Google and Cloudflare (IPv4 + IPv6) via DoH with UDP fallback.
     #[serde(default)]
     pub base_resolver: Vec<String>,
-    /// Custom relay sets.  Each set gets its own iroh endpoint.
-    #[serde(default)]
-    pub relay_sets: Vec<RelaySet>,
 }
 
 /// Top-level firewall document.
@@ -691,28 +619,6 @@ pub struct RoutesConfig {
 
 fn default_mtu() -> u16 {
     crate::tun::DEFAULT_TUN_MTU
-}
-
-/// Parse a relay entry into a [`RelayConfigInfo`].
-fn parse_relay_entry(entry: &RelayEntry) -> Result<RelayConfigInfo> {
-    let trimmed = entry.url.trim();
-    if trimmed.is_empty() {
-        anyhow::bail!("relay URL is empty");
-    }
-    if is_n0_default_relay(trimmed) {
-        anyhow::bail!(
-            "n0 default relay URL is not allowed in relay_sets: {trimmed}\n\
-             n0 relays are reserved for DNS discovery.  Remove the \
-             relay_sets entry and set 'dns: true' instead."
-        );
-    }
-    let url: iroh::RelayUrl = trimmed
-        .parse()
-        .with_context(|| format!("Failed to parse relay URL: {trimmed}"))?;
-    Ok(RelayConfigInfo {
-        url,
-        token: entry.token.clone(),
-    })
 }
 
 /// Parses a YAML document, collecting unknown keys as warnings.
@@ -756,41 +662,6 @@ pub fn parse_endpoint_config(contents: &str) -> Result<Parsed<VpnEndpointConfig>
         warnings,
     } = parse_yaml::<VpnConfig>(contents, "config.yaml")?;
 
-    // Parse each relay set independently.  Validate non-overlapping URLs
-    // across sets (ignoring tokens — same URL with different tokens is
-    // still a duplicate).
-    let mut relay_configs: Vec<RelaySetConfig> = Vec::new();
-    let mut seen_urls: HashSet<iroh::RelayUrl> = HashSet::new();
-
-    for (i, rs) in config.relay_sets.iter().enumerate() {
-        if rs.relays.is_empty() {
-            anyhow::bail!("relay_set at position {} has no relay entries", i + 1);
-        }
-        let mut configs = Vec::new();
-        for (j, entry) in rs.relays.iter().enumerate() {
-            let info = parse_relay_entry(entry).map_err(|e| {
-                anyhow::anyhow!(
-                    "Invalid relay_set '{}' entry {}: {}",
-                    rs.name.as_deref().unwrap_or(&format!("#{}", i + 1)),
-                    j + 1,
-                    e
-                )
-            })?;
-            if !seen_urls.insert(info.url.clone()) {
-                anyhow::bail!(
-                    "Duplicate relay URL across relay sets: {}\n\
-                     Each relay URL may only appear in one relay set.",
-                    info.url
-                );
-            }
-            configs.push(info);
-        }
-        relay_configs.push(RelaySetConfig {
-            relays: configs,
-            data_over_relay: rs.data_over_relay,
-        });
-    }
-
     let dns_upstreams = config
         .dns_upstreams
         .iter()
@@ -817,13 +688,11 @@ pub fn parse_endpoint_config(contents: &str) -> Result<Parsed<VpnEndpointConfig>
 
     Ok(Parsed {
         value: VpnEndpointConfig {
-            dns: config.dns,
             mdns: config.mdns,
             mtu: config.mtu,
             forwarded_port: config.forwarded_port,
             dns_upstreams,
             base_resolver,
-            relay_configs,
         },
         warnings,
     })
@@ -1096,7 +965,6 @@ mod tests {
     #[test]
     fn empty_endpoint_config_uses_defaults() {
         let parsed = parse_endpoint_config("").unwrap();
-        assert!(parsed.value.dns);
         assert!(parsed.value.mdns);
         assert_eq!(parsed.value.mtu, 1280);
     }
@@ -1131,27 +999,16 @@ mod tests {
     }
 
     #[test]
-    fn parses_relay_sets_and_forwarded_port() {
-        let yaml = r#"dns: false
-forwarded_port: "4242:4243"
-relay_sets:
-  - relays:
-      - url: https://relay.example.com
-        token: secret
-"#;
-        let config = parse_endpoint_config(yaml).unwrap().value;
-        assert!(!config.dns);
+    fn parses_forwarded_port() {
+        let config = parse_endpoint_config("forwarded_port: \"4242:4243\"\n")
+            .unwrap()
+            .value;
         assert_eq!(
             config.forwarded_port,
             Some(ForwardedPort {
                 internal: 4242,
                 external: 4243
             })
-        );
-        assert_eq!(config.relay_configs.len(), 1);
-        assert_eq!(
-            config.relay_configs[0].relays[0].token.as_deref(),
-            Some("secret")
         );
     }
 
@@ -1183,17 +1040,6 @@ relay_sets:
                 .unwrap()
                 .value;
         assert_eq!(rules[0].ports.to_specs(), vec!["80", "443/tcp"]);
-    }
-
-    #[test]
-    fn rejects_duplicate_relay_urls() {
-        let yaml = r#"relay_sets:
-  - relays:
-      - url: https://same.example.com
-  - relays:
-      - url: https://same.example.com
-"#;
-        assert!(parse_endpoint_config(yaml).is_err());
     }
 
     #[test]

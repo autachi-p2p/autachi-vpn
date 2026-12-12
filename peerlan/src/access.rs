@@ -254,7 +254,8 @@ mod tests {
         let signing =
             SigningGrant::sign(&root, root_key, signing_key, &[seed], open, now, None, None)
                 .unwrap();
-        let entries = EntriesJws::sign("records: []\n", now, &root, &signing, signing_key).unwrap();
+        let entries =
+            EntriesJws::sign("n0: true\nrecords: []\n", now, &root, &signing, signing_key).unwrap();
         let members = if full_state {
             let members: String = members
                 .iter()

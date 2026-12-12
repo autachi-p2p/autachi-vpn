@@ -97,15 +97,6 @@ class VpnRunnerImpl(configDir: String) : VpnRunner {
         }
     }
 
-    override suspend fun joinNetwork(selector: String, via: String): NetworkInfo =
-        withContext(dispatchers.io) {
-            try {
-                node.dnsJoin(selector, via).toCommon()
-            } catch (e: VpnException) {
-                throw e.toNetworkException()
-            }
-        }
-
     override suspend fun refreshNetwork(root: String): NetworkRefreshResult =
         withContext(dispatchers.io) {
             try {

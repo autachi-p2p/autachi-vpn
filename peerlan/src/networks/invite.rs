@@ -1,12 +1,10 @@
-//! Network invites: a DNS entries snapshot plus, for seeds and DNS-listed
-//! servers, the members snapshot. The same pair is returned when joining
-//! through a trusted node.
+//! Network invites: a DNS entries snapshot (the DNS bundle) plus, in an
+//! invite for a seed or DNS-listed server, the members snapshot.
 
-use super::{EntriesJws, FetchedNetwork, MembersJws, NetworkSelector, RootGrant};
+use super::{EntriesJws, MembersJws, RootGrant};
 use anyhow::{Context, Result, bail};
-use iroh::EndpointId;
 
-/// A verified invite or join response.
+/// A verified invite.
 #[derive(Debug, Clone)]
 pub struct Invite {
     pub entries: EntriesJws,
@@ -49,34 +47,6 @@ impl Invite {
             bail!("members and DNS snapshots do not share the same signing grant");
         }
         Ok(Self { entries, members })
-    }
-
-    /// Verifies the network `via` returned for `selector`. `local` only
-    /// improves the error message when `via` returned nothing.
-    pub fn from_fetched(
-        fetched: FetchedNetwork,
-        selector: &NetworkSelector,
-        via: EndpointId,
-        local: Option<EndpointId>,
-    ) -> Result<Self> {
-        let dns = fetched.dns.with_context(|| {
-            let local = local.map_or_else(|| "<unknown>".into(), |id| id.to_z32());
-            format!(
-                "endpoint {} returned no network data for {selector}. Check that the network \
-                 exists there and that your EndpointID {local} is a member and listed in DNS or \
-                 as a seed.",
-                via.to_z32()
-            )
-        })?;
-        let invite = Self::from_parts(&dns, fetched.members.as_deref())?;
-        if !selector.matches(invite.root()) {
-            bail!(
-                "endpoint {} returned data for {}, not the requested network",
-                via.to_z32(),
-                selector
-            );
-        }
-        Ok(invite)
     }
 
     pub fn root(&self) -> &RootGrant {

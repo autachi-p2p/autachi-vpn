@@ -182,7 +182,7 @@ class VpnTunnelService : VpnService() {
             AndroidVpnController.setRunning(true)
 
             // On a default-network switch (WiFi↔cellular) the core recovers in
-            // place: the relay sets re-establish their sessions and iroh
+            // place: the relay pool re-establishes its sessions and iroh
             // invalidates stale paths / re-collects local addresses.  The same
             // event also adds/removes the temporary IPv6 route (late IPv6
             // provisioning fires `onLinkPropertiesChanged`).

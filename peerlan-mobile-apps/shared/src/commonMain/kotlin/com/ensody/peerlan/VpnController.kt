@@ -70,12 +70,6 @@ public interface VpnController {
     public suspend fun importInvite(invite: String): NetworkInfo
 
     /**
-     * Join a network through a trusted node.  [selector] is a root key ID or
-     * domain; the tunnel must be running.
-     */
-    public suspend fun joinNetwork(selector: String, via: String): NetworkInfo
-
-    /**
      * Refresh a network from its seeds/servers.  Requires a running tunnel
      * because the sync connection uses the node's endpoint.
      */

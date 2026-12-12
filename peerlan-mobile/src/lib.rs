@@ -477,7 +477,7 @@ impl Node {
     /// a WiFi↔cellular switch).  Mobile OSes cannot detect this in native
     /// code, so the app calls this from its connectivity monitor; iroh
     /// invalidates stale paths and re-collects local addresses, and the
-    /// relay sets re-probe their public address on the fresh network.  No-op
+    /// relay pool re-probes the public address on the fresh network.  No-op
     /// when not running, cheap and safe when nothing actually changed.
     pub fn network_change(&self) {
         // Clone the handle out so the state lock is never held across
@@ -559,12 +559,20 @@ impl Node {
         dns.export_bundle(root).network()
     }
 
-    /// Export a signed invite for one target endpoint. Seeds and DNS-listed
-    /// servers get a full two-line invite; ordinary members get DNS only.
-    pub fn dns_export_invite(&self, root: String, target: String) -> Result<String, VpnError> {
+    /// Export a signed invite. Without `target` it is the DNS bundle; for a
+    /// target that is a seed or DNS-listed server it is the full two-line
+    /// invite (DNS and members), for other members DNS only.
+    pub fn dns_export_invite(
+        &self,
+        root: String,
+        target: Option<String>,
+    ) -> Result<String, VpnError> {
         let dns = self.dns_store()?;
         let root = peerlan::networks::Fingerprint::from_hex(&root).bad_config()?;
-        let target = iroh::EndpointId::from_z32(&target).bad_config()?;
+        let target = target
+            .map(|target| iroh::EndpointId::from_z32(&target))
+            .transpose()
+            .bad_config()?;
         dns.export_invite(root, target).network()
     }
 
@@ -599,25 +607,6 @@ impl Node {
             .block_on(dns.refresh(root))
             .map(NetworkSyncResult::from)
             .network()
-    }
-
-    /// Join a network through a trusted node.  Requires a running node so
-    /// the sync connection can use its endpoint.  Returns the joined network's
-    /// public state.
-    pub fn dns_join(&self, selector: String, via: String) -> Result<DnsZoneInfo, VpnError> {
-        if !self.is_running() {
-            return Err(VpnError::Network(
-                "the tunnel must be running to join networks".into(),
-            ));
-        }
-        let dns = self.dns_store()?;
-        let selector = peerlan::networks::NetworkSelector::parse(&selector).bad_config()?;
-        let via = iroh::EndpointId::from_z32(&via).bad_config()?;
-        Ok(self
-            .runtime
-            .block_on(dns.join(selector, via))
-            .network()?
-            .into())
     }
 
     /// This node's stable z32 EndpointID, derived

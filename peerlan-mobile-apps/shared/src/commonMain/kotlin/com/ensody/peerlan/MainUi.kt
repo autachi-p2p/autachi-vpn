@@ -71,13 +71,7 @@ private fun VpnScreen(snackbarHostState: SnackbarHostState, modifier: Modifier =
         onPicked = { viewModel.importInvite(it) },
     )
     var showJoinDialog by remember { mutableStateOf(false) }
-    var joinSelector by remember { mutableStateOf("") }
-    var joinVia by remember { mutableStateOf("") }
-    val closeJoinDialog = {
-        showJoinDialog = false
-        joinSelector = ""
-        joinVia = ""
-    }
+    val closeJoinDialog = { showJoinDialog = false }
     var networkToRemove by remember { mutableStateOf<NetworkInfo?>(null) }
 
     LaunchedEffect(message) {
@@ -190,49 +184,9 @@ private fun VpnScreen(snackbarHostState: SnackbarHostState, modifier: Modifier =
                             Text("From file")
                         }
                     }
-                    Text("Or join through a node that already trusts the network:")
-                    OutlinedTextField(
-                        value = joinSelector,
-                        onValueChange = { joinSelector = it },
-                        label = { Text("Root key ID or network name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                        ),
-                    )
-                    OutlinedTextField(
-                        value = joinVia,
-                        onValueChange = { joinVia = it },
-                        label = { Text("EndpointID of a node in the network") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                        ),
-                    )
                 }
             },
             confirmButton = {
-                TextButton(
-                    enabled = !importing,
-                    onClick = {
-                        val selector = joinSelector.trim()
-                        val via = joinVia.trim()
-                        if (selector.isEmpty() || via.isEmpty()) {
-                            errorDisplay.showError(
-                                "Enter a root key ID or network name and an EndpointID",
-                            )
-                        } else {
-                            closeJoinDialog()
-                            viewModel.joinNetwork(selector, via)
-                        }
-                    },
-                ) {
-                    Text("Join via endpoint")
-                }
-            },
-            dismissButton = {
                 TextButton(onClick = closeJoinDialog) {
                     Text("Cancel")
                 }

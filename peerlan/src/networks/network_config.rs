@@ -1,9 +1,11 @@
-//! Unified editable network YAML: network name, policy, seeds, DNS and members.
+//! Unified editable network YAML: network name, policy, seeds, relays, DNS
+//! and members.
 
 use super::GrantSecretKey;
 use super::entries::{DnsRecord, EntriesJws};
 use super::grant::{EndpointEntry, SigningGrant, normalize_network_name};
 use super::members::MembersJws;
+use super::relays::{NetworkRelaySet, NetworkRelays};
 use super::store::ZoneState;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeSet;
@@ -11,8 +13,8 @@ use time::OffsetDateTime;
 
 /// The editable source for one root-signed network.
 ///
-/// Field order is the exported YAML key order: domain, open, seeds, dns,
-/// members.
+/// Field order is the exported YAML key order: domain, open, seeds, n0,
+/// relay_sets, dns, members.  `n0` is required (see [`NetworkRelays`]).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkConfig {
@@ -21,6 +23,9 @@ pub struct NetworkConfig {
     pub open: bool,
     #[serde(default)]
     pub seeds: Vec<EndpointEntry>,
+    pub n0: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relay_sets: Vec<NetworkRelaySet>,
     #[serde(default)]
     pub dns: Vec<DnsRecord>,
     #[serde(default)]
@@ -36,12 +41,27 @@ impl NetworkConfig {
             bail!("network YAML must list at least one seed");
         }
         let members = super::grant::normalize_entries(config.members, "member")?;
+        let relays = NetworkRelays {
+            n0: config.n0,
+            relay_sets: config.relay_sets,
+        }
+        .normalize()?;
         Ok(Self {
             domain,
             seeds,
+            n0: relays.n0,
+            relay_sets: relays.relay_sets,
             members,
             ..config
         })
+    }
+
+    /// The network's relays.
+    pub fn relays(&self) -> NetworkRelays {
+        NetworkRelays {
+            n0: self.n0,
+            relay_sets: self.relay_sets.clone(),
+        }
     }
 
     pub fn to_yaml(&self) -> Result<String> {
@@ -68,10 +88,13 @@ impl NetworkConfig {
                 .cmp(&b.description)
                 .then_with(|| a.endpoint.cmp(&b.endpoint))
         });
+        let relays = state.entries.payload.relays.clone();
         Ok(Self {
             domain: state.root.scope.name.clone(),
             open: state.is_open(),
             seeds,
+            n0: relays.n0,
+            relay_sets: relays.relay_sets,
             dns: state.entries.payload.records.clone(),
             members,
         })
@@ -116,8 +139,14 @@ impl NetworkConfig {
     ) -> Result<(EntriesJws, MembersJws)> {
         self.verify(signing)?;
         let root = &signing.root;
-        let entries =
-            EntriesJws::sign_records(self.dns.clone(), version, root, signing, signing_key)?;
+        let entries = EntriesJws::sign_records(
+            self.dns.clone(),
+            self.relays(),
+            version,
+            root,
+            signing,
+            signing_key,
+        )?;
         let members =
             MembersJws::sign_entries(self.members.clone(), version, signing, signing_key)?;
         Ok((entries, members))
@@ -140,6 +169,8 @@ mod tests {
             domain: "example.peerlan".into(),
             open: false,
             seeds: vec![seed(1)],
+            n0: true,
+            relay_sets: vec![],
             dns: vec![],
             members: vec![],
         };
@@ -147,7 +178,8 @@ mod tests {
         let position = |key: &str| yaml.find(key).unwrap();
         assert!(position("domain:") < position("open:"));
         assert!(position("open:") < position("seeds:"));
-        assert!(position("seeds:") < position("dns:"));
+        assert!(position("seeds:") < position("n0:"));
+        assert!(position("n0:") < position("dns:"));
         assert!(position("dns:") < position("members:"));
         assert!(yaml.contains("dns: []"));
         assert!(yaml.contains("members: []"));
@@ -155,7 +187,37 @@ mod tests {
 
     #[test]
     fn missing_domain_is_rejected() {
-        assert!(NetworkConfig::from_yaml("open: false\nseeds: []\n").is_err());
+        assert!(NetworkConfig::from_yaml("open: false\nseeds: []\nn0: true\n").is_err());
+    }
+
+    #[test]
+    fn unreachable_networks_are_rejected() {
+        let id = seed(1).endpoint;
+        let yaml = |relays: &str| {
+            format!(
+                "domain: example.peerlan\nseeds:\n  - endpoint: {id}\n    description: s\n{relays}"
+            )
+        };
+        let cases = [
+            // (relay keys, expected error substring or None)
+            ("", Some("missing field `n0`")),
+            ("n0: false\n", Some("unreachable")),
+            ("n0: true\n", None),
+            (
+                "n0: false\nrelay_sets:\n  - relays:\n      - url: https://r.example.com\n",
+                None,
+            ),
+        ];
+        for (relays, expected) in cases {
+            let result = NetworkConfig::from_yaml(&yaml(relays));
+            match expected {
+                None => assert!(result.is_ok(), "{relays}: {result:?}"),
+                Some(error) => {
+                    let message = format!("{:#}", result.expect_err(relays));
+                    assert!(message.contains(error), "{relays}: {message}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -180,6 +242,8 @@ mod tests {
             domain: "example.peerlan".into(),
             open: false,
             seeds: vec![b, a],
+            n0: true,
+            relay_sets: vec![],
             dns: vec![DnsRecord {
                 name: "server.example.peerlan".into(),
                 rtype: RecordType::Aaaa,
@@ -229,6 +293,8 @@ mod tests {
             domain: "example.peerlan@10-dev".into(),
             open: false,
             seeds: vec![seed(33)],
+            n0: true,
+            relay_sets: vec![],
             dns: vec![record("server.example.peerlan")],
             members: vec![],
         };
@@ -277,6 +343,8 @@ mod tests {
                 endpoint: granted_seed.endpoint,
                 description: "Changed description".into(),
             }],
+            n0: true,
+            relay_sets: vec![],
             dns: vec![],
             members: vec![],
         };
@@ -306,6 +374,8 @@ mod tests {
             domain: "example.peerlan".into(),
             open: false,
             seeds: vec![config_seed],
+            n0: true,
+            relay_sets: vec![],
             dns: vec![],
             members: vec![],
         };

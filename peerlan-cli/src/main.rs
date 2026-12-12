@@ -37,8 +37,8 @@ struct Cli {
 enum Command {
     /// Run the node in the foreground: TUN device, resolver and mesh connections
     ///
-    /// Discovery, relays, DNS upstreams, MTU and the forwarded port are read
-    /// from config.yaml in the system config directory (e.g.
+    /// mDNS, DNS upstreams, MTU and the forwarded port are read from
+    /// config.yaml in the system config directory (e.g.
     /// /etc/peerlan/config/config.yaml). Use `--config` to specify an
     /// alternate config directory. Firewall and routing policy live under
     /// state/ and are managed with `peerlan firewall` and `peerlan route`.
@@ -46,22 +46,12 @@ enum Command {
     /// # Config format
     ///
     /// ```yaml
-    /// # Global discovery settings
-    /// mdns: true   # mDNS works independently of relay sets
-    ///
-    /// # n0 DNS discovery (uses n0 default relays):
-    /// dns: true
-    ///
-    /// # Custom relay sets (can coexist with dns via separate endpoints):
-    /// relay_sets:
-    ///   - name: "private-mesh"
-    ///     relays:
-    ///       - url: https://my-relay.example.com
-    ///         token: "optional-token"
+    /// mdns: true   # local network discovery
     /// ```
     ///
-    /// DNS uses n0's default relay infrastructure; custom relay sets use
-    /// their own relays and are never mixed into the DNS endpoint.
+    /// Relays (n0 and custom relay sets) are configured per network in the
+    /// signed network YAML (`n0:` and `relay_sets:`), see
+    /// `peerlan network create`.
     Serve,
 
     /// Show node information
@@ -163,14 +153,16 @@ enum NetworkCommand {
         command: NetworkKeyCommand,
     },
 
-    /// Export a signed invite for a target endpoint
+    /// Export a signed invite: the DNS bundle, or with --to a target's invite
     Invite {
         /// Root key ID (hex) or network name
         #[arg(value_name = "ROOT_OR_NETWORK_NAME")]
         selector: String,
-        /// Target EndpointID
+        /// Target EndpointID: seeds and DNS-listed servers also get the
+        /// members snapshot (e.g. when they are offline or need a full
+        /// re-sync); requires full state
         #[arg(long)]
-        to: String,
+        to: Option<String>,
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -183,19 +175,6 @@ enum NetworkCommand {
         /// Output file
         #[arg(long, default_value = "network.yaml", value_name = "FILE")]
         out: PathBuf,
-    },
-
-    /// Join a network through a trusted node
-    Join {
-        /// Root key id (hex) or network name
-        #[arg(value_name = "ROOT_OR_NETWORK_NAME")]
-        selector: String,
-        /// EndpointID of a node that already trusts the root
-        #[arg(long)]
-        via: String,
-        /// Accept a new root without prompting
-        #[arg(short = 'y', long = "yes")]
-        assume_yes: bool,
     },
 
     /// Import a network YAML or a signed invite
@@ -411,11 +390,6 @@ async fn run_network(command: NetworkCommand, config_dir: &Path) -> Result<()> {
         NetworkCommand::Export { selector, out } => {
             network::export(config_dir, selector, out).await
         }
-        NetworkCommand::Join {
-            selector,
-            via,
-            assume_yes,
-        } => network::join(config_dir, selector, via, assume_yes).await,
         NetworkCommand::Import {
             input,
             signing,

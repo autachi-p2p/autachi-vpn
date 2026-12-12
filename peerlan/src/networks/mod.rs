@@ -16,6 +16,7 @@ mod grant_key;
 mod invite;
 mod members;
 mod network_config;
+mod relays;
 mod server;
 mod snapshot;
 mod store;
@@ -31,6 +32,7 @@ pub use grant_key::{GrantPublicKey, GrantSecretKey};
 pub use invite::Invite;
 pub use members::{MembersInput, MembersJws, MembersPayload};
 pub use network_config::NetworkConfig;
+pub use relays::{NetworkRelay, NetworkRelaySet, NetworkRelays};
 pub use server::CustomAnswer;
 pub use snapshot::{SignedSnapshot, SnapshotPayload};
 use store::to_unix;
@@ -83,6 +85,8 @@ pub struct Networks {
     alpns: OnceLock<Arc<AlpnState>>,
     /// Feeds inbound connections and applied updates to the sync manager.
     sync_events: OnceLock<sync::SyncEventSender>,
+    /// The node's relays; its sets follow the networks' relays.
+    relay_pool: OnceLock<iroh_utils::RelayPool>,
 }
 
 impl Networks {
@@ -125,6 +129,7 @@ impl Networks {
             data_connections_active,
             alpns: OnceLock::new(),
             sync_events: OnceLock::new(),
+            relay_pool: OnceLock::new(),
         }))
     }
 
@@ -397,24 +402,6 @@ impl Networks {
         self.import_invite(invite, replace, local_id)
     }
 
-    /// Joins a network through the trusted node `via`. Returns the existing
-    /// network when this node is already an authorized member.
-    pub async fn join(
-        self: &Arc<Self>,
-        selector: NetworkSelector,
-        via: EndpointId,
-    ) -> Result<ZoneInfo> {
-        let local_id = self.self_id();
-        if let Some(zone) = self.zone_for_selector(&selector)
-            && local_id.is_some_and(|id| zone.snapshot().is_authorized_peer(id))
-        {
-            return Ok(zone_info(&zone));
-        }
-        let fetched = self.fetch_network(selector.clone(), via).await?;
-        let invite = Invite::from_fetched(fetched, &selector, via, local_id)?;
-        self.import_invite(invite, None, local_id)
-    }
-
     /// Imports a verified invite. `replace` names a network this one
     /// supersedes; `local_id` refuses full invites meant for another node.
     pub fn import_invite(
@@ -481,9 +468,21 @@ impl Networks {
     /// Builds a signed invite for `target`. A seed or DNS-listed server gets
     /// a full two-line invite (DNS JWS then members JWS); an ordinary member
     /// gets a one-line DNS-only invite.
-    pub fn export_invite(&self, fingerprint: Fingerprint, target: EndpointId) -> Result<String> {
+    /// Exports an invite. Without `target` it is the DNS bundle (the signed
+    /// DNS snapshot, which carries everything needed to join), exportable by
+    /// any node that has it. With `target` it is the invite for that member:
+    /// seeds and DNS-listed servers also get the members snapshot, e.g. to
+    /// bring an offline server up to date.
+    pub fn export_invite(
+        &self,
+        fingerprint: Fingerprint,
+        target: Option<EndpointId>,
+    ) -> Result<String> {
         let zone = self.require_zone(fingerprint)?;
         let state = zone.snapshot();
+        let Some(target) = target else {
+            return Ok(format!("{}\n", state.entries.jws));
+        };
         if !state.is_full_state() {
             bail!("invite export requires a full-state seed/server");
         }
@@ -586,6 +585,7 @@ impl Networks {
     /// Updates everything derived from the zones after one was added,
     /// changed or removed.
     pub(crate) fn zones_changed(&self) {
+        self.refresh_relays();
         self.refresh_endpoint_map();
         self.refresh_alpns();
         self.notify_network_change();
@@ -677,6 +677,7 @@ mod tests {
     use time::OffsetDateTime;
 
     const ENTRIES: &str = r#"
+n0: true
 records:
   - name: example.peerlan
     type: A
@@ -843,7 +844,7 @@ records:
         let custom = Networks::load(dir.path()).unwrap();
         let now = OffsetDateTime::now_utc();
         let base = import_test_zone(&custom, "example.peerlan", ENTRIES, now).await;
-        let dev_records = "records:\n  - name: dev.example.peerlan\n    type: A\n    ttl: 60\n    value: 192.0.2.20\n";
+        let dev_records = "n0: true\nrecords:\n  - name: dev.example.peerlan\n    type: A\n    ttl: 60\n    value: 192.0.2.20\n";
         let dev = import_test_zone(
             &custom,
             "example.peerlan@10-dev",
@@ -887,7 +888,8 @@ records:
         import_test_zone(
             &custom,
             "example.peerlan",
-            "records:
+            "n0: true
+records:
   - name: shared.example.peerlan
     type: A
     ttl: 60
@@ -903,7 +905,8 @@ records:
         import_test_zone(
             &custom,
             "example.peerlan@10-dev",
-            "records:
+            "n0: true
+records:
   - name: shared.example.peerlan
     type: A
     ttl: 60
@@ -1216,7 +1219,7 @@ records:
         // An EndpointID in an AAAA value resolves to the overlay address.
         let peer = SecretKey::from_bytes(&[11u8; 32]).public();
         let dns_yaml = format!(
-            "records:\n  - name: peer.example.peerlan\n    type: AAAA\n    ttl: 60\n    value: {}\n",
+            "n0: true\nrecords:\n  - name: peer.example.peerlan\n    type: AAAA\n    ttl: 60\n    value: {}\n",
             peer.to_z32()
         );
         let entries = EntriesJws::sign(
@@ -1399,7 +1402,7 @@ records:
         );
         let members = MembersJws::sign(&members_yaml, now, &signing, &signing_key).unwrap();
         let dns_yaml = format!(
-            "records:\n  - name: alice.example.com\n    type: AAAA\n    ttl: 60\n    value: {}\n",
+            "n0: true\nrecords:\n  - name: alice.example.com\n    type: AAAA\n    ttl: 60\n    value: {}\n",
             member.to_z32()
         );
         let entries = EntriesJws::sign(&dns_yaml, now, &root, &signing, &signing_key).unwrap();
@@ -1422,14 +1425,17 @@ records:
         let dns_yaml = custom.export_entries_yaml(root.kid).unwrap();
         assert!(dns_yaml.contains("records:"));
 
-        let full = custom.export_invite(root.kid, seed).unwrap();
-        assert_eq!(full.lines().count(), 2);
-        assert!(full.ends_with('\n'));
-        let server = custom.export_invite(root.kid, member).unwrap();
-        assert_eq!(server.lines().count(), 2);
-        let client = custom.export_invite(root.kid, other).unwrap();
-        assert_eq!(client.lines().count(), 1);
-        assert!(client.ends_with('\n'));
+        let invites = [
+            (Some(seed), 2),
+            (Some(member), 2),
+            (Some(other), 1),
+            (None, 1),
+        ];
+        for (target, lines) in invites {
+            let invite = custom.export_invite(root.kid, target).unwrap();
+            assert_eq!(invite.lines().count(), lines, "invite for {target:?}");
+            assert!(invite.ends_with('\n'));
+        }
     }
 
     #[tokio::test]
@@ -1457,7 +1463,7 @@ records:
         .unwrap();
         let members = MembersJws::sign("members: []\n", now, &signing, &signing_key).unwrap();
         let dns_yaml = format!(
-            "records:\n  - name: alice.example.com\n    type: AAAA\n    ttl: 60\n    value: {}\n",
+            "n0: true\nrecords:\n  - name: alice.example.com\n    type: AAAA\n    ttl: 60\n    value: {}\n",
             member.to_z32()
         );
         let entries = EntriesJws::sign(&dns_yaml, now, &root, &signing, &signing_key).unwrap();

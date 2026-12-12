@@ -5,6 +5,7 @@ use super::grant::{
     DomainScope, RootGrant, SigningGrant, format_time, normalize_name, parse_time,
     validate_dns_name,
 };
+use super::relays::{NetworkRelaySet, NetworkRelays};
 use super::snapshot::{SignedSnapshot, SnapshotPayload};
 pub use crate::one_or_many::OneOrMany;
 use anyhow::{Context, Result, bail};
@@ -14,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use time::OffsetDateTime;
 
-pub const ENTRIES_FORMAT: u32 = 1;
+pub const ENTRIES_FORMAT: u32 = 2;
 pub const MAX_TTL: u32 = 7 * 24 * 60 * 60;
 
 /// Supported signed DNS record types.
@@ -109,14 +110,16 @@ impl DnsRecord {
     }
 }
 
-/// The signed entries payload.  The signing grant is embedded so one JWS is
-/// self-contained up to the root trust anchor.
+/// The signed entries payload: the network's DNS records and relays.  The
+/// signing grant is embedded so one JWS is self-contained up to the root
+/// trust anchor.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EntriesPayload {
     pub format: u32,
     pub version: String,
     pub signing: String,
+    pub relays: NetworkRelays,
     pub records: Vec<DnsRecord>,
 }
 
@@ -131,6 +134,9 @@ pub struct EntriesInput {
     pub version: Option<String>,
     #[serde(default)]
     pub seeds: Option<Vec<String>>,
+    pub n0: bool,
+    #[serde(default)]
+    pub relay_sets: Vec<NetworkRelaySet>,
     pub records: Vec<DnsRecord>,
 }
 
@@ -154,11 +160,16 @@ impl EntriesPayload {
             bail!("unsupported DNS entries format {format}");
         }
         let _ = &input.version;
-        Self::from_records(input.records, version, root, signing)
+        let relays = NetworkRelays {
+            n0: input.n0,
+            relay_sets: input.relay_sets,
+        };
+        Self::from_records(input.records, relays, version, root, signing)
     }
 
     pub fn from_records(
         records: Vec<DnsRecord>,
+        relays: NetworkRelays,
         version: OffsetDateTime,
         root: &RootGrant,
         signing: &SigningGrant,
@@ -171,6 +182,7 @@ impl EntriesPayload {
             format: ENTRIES_FORMAT,
             version: format_time(version)?,
             signing: signing.jws.clone(),
+            relays: relays.normalize()?,
             records,
         })
     }
@@ -423,7 +435,12 @@ impl SnapshotPayload for EntriesPayload {
 
     fn normalize(self, signing: &SigningGrant) -> Result<Self> {
         let records = normalize_records(self.records, &signing.root.scope)?;
-        Ok(Self { records, ..self })
+        let relays = self.relays.normalize()?;
+        Ok(Self {
+            records,
+            relays,
+            ..self
+        })
     }
 }
 
@@ -441,12 +458,13 @@ impl EntriesJws {
 
     pub fn sign_records(
         records: Vec<DnsRecord>,
+        relays: NetworkRelays,
         version: OffsetDateTime,
         root: &RootGrant,
         signing: &SigningGrant,
         signing_key: &GrantSecretKey,
     ) -> Result<Self> {
-        let payload = EntriesPayload::from_records(records, version, root, signing)?;
+        let payload = EntriesPayload::from_records(records, relays, version, root, signing)?;
         Self::sign_payload(payload, signing, signing_key)
     }
 
@@ -470,10 +488,15 @@ impl EntriesJws {
         #[derive(Serialize)]
         struct Output<'a> {
             format: u32,
+            n0: bool,
+            #[serde(skip_serializing_if = "<[_]>::is_empty")]
+            relay_sets: &'a [NetworkRelaySet],
             records: &'a [DnsRecord],
         }
         yaml_serde::to_string(&Output {
             format: ENTRIES_FORMAT,
+            n0: self.payload.relays.n0,
+            relay_sets: &self.payload.relays.relay_sets,
             records: &self.payload.records,
         })
         .context("failed to serialize DNS entries YAML")
@@ -487,7 +510,7 @@ mod tests {
     #[test]
     fn record_defaults_to_aaaa_with_default_ttl() {
         let input: EntriesInput = yaml_serde::from_str(
-            "records:\n  - name: server.example.peerlan\n    value: 192.0.2.1\n",
+            "n0: true\nrecords:\n  - name: server.example.peerlan\n    value: 192.0.2.1\n",
         )
         .unwrap();
         assert_eq!(input.records[0].rtype, RecordType::Aaaa);
@@ -514,9 +537,13 @@ mod tests {
     #[test]
     fn wildcard_matches_closest_encloser() {
         let payload = EntriesPayload {
-            format: 1,
+            format: ENTRIES_FORMAT,
             version: "2026-01-01T00:00:00Z".into(),
             signing: String::new(),
+            relays: NetworkRelays {
+                n0: true,
+                relay_sets: Vec::new(),
+            },
             records: vec![DnsRecord {
                 name: "*.example.peerlan".into(),
                 rtype: RecordType::A,
@@ -539,7 +566,7 @@ mod tests {
     }
 
     fn parse_records(yaml: &str) -> Result<Vec<DnsRecord>> {
-        let input: EntriesInput = yaml_serde::from_str(yaml)?;
+        let input: EntriesInput = yaml_serde::from_str(&format!("n0: true\n{yaml}"))?;
         let scope = DomainScope::new("example.peerlan")?;
         normalize_records(input.records, &scope)
     }
@@ -627,9 +654,13 @@ mod tests {
         )
         .unwrap();
         let payload = EntriesPayload {
-            format: 1,
+            format: ENTRIES_FORMAT,
             version: "2026-01-01T00:00:00Z".into(),
             signing: String::new(),
+            relays: NetworkRelays {
+                n0: true,
+                relay_sets: Vec::new(),
+            },
             records,
         };
         let cases = [

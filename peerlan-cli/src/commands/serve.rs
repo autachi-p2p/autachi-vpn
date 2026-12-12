@@ -130,9 +130,7 @@ fn print_summary(runtime: &RuntimeConfig) {
         ),
         format!("resolver   {MAGIC_DNS_IPV6} (answered in the TUN)"),
         format!("MTU        {}", endpoint.mtu),
-        format!("n0 DNS     {}", on_off(endpoint.dns)),
         format!("mDNS       {}", on_off(endpoint.mdns)),
-        format!("relay sets {}", endpoint.relay_configs.len()),
         format!("router     {}", on_off(!routing.routed_networks.is_empty())),
     ];
     if !endpoint.dns_upstreams.is_empty() {

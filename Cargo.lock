@@ -2526,6 +2526,7 @@ name = "iroh-utils"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "blake3",
  "bytes",
  "hick",
  "hick-udp",
@@ -2533,6 +2534,7 @@ dependencies = [
  "iroh-base",
  "iroh-dns",
  "iroh-relay",
+ "n0-error",
  "n0-future",
  "n0-watcher",
  "noq",
@@ -3515,6 +3517,7 @@ dependencies = [
  "anyhow",
  "clap",
  "iroh",
+ "iroh-utils",
  "nix 0.32.0",
  "peerlan",
  "serde",

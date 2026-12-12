@@ -114,8 +114,7 @@ Paths:
 - `state/service.installed` — service install marker
 
 ```yaml
-# Discovery
-dns: true            # n0 DNS/pkarr discovery
+# Discovery (relays are configured per network, see custom-dns.md)
 mdns: true           # local discovery
 mtu: 1280
 
@@ -132,14 +131,6 @@ base_resolver:
 # Forwarded public UDP port for direct reachability.
 # forwarded_port: 4242         # internal == external
 # forwarded_port: "4242:4243"  # internal:external
-
-# Custom relay sets (independent of n0 DNS).
-relay_sets:
-  - name: "private-mesh"
-    relays:
-      - url: https://my-relay.example.com
-        token: "optional-token"
-    data_over_relay: false
 ```
 
 Port specs accept `80`, `443/tcp`, `53/udp`, ranges, and

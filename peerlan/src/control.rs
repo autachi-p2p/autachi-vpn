@@ -37,14 +37,11 @@ pub enum ControlRequest {
         /// Root key ID (hex) or network name.
         network: String,
     },
-    FetchNetwork {
-        selector: String,
-        via: String,
-    },
     ExportInvite {
         /// Root key ID (hex) or network name.
         network: String,
-        target: String,
+        /// EndpointID (z32) for a full invite; `None` exports the DNS bundle.
+        target: Option<String>,
     },
     List,
     Show {
@@ -837,19 +834,11 @@ async fn dispatch(context: ControlContext, request: ControlRequest) -> Result<Co
                 Some(serde_json::Value::String(yaml)),
             ))
         }
-        ControlRequest::FetchNetwork { selector, via } => {
-            let selector = crate::networks::NetworkSelector::parse(&selector)?;
-            let via = EndpointId::from_z32(&via)
-                .map_err(|e| anyhow::anyhow!("invalid join endpoint: {e}"))?;
-            let fetched = context.networks.fetch_network(selector, via).await?;
-            Ok(ControlResponse::ok(
-                "fetched network",
-                Some(serde_json::to_value(fetched)?),
-            ))
-        }
         ControlRequest::ExportInvite { network, target } => {
             let (root, _) = resolve_network(&context.networks, &network)?;
-            let target = EndpointId::from_z32(&target)
+            let target = target
+                .map(|target| EndpointId::from_z32(&target))
+                .transpose()
                 .map_err(|e| anyhow::anyhow!("invalid target endpoint id: {e}"))?;
             let invite = context.networks.export_invite(root, target)?;
             Ok(ControlResponse::ok(
@@ -1112,7 +1101,12 @@ mod tests {
                 registry,
                 networks: dns.clone(),
                 proxy,
-                relay_sets: Vec::new(),
+                relay_pool: iroh_utils::RelayPool::new(iroh_utils::RelayPoolOptions {
+                    identity: iroh_utils::NodeIdentity::new(iroh::SecretKey::generate()),
+                    reachable: false,
+                    targets: None,
+                    hold: None,
+                }),
                 mdns: None,
                 alpns: AlpnState::new(false),
                 os_routes_tun: None,
@@ -1186,7 +1180,12 @@ mod tests {
                 registry,
                 networks: dns.clone(),
                 proxy,
-                relay_sets: Vec::new(),
+                relay_pool: iroh_utils::RelayPool::new(iroh_utils::RelayPoolOptions {
+                    identity: iroh_utils::NodeIdentity::new(iroh::SecretKey::generate()),
+                    reachable: false,
+                    targets: None,
+                    hold: None,
+                }),
                 mdns: None,
                 alpns: AlpnState::new(false),
                 os_routes_tun: None,

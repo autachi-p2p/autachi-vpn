@@ -37,8 +37,9 @@ virtual networks for access-rights management. Connect to other computers as if 
   but not your LAN/WiFi.
 - **Encrypted transport** — iroh QUIC with node-ID authentication and
   end-to-end encryption; hole punching for NAT traversal.
-- **Discovery** — mDNS on the LAN and n0 DNS on the internet, plus custom
-  relay sets for fully private meshes.
+- **Discovery** — mDNS on the LAN, plus per network n0 DNS/relays and/or
+  custom relay sets. A peer is only looked up through the relays of its own
+  networks, so a network without n0 stays fully private.
 - **Router role** — forward selected IPv6 ranges for members of selected
   networks.
 - **DoH/DoT upstream** — optionally you can enable forwarding of all DNS queries
@@ -247,12 +248,15 @@ foreground instead. After changing `config.yaml`, restart the service:
 
 ### 6. Import an invite
 
-A seed or DNS-listed server gets a full invite (DNS and members) while an
-ordinary client gets a DNS-only invite.
+Any member exports the network's invite (the signed DNS bundle) with
+`peerlan network invite <network> --out network.invite`; the new node's
+EndpointID must already be a member. A seed or DNS-listed server can also get
+a full invite (DNS and members) with `--to <endpoint-id>`, see
+[Invites](doc/custom-dns.md#invites).
 
 ```bash
 peerlan network import ./server.invite
-peerlan network import ./client.invite
+peerlan network import ./network.invite
 ```
 
 The first import of a root prints its network name, its DNS domain, the open
@@ -260,9 +264,7 @@ flag and validity, and asks for confirmation. `-y` skips the prompt but still
 prints the warning.
 
 The mobile apps have the same flow in the **Networks** section via **Join
-network**: join from the clipboard, from an invite file, or directly by
-entering a root key ID/network name and the EndpointID of a node that already
-trusts the network. Joined networks show their name and can be refreshed or
+network**: join from the clipboard or from an invite file. Joined networks show their name and can be refreshed or
 removed. The node's own EndpointID is shown with a **Copy** button for adding
 it as a member.
 
@@ -366,7 +368,7 @@ See [DNS troubleshooting](doc/dns-setup.md#troubleshooting).
 2. Check the logs (`RUST_LOG=peerlan=debug` for release builds).
 3. Verify the firewall rule selects the right network and port.
 4. Allow UDP in firewalls; QUIC uses UDP.
-5. Check that the relay servers (or your custom relay sets) are reachable.
+5. Check that the network's relays (n0 or its custom relay sets) are reachable.
 6. For a server behind NAT, configure `forwarded_port` and a router port
    forward.
 

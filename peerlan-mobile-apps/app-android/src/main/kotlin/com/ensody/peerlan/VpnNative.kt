@@ -7,7 +7,7 @@ import android.content.Context
  * Rust core (ndk-context) exactly once per process.
  *
  * iroh-dns reads Android's system DNS servers over JNI through ndk-context;
- * without the init, enabling `dns` discovery would panic with "android context
+ * without the init, reading them would panic with "android context
  * was not initialized".  The UniFFI bindings load the library via JNA, which
  * does not register JNI native methods, so we also load it with
  * `System.loadLibrary` here and call the Rust-side init once at startup.

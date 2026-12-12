@@ -180,21 +180,6 @@ public class VpnViewModel(
         }
     }
 
-    /** Join a network through a trusted node and update the list. */
-    public fun joinNetwork(selector: String, via: String) {
-        launch {
-            if (importing.value) return@launch
-            importing.value = true
-            try {
-                val network = service.joinNetwork(selector, via)
-                reloadNetworks()
-                _message.value = "Joined ${network.domain}"
-            } finally {
-                importing.value = false
-            }
-        }
-    }
-
     /** Refresh a network from its seeds/servers and update the list. */
     public fun refreshNetwork(root: String) {
         launch {

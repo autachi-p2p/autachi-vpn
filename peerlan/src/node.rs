@@ -1,5 +1,5 @@
 use crate::access::{AccessControl, collect_localhost_ports};
-use crate::config::{RuntimeConfig, VpnEndpointConfig};
+use crate::config::RuntimeConfig;
 use crate::dns::{BaseResolver, DnsUpstreams, VpnResolver};
 use crate::firewall::ConnectionTracker;
 use crate::mapping::Registry;
@@ -14,8 +14,8 @@ use iroh::endpoint::RelayMode;
 use iroh::endpoint::presets::Minimal;
 use iroh::{Endpoint, EndpointId};
 use iroh_utils::{
-    DataOverRelayPolicy, DirectFirstPathSelector, MdnsLookup, MdnsLookupOptions, NodeIdentity,
-    RelaySet, RelaySetControl, RelaySetLookup, RelaySetOptions, TranslateLookupBuilder,
+    DirectFirstPathSelector, MdnsLookup, MdnsLookupOptions, NodeIdentity, RelayPool,
+    RelayPoolOptions,
 };
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[cfg(unix)]
@@ -90,56 +90,6 @@ fn quic_transport_config() -> Result<QuicTransportConfig> {
                 .context("QUIC idle timeout exceeds transport parameter bounds")?,
         ))
         .build())
-}
-
-/// An iroh relay config with the relay's QUIC address-discovery endpoint
-/// enabled, so the node can probe its public address. The QUIC endpoint
-/// shares the URL's port (UDP vs TCP on the same port number); the URL port
-/// defaults to iroh's standard relay QUIC port.
-fn iroh_relay_config(cfg: &crate::config::RelayConfigInfo) -> iroh::RelayConfig {
-    let quic = iroh_relay::RelayQuicConfig::new(
-        cfg.url
-            .port()
-            .unwrap_or(iroh_relay::RelayQuicConfig::default().port),
-    );
-    let relay = iroh::RelayConfig::new(cfg.url.clone(), Some(quic));
-    match &cfg.token {
-        Some(token) => relay.with_auth_token(token.clone()),
-        None => relay,
-    }
-}
-
-/// Filters VPN IPv6 addresses (0200::/8) out of all discovery channels.
-/// They only work inside the QUIC tunnel; publishing them as routable IPs
-/// would make peers attempt direct connections that always time out.
-fn without_overlay_addrs(addrs: &[iroh::TransportAddr]) -> Vec<iroh::TransportAddr> {
-    addrs
-        .iter()
-        .filter(|addr| {
-            !matches!(addr, iroh::TransportAddr::Ip(sa)
-                if matches!(sa.ip(), IpAddr::V6(ip) if ip.octets()[0] == 0x02))
-        })
-        .cloned()
-        .collect()
-}
-
-/// A node needs at least one way to reach peers.
-fn require_discovery(config: &VpnEndpointConfig) -> Result<()> {
-    if config.dns || config.mdns || !config.relay_configs.is_empty() {
-        return Ok(());
-    }
-    anyhow::bail!(
-        "No discovery method is enabled.\n\
-         \n\
-         A PeerLAN node needs at least one way to reach peers:\n\
-         \n\
-         - mDNS (mdns: true)  — local network discovery\n\
-         - DNS  (dns: true)   — global discovery via iroh.link\n\
-         - relay sets         — custom relay servers for NAT traversal\n\
-         \n\
-         Enable at least one in your config file ({}).",
-        crate::config::default_config_path().display(),
-    );
 }
 
 /// Picks a currently free UDP port for the endpoint to bind both address
@@ -226,7 +176,6 @@ impl VpnNode {
         ));
         access.warn_unusable_networks(&networks);
 
-        require_discovery(&endpoint_config)?;
         let mtu = endpoint_config.mtu;
 
         // The base resolver replaces the system resolver for resolving the
@@ -268,94 +217,51 @@ impl VpnNode {
         let any_reachable = access.is_reachable();
         let alpns = AlpnState::new(any_reachable);
 
-        // ── Build the endpoint with per-relay-set transports ──
+        // ── Build the endpoint with the relay pool ──
         //
         // The endpoint runs with `RelayMode::Disabled`; all relay handling
-        // happens through iroh-utils set types: one for the n0 infrastructure
-        // plus one per custom relay set.  The custom sets have no pkarr/DNS
-        // record — peers are reached by dialing their endpoint id through the
-        // set's relays — so no publishing filters are needed.  The sets also
-        // implement `RelaySetControl`, which the protocol uses to recover
-        // relay sessions after standby.
+        // happens through the iroh-utils relay pool: one transport and
+        // address lookup for the relay sets of all trusted networks (n0 and
+        // custom sets, configured in the signed network snapshots).  A peer
+        // is only looked up and dialed through the sets of the networks
+        // listing it, so n0 never learns about members of networks without
+        // n0 and custom relays never learn about members of other networks.
+        // The pool also recovers its relay sessions after standby.
         let identity = NodeIdentity::with_dns_resolver(secret_key.clone(), vpn_resolver.clone());
+        let relay_pool = RelayPool::new(RelayPoolOptions {
+            identity,
+            reachable: any_reachable,
+            targets: Some(networks.relay_targets()),
+            hold: None,
+        });
+        networks.attach_relay_pool(relay_pool.clone());
+        info!(
+            "Relay pool: {} relay set(s) from the trusted networks{}",
+            relay_pool.sets().len(),
+            if any_reachable {
+                ""
+            } else {
+                " (outbound-only)"
+            }
+        );
+
+        // Relay data policy: direct paths carry all traffic by default.
+        // Only a peer's sets that explicitly opt in may forward application
+        // data over their relays; the n0 set never does.  The same policy
+        // drives path selection (so an allowed relay is preferred over a
+        // blocked one) and the data-path gate.
+        let data_over_relay = relay_pool.data_over_relay_policy();
 
         let mut builder = Endpoint::builder(Minimal)
             .secret_key(secret_key.clone())
             .transport_config(transport_config.clone())
             .relay_mode(RelayMode::Disabled)
-            .dns_resolver(vpn_resolver.clone());
-
-        // Relay sets, kept for standby recovery (`on_wakeup`) and shutdown.
-        let mut relay_sets: Vec<Arc<dyn RelaySetControl>> = Vec::new();
-
-        // n0 relay set (n0 relays + n0 pkarr lookup)
-        let mut n0_set: Option<RelaySet> = None;
-        if endpoint_config.dns {
-            let set = RelaySet::n0(identity.clone(), any_reachable);
-            builder = builder.add_custom_transport(Arc::new(set.clone()));
-            relay_sets.push(Arc::new(set.clone()));
-            n0_set = Some(set);
-        }
-
-        // Custom relay sets
-        let mut custom_sets: Vec<RelaySet> = Vec::new();
-        for (i, set_config) in endpoint_config.relay_configs.iter().enumerate() {
-            let relays = set_config.relays.iter().map(iroh_relay_config).collect();
-            let set = RelaySet::new(RelaySetOptions {
-                relays,
-                identity: identity.clone(),
-                reachable: any_reachable,
-                lookup: RelaySetLookup::RelayOnly,
-                hold: None,
-                data_over_relay: set_config.data_over_relay,
-                min_protocol_version: iroh::RelayProtocolVersion::V3,
-            });
-            builder = builder.add_custom_transport(Arc::new(set.clone()));
-            relay_sets.push(Arc::new(set.clone()));
-            custom_sets.push(set);
-            info!(
-                "Relay-set {} registered ({} relay(s), data over relay: {}){}",
-                i + 1,
-                set_config.relays.len(),
-                if set_config.data_over_relay {
-                    "allowed"
-                } else {
-                    "disabled"
-                },
-                if any_reachable {
-                    ""
-                } else {
-                    " (outbound-only)"
-                }
-            );
-        }
-
-        // Relay data policy: direct paths carry all traffic by default.
-        // Only sets that explicitly opt in may forward application data over
-        // their relays; the n0 set never does.  The same policy drives path
-        // selection (so an allowed relay is preferred over a blocked one)
-        // and the data-path gate.
-        let mut data_over_relay = DataOverRelayPolicy::new();
-        for set in &relay_sets {
-            if set.allows_data_over_relay() {
-                data_over_relay.allow_for_set(set.relay_urls());
-            }
-        }
-        let data_over_relay = Arc::new(data_over_relay);
-        builder = builder.path_selector(Arc::new(
-            DirectFirstPathSelector::with_data_over_relay_policy(data_over_relay.clone()),
-        ));
-
-        builder = builder.addr_filter(iroh::address_lookup::AddrFilter::new(|addrs| {
-            std::borrow::Cow::Owned(without_overlay_addrs(addrs))
-        }));
-
-        // n0 DNS address lookup (standard implementation, resolve-only)
-        if endpoint_config.dns {
-            builder = builder.address_lookup(TranslateLookupBuilder::new(
-                iroh::address_lookup::DnsAddressLookup::n0_dns(),
+            .dns_resolver(vpn_resolver.clone())
+            .add_custom_transport(Arc::new(relay_pool.clone()))
+            .address_lookup(relay_pool.clone())
+            .path_selector(Arc::new(
+                DirectFirstPathSelector::with_data_over_relay_policy(data_over_relay.clone()),
             ));
-        }
 
         // mDNS address lookup (hick-based, in iroh-utils).  Reachable nodes
         // run a quiet responder (answers queries for this node's records,
@@ -367,16 +273,6 @@ impl VpnNode {
             let lookup = MdnsLookup::new(endpoint_id, options);
             builder = builder.address_lookup(lookup.clone());
             mdns_lookup = Some(lookup);
-        }
-
-        // The relay set lookups: the n0 set publishes/resolves its pkarr
-        // record, the custom sets are relay-only and translate their relay
-        // addresses into the set transports.
-        if let Some(set) = n0_set {
-            builder = builder.address_lookup(set);
-        }
-        for set in custom_sets {
-            builder = builder.address_lookup(set);
         }
 
         // Bind both address families to the same port so the mDNS SRV port
@@ -412,26 +308,24 @@ impl VpnNode {
         networks.attach_endpoint(endpoint.clone(), endpoint_id, alpns.clone());
 
         info!(
-            "Iroh endpoint created ({}dns={}, mdns={}, {} relay set(s)): {}",
+            "Iroh endpoint created ({}mdns={}): {}",
             if any_reachable { "" } else { "outbound-only, " },
-            endpoint_config.dns,
             endpoint_config.mdns,
-            endpoint_config.relay_configs.len(),
             endpoint_id.to_z32()
         );
 
-        // Public-address discovery per relay set: each set probes its own
-        // relays (short-lived QAD connections, no held sessions) so the node
+        // Public-address discovery: the pool probes the relays of all its
+        // sets (short-lived QAD connections, no held sessions) so the node
         // learns its NAT-mapped address — making it directly dialable /
         // hole-punchable without iroh's standard relay transport.  The
-        // address is published only by reachable sets (outbound-only nodes
+        // address is published only by reachable nodes (outbound-only nodes
         // just use it for hole punching).  A configured port forward pins
         // the external port on the discovered public IPs (IPv4 and IPv6) so
-        // the node is directly reachable without hole punching.
+        // the node is directly reachable without hole punching.  iroh-utils
+        // never learns mesh (0200::/8) addresses, so this endpoint's own QUIC
+        // traffic can never be routed through its TUN.
         let forwarded_external_port = endpoint_config.forwarded_port.map(|p| p.external);
-        for set in &relay_sets {
-            set.start_address_discovery(endpoint.clone(), forwarded_external_port);
-        }
+        relay_pool.start_address_discovery(endpoint.clone(), forwarded_external_port);
 
         // ── Register self ────────────────────────────────────
         let node_ipv6 = Registry::derive_ip(endpoint_id);
@@ -446,7 +340,7 @@ impl VpnNode {
         let (from_network_tx, from_network_rx) = mpsc::channel(8192);
 
         let connection_tracker = Arc::new(ConnectionTracker::new());
-        let policy_relay_sets = relay_sets.clone();
+        let policy_relay_pool = relay_pool.clone();
         let policy_mdns = mdns_lookup.clone();
 
         // ── Components ───────────────────────────────────────
@@ -459,7 +353,7 @@ impl VpnNode {
                 mtu,
             },
             to_network_rx,
-            relay_sets,
+            relay_pool,
             data_over_relay,
             dns_upstreams: dns_upstreams.clone(),
             mdns: mdns_lookup,
@@ -531,7 +425,7 @@ impl VpnNode {
                 registry: registry.clone(),
                 networks: networks.clone(),
                 proxy: localhost_proxy.clone(),
-                relay_sets: policy_relay_sets,
+                relay_pool: policy_relay_pool,
                 mdns: policy_mdns,
                 alpns,
                 os_routes_tun: cfg!(not(any(target_os = "android", target_os = "ios")))

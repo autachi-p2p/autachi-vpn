@@ -96,6 +96,13 @@ open: false
 seeds:
   - endpoint: <endpoint-id-z32>
     description: Seed server
+n0: false
+relay_sets:
+  - relays:
+      - url: https://relay1.example.com
+      - url: https://relay2.example.com
+        token: optional-token
+    data_over_relay: false
 dns:
   - name: server.mymesh.peerlan
     value: <endpoint-id-z32>
@@ -109,6 +116,27 @@ members:
   before the first `@`.
 - The seed list must be non-empty; every seed needs a description.
 - Every member needs a description.
+- `n0` is required: `true` makes the members reachable via n0's public relays
+  and DNS (iroh.link), which then learn their endpoint IDs and addresses.
+  `relay_sets` lists custom relays; their tokens are part of the signed
+  snapshot and visible to every node that receives it. A network needs
+  `n0: true` or at least one relay set, otherwise it is unreachable and
+  rejected on import and sync. n0's own relays may not appear in
+  `relay_sets`.
+- A peer is only looked up and dialed through the relays of the networks
+  listing it (as seed, DNS-listed server or member). Example: a node is in
+  network A (`n0: true`) and network B (`n0: false`, relay set R). Dialing a
+  member of B uses only R, so n0 never learns that member's endpoint ID from
+  this node; dialing a member of A uses only n0. A peer in both networks is
+  reachable through both. Peers outside every network are not looked up at
+  all, but can still dial in and get replies.
+- Every node of a relay set must list the same relays: each node holds the
+  first two reachable relays of a per-endpoint ranking that dialers compute
+  too, and dialers try those first, then the rest of the set after 2
+  seconds. Two networks listing the same relay share one session to it.
+- `data_over_relay: true` lets tunneled traffic use the set's relays when no
+  direct path exists; otherwise they only help with hole punching. n0 relays
+  never carry tunneled traffic.
 - `dns` records default to `type: AAAA` and `ttl: 60`, so most only need
   `name` and `value`.
 
@@ -215,7 +243,8 @@ nodes only):
 peerlan network export <root-key-id-or-network-name> --out ./network.yaml
 ```
 
-The YAML is written in the order `domain`, `open`, `seeds`, `dns`, `members`.
+The YAML is written in the order `domain`, `open`, `seeds`, `n0`,
+`relay_sets`, `dns`, `members`.
 Members and seeds are sorted by description and then by the z32 endpoint, so
 related entries stay together. Edit the file, then re-import it:
 
@@ -223,31 +252,25 @@ related entries stay together. Edit the file, then re-import it:
 peerlan network import ./network.yaml --signing mymesh.signing
 ```
 
-### Joining through a node
-
-If you already have another member's EndpointID, you can join through it
-without an invite file:
-
-```bash
-peerlan network join <root-key-id-or-network-name> --via <endpoint-id>
-```
-
-The daemon must be running. If you are already an effective member of that
-network, the command prints a warning and does nothing. Otherwise it asks the
-given node for the DNS and members snapshots over the normal sync protocol and
-imports them with the same network-name/confirmation checks as an invite.
-
-The inviter must have added your EndpointID to the network first. A DNS-only
-response is accepted for a client-only member. Full members state requires
-your endpoint to be listed in DNS (a server) or as a seed.
-
 ### Invites
 
-Export a signed invite for one target endpoint:
+Invites are the only way to join a network. The usual invite is the DNS
+bundle: the signed DNS snapshot, which carries everything a new member needs
+(domain, seeds and servers to sync from). Any node that trusts the network can
+export it:
+
+```bash
+peerlan network invite <root-key-id-or-network-name> --out network.jws
+```
+
+The new member's EndpointID must already be in the members list (or the
+network must be open); it then syncs the rest from the seeds and servers.
+
+When the target is offline from the seeds or needs a full state re-sync, a
+node with full state can export an invite for one target endpoint instead:
 
 ```bash
 peerlan network invite <root-key-id-or-network-name> --to <endpoint-id> --out server.invite
-peerlan network invite <root-key-id-or-network-name> --to <endpoint-id> --out client.jws
 ```
 
 - A seed or DNS-listed server gets a full two-line invite: DNS JWS, then

@@ -14,7 +14,7 @@ use bytes::Bytes;
 use dashmap::DashMap;
 use iroh::endpoint::SendDatagramError;
 use iroh::{Endpoint, EndpointId};
-use iroh_utils::{DataOverRelayPolicy, MdnsLookup, RelaySetControl, StandbyDetector};
+use iroh_utils::{DataOverRelayPolicy, MdnsLookup, RelayPool, StandbyDetector};
 use n0_future::StreamExt;
 use std::fmt;
 use std::net::Ipv6Addr;
@@ -103,7 +103,7 @@ const RECV_BATCH: usize = 32;
 /// so a fresh network is retried immediately instead of waiting it out.
 const DIAL_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// How long the first dial to a peer waits for the relay sets' public-address
+/// How long the first dial to a peer waits for the relay pool's public-address
 /// discovery to report the node's NAT-mapped address (see
 /// [`VpnProtocol::send_loop`]).  Bounded so an unreachable relay only delays
 /// the first packet by this much; once the address is known the wait is
@@ -308,7 +308,8 @@ impl Drop for DialGuard<'_> {
 /// Iroh protocol handler for packet transport.
 ///
 /// Bridges TUN interface and an iroh QUIC endpoint.  The single endpoint
-/// carries all discovery channels (n0 DNS/mDNS + custom relay sets)
+/// carries all discovery channels (mDNS + the relay pool with n0 and the
+/// networks' custom relay sets)
 /// via registered [`iroh::address_lookup::AddressLookup`] services.
 ///
 /// # Transport
@@ -343,9 +344,9 @@ pub struct VpnProtocol {
     to_network_rx: mpsc::Receiver<OutboundPacket>,
     /// Per-peer send queues (one bounded channel + one worker per peer).
     peer_tx: Arc<DashMap<EndpointId, mpsc::Sender<QueuedPacket>>>,
-    /// Relay sets, used to recover relay sessions after standby and to shut
-    /// them down.
-    relay_sets: Vec<Arc<dyn RelaySetControl>>,
+    /// The relay pool, used to recover relay sessions after standby and to
+    /// shut them down.
+    relay_pool: RelayPool,
     /// DNS upstream state (shared with the TUN layer).  Its transport is reset
     /// on network change / standby wakeup, so stale DoH/DoT connections the
     /// peers closed while the network was away are dropped.
@@ -365,7 +366,7 @@ pub struct ProtocolConfig {
     pub packets: PacketPath,
     /// Receives packets from TUN to send to peers.
     pub to_network_rx: mpsc::Receiver<OutboundPacket>,
-    pub relay_sets: Vec<Arc<dyn RelaySetControl>>,
+    pub relay_pool: RelayPool,
     pub data_over_relay: Arc<DataOverRelayPolicy>,
     pub dns_upstreams: Arc<DnsUpstreams>,
     pub mdns: Option<MdnsLookup>,
@@ -426,7 +427,7 @@ pub struct InboundPeer {
 #[derive(Clone)]
 pub struct NetworkEvents {
     dial_cooldowns: Arc<DashMap<EndpointId, SystemTime>>,
-    relay_sets: Vec<Arc<dyn RelaySetControl>>,
+    relay_pool: RelayPool,
     endpoint: Arc<Endpoint>,
     dns_upstreams: Arc<DnsUpstreams>,
     /// Pooled connections, closed on standby recovery (they are zombies after
@@ -479,9 +480,9 @@ impl NetworkEvents {
     /// (Android's netmon is a stub), so the app calls this on connectivity
     /// events (WiFi↔cellular switch).  Recovery happens in two places:
     ///
-    /// - The relay sets **re-establish their sessions** (the old network's
-    ///   sessions are dead) and invalidate the discovered public address via
-    ///   [`RelaySetControl::on_network_change`].
+    /// - The relay pool **re-establishes its sessions** (the old network's
+    ///   sessions are dead) and invalidates the discovered public address via
+    ///   [`RelayPool::on_network_change`].
     /// - [`Endpoint::network_change`] makes iroh invalidate stale paths,
     ///   re-collect local addresses and re-verify its relay connections;
     ///   without it the endpoint keeps zombie connections and stale direct
@@ -494,9 +495,7 @@ impl NetworkEvents {
     /// hang until their timeout.
     pub async fn network_change(&self) {
         self.dial_cooldowns.clear();
-        for set in &self.relay_sets {
-            set.on_network_change();
-        }
+        self.relay_pool.on_network_change();
         self.dns_upstreams.reset_transport();
         // The mDNS responder re-binds to the current set of acceptable
         // interfaces (its sockets are tied to interfaces that may have
@@ -526,7 +525,7 @@ impl VpnProtocol {
             },
             to_network_rx: config.to_network_rx,
             peer_tx: Arc::new(DashMap::new()),
-            relay_sets: config.relay_sets,
+            relay_pool: config.relay_pool,
             dns_upstreams: config.dns_upstreams,
             wakeup: StandbyDetector::new(),
             mdns: config.mdns,
@@ -554,7 +553,7 @@ impl VpnProtocol {
     pub fn events(&self) -> NetworkEvents {
         NetworkEvents {
             dial_cooldowns: self.shared.dial_cooldowns.clone(),
-            relay_sets: self.relay_sets.clone(),
+            relay_pool: self.relay_pool.clone(),
             endpoint: self.shared.endpoint.clone(),
             dns_upstreams: self.dns_upstreams.clone(),
             stats: self.shared.stats.clone(),
@@ -596,9 +595,7 @@ impl VpnProtocol {
         };
         drop(tasks);
         // Shut down the relay session drivers.
-        for set in &self.relay_sets {
-            set.shutdown();
-        }
+        self.relay_pool.shutdown();
         send_result
     }
 
@@ -795,15 +792,14 @@ impl VpnProtocol {
         }))
     }
 
-    /// Drives the relay sets' public-address discovery from connection
-    /// activity.  While the node has or is establishing connections the
-    /// outbound-only sets probe their relays on demand (so the node's
-    /// NAT-mapped address is available for hole punching); once the last
-    /// connection is gone they stop again.  Reachable sets ignore this and
-    /// keep probing permanently.
+    /// Drives the relay pool's public-address discovery from connection
+    /// activity.  While the node has or is establishing connections, an
+    /// outbound-only node probes its relays on demand (so its NAT-mapped
+    /// address is available for hole punching); once the last connection is
+    /// gone it stops again.  Reachable nodes keep probing permanently.
     fn spawn_address_discovery_driver(&self) -> AbortOnDropHandle<()> {
         let stats = self.shared.stats.clone();
-        let relay_sets = self.relay_sets.clone();
+        let relay_pool = self.relay_pool.clone();
         AbortOnDropHandle::new(tokio::spawn(async move {
             let mut rx = stats.subscribe();
             let mut active = false;
@@ -815,9 +811,7 @@ impl VpnProtocol {
                 let busy = current.active > 0 || current.dialing > 0;
                 if busy != active {
                     active = busy;
-                    for set in &relay_sets {
-                        set.set_address_discovery_active(busy);
-                    }
+                    relay_pool.set_address_discovery_active(busy);
                 }
             }
         }))
@@ -881,7 +875,7 @@ impl VpnProtocol {
     /// recovers when the wall-clock gap since the last trigger exceeds 10s
     /// (see the shared [`StandbyDetector`]).  `Instant` freezes during
     /// sleep (Apple Silicon, Android), so iroh's own wakeup detection
-    /// never fires.  The relay sets are recovered through
+    /// never fires.  The relay pool is recovered through
     /// `on_network_change` (part of [`NetworkEvents::network_change`]) and
     /// additionally self-heal when a session ping detects the connection
     /// died, so inbound reachability recovers even without any local
@@ -931,20 +925,17 @@ impl VpnProtocol {
                 // lookup, previous dial) exceeds 10s.
                 self.events().wakeup_check().await;
 
-                // Make sure the relay sets have discovered our NAT-mapped
+                // Make sure the relay pool has discovered our NAT-mapped
                 // address before the dial, so the dial's hole-punch
                 // candidates already include it and the first connection can
                 // go direct instead of via the relay.  Bounded, so an
                 // unreachable relay delays the first packet by at most
                 // ADDRESS_PROBE_TIMEOUT; once known, this returns
                 // immediately.
-                let mut have_public_addr = false;
-                for set in &self.relay_sets {
-                    if set.ensure_public_address(ADDRESS_PROBE_TIMEOUT).await {
-                        have_public_addr = true;
-                        break;
-                    }
-                }
+                let have_public_addr = self
+                    .relay_pool
+                    .ensure_public_address(ADDRESS_PROBE_TIMEOUT)
+                    .await;
                 debug!(
                     "Dialing {} (public address for hole punching available: {have_public_addr})",
                     dest.to_z32()

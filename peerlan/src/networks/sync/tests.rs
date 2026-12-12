@@ -53,7 +53,7 @@ impl TestNetwork {
     fn entries(&self, version: OffsetDateTime, servers: &[EndpointId]) -> EntriesJws {
         let domain = self.root.scope.domain.clone();
         let mut yaml = format!(
-            "records:\n  - name: {domain}\n    type: A\n    ttl: 60\n    value: 192.0.2.10\n"
+            "n0: true\nrecords:\n  - name: {domain}\n    type: A\n    ttl: 60\n    value: 192.0.2.10\n"
         );
         for (index, server) in servers.iter().enumerate() {
             yaml.push_str(&format!(
@@ -230,7 +230,7 @@ fn secs(base: OffsetDateTime, seconds: i64) -> OffsetDateTime {
 }
 
 #[tokio::test]
-async fn fetch_network_returns_current_snapshots() {
+async fn fetch_returns_current_snapshots() {
     let now = OffsetDateTime::now_utc();
     let mut seed = Node::new();
     let mut app = Node::new();
@@ -246,7 +246,7 @@ async fn fetch_network_returns_current_snapshots() {
 
     let fetched = app
         .networks
-        .fetch_network(NetworkSelector::Name(network.name.clone()), seed.id)
+        .fetch_once(seed.id, &network.name, SnapshotVersions::default())
         .await
         .unwrap();
     assert!(fetched.dns.is_some());
@@ -254,7 +254,7 @@ async fn fetch_network_returns_current_snapshots() {
 
     let missing = app
         .networks
-        .fetch_network(NetworkSelector::Name("missing.peerlan".into()), seed.id)
+        .fetch_once(seed.id, "missing.peerlan", SnapshotVersions::default())
         .await
         .unwrap_err();
     assert!(

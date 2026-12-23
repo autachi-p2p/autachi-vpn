@@ -72,6 +72,10 @@ The inbound decision:
    dropped unless this node routes for the sender, whatever the port rules
    say.
 
+TCP packets that end a connection (FIN or RST) go through the same check. If
+they were always let through, a peer could find out which services listen on
+ports it may not use, because a closed port answers with RST.
+
 IPv6 extension headers are parsed before this decision, so TCP/UDP behind a
 Hop-by-Hop, Routing, Destination Options, Fragment, or Authentication header is
 checked against the same rules. If the IP packet is itself an IPv6 fragment

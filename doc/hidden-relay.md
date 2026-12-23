@@ -220,7 +220,10 @@ PeerLAN -> relay    from E, for F: QUIC packet
 ```
 
 The signature proves that the app owns E. The code belongs to PeerLAN's current
-session with the relay, so the signature is useless in any other session. The
+session with the relay, so the signature is useless in any other session.
+PeerLAN checks the signature too, before it passes it on: the relay's answer
+only names E, so otherwise another local program could send a forged signature
+for E just when the real app registers, and receive E's packets as well. The
 app repeats its registration every 15 seconds. If PeerLAN has a new session by
 then, it answers with the new code and the app signs again.
 

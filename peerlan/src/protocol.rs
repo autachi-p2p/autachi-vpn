@@ -1872,12 +1872,14 @@ impl VpnProtocol {
             }
         } else {
             let tuple = info.five_tuple().expect("protocol is TCP or UDP");
-            if info.protocol == IPPROTO_TCP && info.tcp_flags & TCP_FLAGS_CLOSE != 0 {
+            // FIN and RST get the same check as every other packet: letting
+            // them through to any port would allow scanning ports that
+            // aren't exposed (closed ports answer with RST).
+            let allowed = connection_tracker.is_inbound_allowed(&tuple, &peer_access.ports);
+            if allowed && info.protocol == IPPROTO_TCP && info.tcp_flags & TCP_FLAGS_CLOSE != 0 {
                 connection_tracker.mark_tcp_closing(&tuple);
-                true
-            } else {
-                connection_tracker.is_inbound_allowed(&tuple, &peer_access.ports)
             }
+            allowed
         };
 
         if let Some(key) = first_fragment {
@@ -2028,6 +2030,47 @@ mod tests {
         VpnProtocol::mark_dial_failed(&cooldowns, first);
         assert!(VpnProtocol::in_dial_cooldown(&cooldowns, first));
         assert!(!VpnProtocol::in_dial_cooldown(&cooldowns, other));
+    }
+
+    #[test]
+    fn close_flags_need_an_exposed_port_or_a_known_connection() {
+        let registry = Arc::new(Registry::new());
+        let sender = peer(3);
+        let ports =
+            PortSet::merge_ranges(vec![PortRange::new(443, 443, PortProtocol::Tcp).unwrap()]);
+        registry.set_access(sender, access(ports, false));
+        let peer_access = registry.access(&sender).unwrap();
+        let tracker = ConnectionTracker::new();
+        let src = Registry::derive_ip(sender);
+        let dst: Ipv6Addr = "0200::1".parse().unwrap();
+        // This node connected from port 40000 to the peer's port 12345.
+        tracker.track_outbound(&crate::firewall::FiveTuple {
+            src_ip: dst,
+            dst_ip: src,
+            src_port: 40000,
+            dst_port: 12345,
+            protocol: IPPROTO_TCP,
+        });
+        let cases = [
+            ("FIN to a closed port", 0x01, 22, false),
+            ("RST to a closed port", 0x04, 22, false),
+            ("FIN+ACK to a closed port", 0x11, 22, false),
+            ("SYN+FIN to a closed port", 0x03, 22, false),
+            ("FIN to an exposed port", 0x01, 443, true),
+            ("FIN of a connection this node opened", 0x11, 40000, true),
+        ];
+        for (name, flags, dst_port, expected) in cases {
+            let mut packet = tcp_packet(src, dst, dst_port);
+            packet[40 + 13] = flags;
+            let allowed = VpnProtocol::check_firewall(
+                &parsed(&packet),
+                &peer_access,
+                &tracker,
+                "peer",
+                &mut FragmentVerdicts::default(),
+            );
+            assert_eq!(allowed, expected, "{name}");
+        }
     }
 
     #[test]

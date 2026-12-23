@@ -7,10 +7,12 @@
 //! the network with an optional `@`-separated identifiers so overlapping
 //! networks stay distinguishable. The root signs a signing grant, which
 //! inherits the name and DNS domain and carries the seed list and open/closed
-//! policy. The signing key signs members and DNS snapshots. This keeps the
-//! root key offline and makes seeds/policy root-controlled.
+//! policy and relays (see [`GrantPolicy`]). The signing key signs members and
+//! DNS snapshots. This keeps the root key offline and makes the policy
+//! root-controlled.
 
 use super::grant_key::{self, GrantPublicKey, GrantSecretKey};
+use super::relays::NetworkRelays;
 use anyhow::{Context, Result, bail};
 use data_encoding::BASE64URL_NOPAD;
 use iroh::EndpointId;
@@ -638,17 +640,46 @@ impl RootKeyFile {
     }
 }
 
+/// What only the root key can decide about a network: how to reach it and
+/// whether it's open.  Whoever steals the signing key can't change it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantPolicy {
+    pub seeds: Vec<EndpointEntry>,
+    /// Whether the network is open (the members list is ignored for access).
+    pub open: bool,
+    pub relays: NetworkRelays,
+}
+
+impl GrantPolicy {
+    pub fn new(seeds: &[EndpointEntry], open: bool, relays: NetworkRelays) -> Self {
+        Self {
+            seeds: seeds.to_vec(),
+            open,
+            relays,
+        }
+    }
+
+    pub(super) fn normalize(self) -> Result<Self> {
+        if self.seeds.is_empty() {
+            bail!("a signing grant must list at least one seed");
+        }
+        Ok(Self {
+            seeds: normalize_entries(self.seeds, "seed")?,
+            open: self.open,
+            relays: self.relays.normalize()?,
+        })
+    }
+}
+
 /// Root-signed delegation to the entries-signing key.
 #[derive(Clone, Debug)]
 pub struct SigningGrant {
     pub jws: String,
-    pub payload: SigningPayload,
     pub kid: Fingerprint,
     pub public_key: GrantPublicKey,
     /// The root grant embedded in this signing grant.
     pub root: RootGrant,
-    /// Whether the network is open (the members list is ignored for access).
-    pub open: bool,
+    pub policy: GrantPolicy,
     pub created_at: OffsetDateTime,
     pub not_before: Option<OffsetDateTime>,
     pub not_after: Option<OffsetDateTime>,
@@ -656,44 +687,45 @@ pub struct SigningGrant {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SigningPayload {
-    pub format: u32,
-    pub root_grant: String,
-    pub key: PublicJwk,
-    pub seeds: Vec<EndpointEntry>,
+struct SigningPayload {
+    format: u32,
+    root_grant: String,
+    key: PublicJwk,
+    seeds: Vec<EndpointEntry>,
     #[serde(default)]
-    pub open: bool,
-    pub created_at: String,
+    open: bool,
+    relays: NetworkRelays,
+    created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_before: Option<String>,
+    not_before: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_after: Option<String>,
+    not_after: Option<String>,
 }
 
 impl SigningGrant {
-    #[allow(clippy::too_many_arguments)]
     pub fn sign(
         root: &RootGrant,
         root_key: &GrantSecretKey,
         signing_key: &GrantSecretKey,
-        seeds: &[EndpointEntry],
-        open: bool,
+        policy: &GrantPolicy,
         created_at: OffsetDateTime,
         not_before: Option<OffsetDateTime>,
         not_after: Option<OffsetDateTime>,
     ) -> Result<Self> {
-        if seeds.is_empty() {
-            bail!("a signing grant must list at least one seed");
-        }
+        let GrantPolicy {
+            seeds,
+            open,
+            relays,
+        } = policy.clone().normalize()?;
         let key = PublicJwk::from_public(&signing_key.public());
         let kid = key.thumbprint()?;
-        let seeds = normalize_entries(seeds.to_vec(), "seed")?;
         let payload = SigningPayload {
             format: 1,
             root_grant: root.jws.clone(),
             key,
             seeds,
             open,
+            relays,
             created_at: format_time(created_at)?,
             not_before: not_before.map(format_time).transpose()?,
             not_after: not_after.map(format_time).transpose()?,
@@ -721,17 +753,18 @@ impl SigningGrant {
         check_header(&parts, "peerlan-network-signing+jws", kid)?;
         parts.verify_with(&root.public_key)?;
 
-        if payload.seeds.is_empty() {
-            bail!("a signing grant must list at least one seed");
+        let policy = GrantPolicy {
+            seeds: payload.seeds,
+            open: payload.open,
+            relays: payload.relays,
         }
-        let seeds = normalize_entries(payload.seeds.clone(), "seed")?;
+        .normalize()?;
         let created_at = parse_time(&payload.created_at)?;
         let not_before = payload.not_before.as_deref().map(parse_time).transpose()?;
         let not_after = payload.not_after.as_deref().map(parse_time).transpose()?;
         Ok(Self {
             jws: jws.trim().to_string(),
-            open: payload.open,
-            payload: SigningPayload { seeds, ..payload },
+            policy,
             kid,
             public_key,
             root,
@@ -756,20 +789,14 @@ impl SigningGrant {
         is_valid_at(self.not_before, self.not_after, OffsetDateTime::now_utc())
     }
 
-    /// Whether `other` grants the same key, seeds and policy with the same
+    /// Whether `other` grants the same key and policy with the same
     /// creation time, i.e. both may be used together in one network state.
     pub fn is_same(&self, other: &SigningGrant) -> bool {
-        self.kid == other.kid
-            && self.created_at == other.created_at
-            && self.payload.seeds == other.payload.seeds
-            && self.open == other.open
+        self.kid == other.kid && self.created_at == other.created_at && self.policy == other.policy
     }
 
     pub fn seed_ids(&self) -> Result<Vec<EndpointId>> {
-        if self.payload.seeds.is_empty() {
-            bail!("signing grant must list at least one seed");
-        }
-        self.payload
+        self.policy
             .seeds
             .iter()
             .map(|seed| {
@@ -798,8 +825,7 @@ pub struct SigningKeyFile {
 impl SigningKeyFile {
     pub fn generate(
         root_file: &RootKeyFile,
-        seeds: &[EndpointEntry],
-        open: bool,
+        policy: &GrantPolicy,
         created_at: OffsetDateTime,
         not_before: Option<OffsetDateTime>,
         not_after: Option<OffsetDateTime>,
@@ -811,8 +837,7 @@ impl SigningKeyFile {
             &root,
             &root_key,
             &signing_key,
-            seeds,
-            open,
+            policy,
             created_at,
             not_before,
             not_after,
@@ -970,11 +995,14 @@ mod tests {
             &root_a,
             &root_a_key,
             &signing_key,
-            &[EndpointEntry::new(
-                iroh::SecretKey::from_bytes(&[2u8; 32]).public(),
-                "seed",
-            )],
-            false,
+            &GrantPolicy::new(
+                &[EndpointEntry::new(
+                    iroh::SecretKey::from_bytes(&[2u8; 32]).public(),
+                    "seed",
+                )],
+                false,
+                NetworkRelays::N0,
+            ),
             OffsetDateTime::now_utc(),
             None,
             None,
@@ -993,11 +1021,10 @@ mod tests {
                 &root,
                 &root_key,
                 &signing_key,
-                &[],
-                false,
+                &GrantPolicy::new(&[], false, NetworkRelays::N0),
                 OffsetDateTime::now_utc(),
                 None,
-                None,
+                None
             )
             .is_err(),
             "a signing grant without seeds must be rejected"
@@ -1022,11 +1049,14 @@ mod tests {
             &root,
             &root_key,
             &signing_key,
-            &[EndpointEntry::new(
-                iroh::SecretKey::from_bytes(&[9u8; 32]).public(),
-                "seed",
-            )],
-            false,
+            &GrantPolicy::new(
+                &[EndpointEntry::new(
+                    iroh::SecretKey::from_bytes(&[9u8; 32]).public(),
+                    "seed",
+                )],
+                false,
+                NetworkRelays::N0,
+            ),
             OffsetDateTime::now_utc(),
             None,
             None,

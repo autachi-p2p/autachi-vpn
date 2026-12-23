@@ -817,19 +817,18 @@ fn build_host_query(host: &str, qtype: RecordType) -> Option<Vec<u8>> {
     msg.to_vec().ok()
 }
 
+/// The IP address in an A or AAAA record.
+fn rdata_ip(data: &RData) -> Option<IpAddr> {
+    match data {
+        RData::A(ip) => Some(IpAddr::V4(ip.0)),
+        RData::AAAA(ip) => Some(IpAddr::V6(ip.0)),
+        _ => None,
+    }
+}
+
 /// Extracts the first A/AAAA address of the given type from a raw DNS answer.
 fn parse_host_answer(raw: &[u8], qtype: RecordType) -> Option<IpAddr> {
-    let msg = Message::from_vec(raw).ok()?;
-    msg.answers.iter().find_map(|record| {
-        if record.record_type() != qtype {
-            return None;
-        }
-        match &record.data {
-            RData::A(ip) => Some(IpAddr::V4(ip.0)),
-            RData::AAAA(ip) => Some(IpAddr::V6(ip.0)),
-            _ => None,
-        }
-    })
+    parse_records(raw, qtype).iter().find_map(rdata_ip)
 }
 
 /// Parses all records of `qtype` from a raw DNS answer.
@@ -881,6 +880,19 @@ impl VpnResolver {
         Self { upstreams }
     }
 
+    /// Looks up the `qtype` addresses of `host` and returns those `select`
+    /// keeps.
+    async fn lookup<T: Send + 'static>(
+        self,
+        host: String,
+        qtype: RecordType,
+        select: fn(IpAddr) -> Option<T>,
+    ) -> Result<iroh::dns::BoxIter<T>, iroh::dns::DnsError> {
+        let records = lookup_records(&self.upstreams, &host, qtype).await;
+        let addrs = records.iter().filter_map(rdata_ip);
+        non_empty(addrs.filter_map(select).collect())
+    }
+
     /// The upstreams backing this resolver.
     pub fn upstreams(&self) -> Arc<DnsUpstreams> {
         self.upstreams.clone()
@@ -893,51 +905,39 @@ impl fmt::Debug for VpnResolver {
     }
 }
 
+/// A lookup result for iroh; no records at all is an error.
+fn non_empty<T: Send + 'static>(
+    records: Vec<T>,
+) -> Result<iroh::dns::BoxIter<T>, iroh::dns::DnsError> {
+    if records.is_empty() {
+        return Err(iroh::dns::DnsError::NoResponse {
+            meta: Default::default(),
+        });
+    }
+    Ok(Box::new(records.into_iter()))
+}
+
 impl iroh::dns::Resolver for VpnResolver {
     fn lookup_ipv4(
         &self,
         host: String,
     ) -> BoxFuture<Result<iroh::dns::BoxIter<Ipv4Addr>, iroh::dns::DnsError>> {
-        let upstreams = self.upstreams.clone();
-        Box::pin(async move {
-            let addrs: Vec<Ipv4Addr> = lookup_records(&upstreams, &host, RecordType::A)
-                .await
-                .into_iter()
-                .filter_map(|rd| match rd {
-                    RData::A(ip) => Some(ip.0),
-                    _ => None,
-                })
-                .collect();
-            if addrs.is_empty() {
-                return Err(iroh::dns::DnsError::NoResponse {
-                    meta: Default::default(),
-                });
-            }
-            Ok(Box::new(addrs.into_iter()) as iroh::dns::BoxIter<Ipv4Addr>)
-        })
+        let lookup = self.clone().lookup(host, RecordType::A, |ip| match ip {
+            IpAddr::V4(ip) => Some(ip),
+            IpAddr::V6(_) => None,
+        });
+        Box::pin(lookup)
     }
 
     fn lookup_ipv6(
         &self,
         host: String,
     ) -> BoxFuture<Result<iroh::dns::BoxIter<Ipv6Addr>, iroh::dns::DnsError>> {
-        let upstreams = self.upstreams.clone();
-        Box::pin(async move {
-            let addrs: Vec<Ipv6Addr> = lookup_records(&upstreams, &host, RecordType::AAAA)
-                .await
-                .into_iter()
-                .filter_map(|rd| match rd {
-                    RData::AAAA(ip) => Some(ip.0),
-                    _ => None,
-                })
-                .collect();
-            if addrs.is_empty() {
-                return Err(iroh::dns::DnsError::NoResponse {
-                    meta: Default::default(),
-                });
-            }
-            Ok(Box::new(addrs.into_iter()) as iroh::dns::BoxIter<Ipv6Addr>)
-        })
+        let lookup = self.clone().lookup(host, RecordType::AAAA, |ip| match ip {
+            IpAddr::V6(ip) => Some(ip),
+            IpAddr::V4(_) => None,
+        });
+        Box::pin(lookup)
     }
 
     fn lookup_txt(
@@ -957,12 +957,7 @@ impl iroh::dns::Resolver for VpnResolver {
                         _ => None,
                     })
                     .collect();
-            if records.is_empty() {
-                return Err(iroh::dns::DnsError::NoResponse {
-                    meta: Default::default(),
-                });
-            }
-            Ok(Box::new(records.into_iter()) as iroh::dns::BoxIter<iroh::dns::TxtRecordData>)
+            non_empty(records)
         })
     }
 

@@ -263,6 +263,13 @@ pub struct Node {
 }
 
 impl Node {
+    /// The running node's event handle, cloned so that the state lock is never
+    /// held across `block_on` (see [`RunningNode`]).
+    fn events(&self) -> Option<peerlan::protocol::NetworkEvents> {
+        let state = self.state.lock().unwrap();
+        state.as_ref().map(|running| running.events.clone())
+    }
+
     /// The persisted identity's z32 EndpointId, or empty if it could not be
     /// read.  Cached; available before `start`.
     fn cached_node_id(&self) -> String {
@@ -480,15 +487,7 @@ impl Node {
     /// relay pool re-probes the public address on the fresh network.  No-op
     /// when not running, cheap and safe when nothing actually changed.
     pub fn network_change(&self) {
-        // Clone the handle out so the state lock is never held across
-        // block_on (see RunningNode).
-        let events = self
-            .state
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|running| running.events.clone());
-        if let Some(events) = events {
+        if let Some(events) = self.events() {
             self.runtime.block_on(events.network_change());
         }
     }
@@ -499,13 +498,7 @@ impl Node {
     /// gap of more than 10s since the last trigger), so harmless events
     /// (notification glances) don't churn sessions.  No-op when not running.
     pub fn wakeup_check(&self) {
-        let events = self
-            .state
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|running| running.events.clone());
-        if let Some(events) = events {
+        if let Some(events) = self.events() {
             self.runtime.block_on(events.wakeup_check());
         }
     }

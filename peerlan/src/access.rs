@@ -224,8 +224,8 @@ pub fn collect_localhost_ports(rules: &[FirewallRule]) -> Result<LocalhostPorts,
 mod tests {
     use super::*;
     use crate::networks::{
-        EndpointEntry, EntriesJws, Fingerprint, GrantSecretKey, MembersJws, PublicJwk, RootGrant,
-        SigningGrant,
+        EndpointEntry, EntriesJws, Fingerprint, GrantPolicy, GrantSecretKey, MembersJws,
+        NetworkRelays, PublicJwk, RootGrant, SigningGrant,
     };
     use crate::ports::{PortProtocol, PortRange};
     use iroh::SecretKey;
@@ -251,11 +251,17 @@ mod tests {
         let root = RootGrant::generate(&domain, None, None, root_key).unwrap();
         let seed = EndpointEntry::new(key(90).public(), "seed");
         let now = OffsetDateTime::now_utc();
-        let signing =
-            SigningGrant::sign(&root, root_key, signing_key, &[seed], open, now, None, None)
-                .unwrap();
-        let entries =
-            EntriesJws::sign("n0: true\nrecords: []\n", now, &root, &signing, signing_key).unwrap();
+        let signing = SigningGrant::sign(
+            &root,
+            root_key,
+            signing_key,
+            &GrantPolicy::new(&[seed], open, NetworkRelays::N0),
+            now,
+            None,
+            None,
+        )
+        .unwrap();
+        let entries = EntriesJws::sign("records: []\n", now, &root, &signing, signing_key).unwrap();
         let members = if full_state {
             let members: String = members
                 .iter()

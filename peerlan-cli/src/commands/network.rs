@@ -1,8 +1,9 @@
 use anyhow::{Context, Result, bail};
 use peerlan::control::{ControlRequest, ControlResponse};
+use peerlan::fsutil::write_private;
 use peerlan::networks::{
-    Fingerprint, GrantSecretKey, Invite, NetworkConfig, RootGrant, RootKeyFile, SigningGrant,
-    SigningKeyFile, SyncOutcome, ZoneInfo, format_time,
+    Fingerprint, GrantPolicy, GrantSecretKey, Invite, NetworkConfig, RootGrant, RootKeyFile,
+    SigningGrant, SigningKeyFile, SyncOutcome, ZoneInfo, format_time,
 };
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -37,7 +38,7 @@ pub async fn generate_root(
     no_signing: bool,
 ) -> Result<()> {
     let config = NetworkConfig::from_yaml(&read(&config_path)?)?;
-    let name = config.domain;
+    let name = config.domain.clone();
     let offline = offline || out.is_some();
     let now = OffsetDateTime::now_utc();
     let root_secret = GrantSecretKey::generate();
@@ -46,14 +47,7 @@ pub async fn generate_root(
 
     let signing_file = (!no_signing)
         .then(|| {
-            SigningKeyFile::generate(
-                &root_file,
-                &config.seeds,
-                config.open,
-                now,
-                None,
-                expiry(now, 365),
-            )
+            SigningKeyFile::generate(&root_file, &config.policy(), now, None, expiry(now, 365))
         })
         .transpose()?;
 
@@ -130,8 +124,7 @@ pub async fn generate_signing(
         }
         let signing_file = SigningKeyFile::generate(
             &root_file,
-            &config.seeds,
-            config.open,
+            &config.policy(),
             now,
             None,
             expiry(now, valid_days),
@@ -171,14 +164,31 @@ pub async fn generate_signing(
     println!("Network: {}", signing.root.scope.name);
     println!("Root ID: {}", signing.root.kid);
     println!("Signing: {}", signing.kid);
-    println!("Open:    {}", if signing.open { "yes" } else { "no" });
-    println!("Created: {}", signing.payload.created_at);
+    let GrantPolicy {
+        seeds,
+        open,
+        relays,
+    } = &signing.policy;
+    println!("Open:    {}", if *open { "yes" } else { "no" });
+    println!("Created: {}", format_time(signing.created_at)?);
     if let Some(not_after) = signing.not_after {
         println!("Expires: {}", format_time(not_after)?);
     }
     println!("Seeds:");
-    for seed in &signing.payload.seeds {
+    for seed in seeds {
         println!("  {} ({})", seed.endpoint, seed.description);
+    }
+    println!("Relays:");
+    if relays.n0 {
+        println!("  n0");
+    }
+    for set in &relays.relay_sets {
+        for relay in &set.relays {
+            println!("  {}", relay.url);
+        }
+        for relay in &set.hidden_relays {
+            println!("  {} (hidden)", relay.host.0.join(", "));
+        }
     }
     Ok(())
 }
@@ -553,10 +563,6 @@ fn expiry(now: OffsetDateTime, days: i64) -> Option<OffsetDateTime> {
 
 fn read(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))
-}
-
-fn write_private(path: &Path, contents: &str) -> Result<()> {
-    peerlan::fsutil::write_private(path, contents)
 }
 
 fn write_public(path: &Path, contents: &str) -> Result<()> {

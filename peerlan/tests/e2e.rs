@@ -584,7 +584,7 @@ async fn removing_a_member_revokes_access_and_drops_the_connection() {
         let old_entries = EntriesJws::parse_embedded(&bundle.dns).unwrap();
         let version = OffsetDateTime::now_utc() + time::Duration::seconds(30);
         let new_entries = EntriesJws::sign(
-            "n0: true\nrecords: []\n",
+            "records: []\n",
             version,
             &old_entries.signing.root,
             &old_entries.signing,

@@ -228,7 +228,7 @@ impl Registry {
 
     // ── Mesh addresses ──────────────────────────────────────
 
-    /// The mesh address of `endpoint_id`: [`MESH_PREFIX`] followed by the
+    /// The mesh address of `endpoint_id`: `MESH_PREFIX` followed by the
     /// key's last 15 bytes. Every node computes the same address for a key,
     /// so no address assignment or exchange is needed.
     pub fn derive_ip(endpoint_id: EndpointId) -> Ipv6Addr {

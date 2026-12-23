@@ -10,6 +10,8 @@ only summarized here:
   snapshots.
 - [Network sync](sync.md) — who receives which snapshot.
 - [DNS setup](dns-setup.md) — how the OS routes queries to PeerLAN.
+- [Hidden relays](hidden-relay.md) — handshake, sessions and what they don't
+  protect against.
 
 ## Contents
 
@@ -113,8 +115,8 @@ described in [Root-signed networks](custom-dns.md). Security-relevant rules:
 - A full network name can belong to only one trusted root. Different names may
   share or nest DNS domains; the lexically first network that defines a name
   wins.
-- The signing key cannot change the DNS domain scope, the seeds or the
-  open/closed policy; those require a new root-signed signing grant.
+- The signing key cannot change the DNS domain scope, the seeds, the relays or
+  the open/closed policy; those require a new root-signed signing grant.
 - The embedded root grant is not an implicit trust anchor. Sync only accepts
   it when its key ID and network name match the locally trusted root. The trust
   decision is the explicit `peerlan network import`.
@@ -191,7 +193,8 @@ encrypted.
 **Attack**: steal a network's signing key or root key.
 
 **Impact**: a signing key can publish arbitrary members and DNS entries for
-that network until the root issues a newer signing grant. A root key controls
+that network until the root issues a newer signing grant. It can't redirect the
+nodes to other relays, so the newer grant still reaches them. A root key controls
 the network completely and cannot be replaced; the network must be recreated
 and re-imported by every node.
 
@@ -242,6 +245,15 @@ IPv6 extension header, hoping the firewall misses the ports.
 decision; later fragments are admitted only while the first fragment's
 verdict is live (5 seconds); unparseable packets are dropped; only ICMPv6 is
 allowed without a port check.
+
+### Local network redirects `200::53`
+
+IPv6 routers can announce routes, and the most specific route wins. A malicious
+Wi-Fi could announce `200::/64`, which beats the tunnel's `200::/8`, and then
+answer PeerLAN's DNS queries.
+
+**Mitigation**: PeerLAN routes exactly `200::53/128` into the tunnel, and no
+route is more specific. On Linux it also has the lowest metric.
 
 ### QUIC or dependency vulnerabilities
 

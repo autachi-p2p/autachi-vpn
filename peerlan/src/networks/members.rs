@@ -111,7 +111,7 @@ impl MembersJws {
     }
 
     pub fn is_open(&self) -> bool {
-        self.signing.open
+        self.signing.policy.open
     }
 
     pub fn to_yaml(&self) -> Result<String> {

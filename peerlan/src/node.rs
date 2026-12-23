@@ -8,15 +8,11 @@ use crate::policy::{AlpnState, PolicyFiles, PolicyRuntime, PolicyTargets, resolv
 use crate::protocol::{NetworkEvents, PacketPath, ProtocolConfig, VpnProtocol};
 use crate::tun::{TunBridge, TunChannels, TunLink};
 use anyhow::{Context, Result};
+use iroh::EndpointId;
 use iroh::dns::DnsResolver;
 use iroh::endpoint::QuicTransportConfig;
-use iroh::endpoint::RelayMode;
-use iroh::endpoint::presets::Minimal;
-use iroh::{Endpoint, EndpointId};
-use iroh_utils::{
-    DirectFirstPathSelector, MdnsLookup, MdnsLookupOptions, NodeIdentity, RelayPool,
-    RelayPoolOptions,
-};
+use iroh_utils::hidden_relay::proxy::HiddenRelayProxy;
+use iroh_utils::{MdnsLookup, MdnsLookupOptions, NodeIdentity, RelayPool, RelayPoolOptions};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[cfg(unix)]
 use std::os::fd::RawFd;
@@ -27,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 use tun_rs::AsyncDevice;
 
 /// Connection-level QUIC idle timeout.
@@ -126,6 +122,10 @@ pub struct VpnNode {
     /// Config directory, used to publish the control channel file.
     #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
     config_dir: std::path::PathBuf,
+    /// The hidden relay, if this node serves one.
+    _relay_server: Option<tokio_util::task::AbortOnDropHandle<()>>,
+    /// Lets other apps on this device use the hidden relays.
+    _relay_proxy: Option<HiddenRelayProxy>,
 }
 
 impl VpnNode {
@@ -234,6 +234,19 @@ impl VpnNode {
             targets: Some(networks.relay_targets()),
             hold: None,
         });
+        let relay_server = match endpoint_config.relay {
+            Some(config) => {
+                let key =
+                    crate::hidden_relay::load_or_create_key(&crate::config::state_dir(config_dir))?;
+                networks.set_own_relay(key.public().id(), config.port);
+                Some(crate::hidden_relay::server::start(
+                    config,
+                    key,
+                    networks.clone(),
+                )?)
+            }
+            None => None,
+        };
         networks.attach_relay_pool(relay_pool.clone());
         info!(
             "Relay pool: {} relay set(s) from the trusted networks{}",
@@ -252,16 +265,10 @@ impl VpnNode {
         // blocked one) and the data-path gate.
         let data_over_relay = relay_pool.data_over_relay_policy();
 
-        let mut builder = Endpoint::builder(Minimal)
-            .secret_key(secret_key.clone())
-            .transport_config(transport_config.clone())
-            .relay_mode(RelayMode::Disabled)
-            .dns_resolver(vpn_resolver.clone())
-            .add_custom_transport(Arc::new(relay_pool.clone()))
-            .address_lookup(relay_pool.clone())
-            .path_selector(Arc::new(
-                DirectFirstPathSelector::with_data_over_relay_policy(data_over_relay.clone()),
-            ));
+        // Without any of iroh's defaults that contact n0.
+        let mut builder = relay_pool
+            .endpoint_builder()
+            .transport_config(transport_config.clone());
 
         // mDNS address lookup (hick-based, in iroh-utils).  Reachable nodes
         // run a quiet responder (answers queries for this node's records,
@@ -341,6 +348,20 @@ impl VpnNode {
 
         let connection_tracker = Arc::new(ConnectionTracker::new());
         let policy_relay_pool = relay_pool.clone();
+        // Not essential for the VPN, so it keeps running without the proxy.
+        let relay_proxy = match endpoint_config.relay_proxy_port {
+            Some(port) => {
+                let relays = crate::hidden_relay::apps::NetworkRelays(networks.clone());
+                HiddenRelayProxy::bind(port, relay_pool.clone(), relays)
+                    .await
+                    .inspect(|proxy| info!("Relay proxy for other apps on {}", proxy.addr()))
+                    .inspect_err(|e| {
+                        error!("Other apps can't use the relays: relay_proxy port {port}: {e}");
+                    })
+                    .ok()
+            }
+            None => None,
+        };
         let policy_mdns = mdns_lookup.clone();
 
         // ── Components ───────────────────────────────────────
@@ -399,6 +420,9 @@ impl VpnNode {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let routed_ranges = registry.routed_ranges();
+            if let Err(e) = crate::tun::protect_dns_route(&tun_name) {
+                warn!("The local network could redirect DNS queries: {e:#}");
+            }
             if !routed_ranges.is_empty() {
                 crate::tun::add_os_routes(&tun_name, &routed_ranges)
                     .context("Failed to add OS routes for the accepted router ranges")?;
@@ -449,6 +473,8 @@ impl VpnNode {
             policy,
             networks,
             config_dir: config_dir.to_path_buf(),
+            _relay_server: relay_server,
+            _relay_proxy: relay_proxy,
         })
     }
 

@@ -57,6 +57,13 @@ enum Command {
     /// Show node information
     Info,
 
+    /// Print the public key of this node's hidden relay
+    ///
+    /// Put it into `hidden_relays` in the network YAML, together with the
+    /// relay's public addresses.  The relay itself is enabled with the `relay:`
+    /// section in config.yaml.  Must run as root.
+    RelayKey,
+
     /// Firewall policy
     Firewall {
         #[command(subcommand)]
@@ -324,6 +331,12 @@ async fn run(command: Command, config_dir: &Path) -> Result<()> {
     match command {
         Command::Serve => commands::serve::run(config_dir).await,
         Command::Info => commands::info::run(config_dir).await,
+        Command::RelayKey => {
+            let state_dir = peerlan::config::state_dir(config_dir);
+            let key = peerlan::hidden_relay::load_or_create_key(&state_dir)?;
+            println!("{}", key.public().to_base64());
+            Ok(())
+        }
         Command::Firewall { command } => {
             policy::run(config_dir, policy::Document::Firewall, command).await
         }

@@ -8,6 +8,7 @@ pub mod dns_config;
 pub mod firewall;
 mod fragment;
 pub mod fsutil;
+pub mod hidden_relay;
 mod icmpv6;
 pub mod keys;
 pub mod localhost_proxy;

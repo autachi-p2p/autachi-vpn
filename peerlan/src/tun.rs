@@ -830,6 +830,14 @@ pub fn add_os_routes(tun_name: &str, ranges: &[crate::ports::Ipv6Range]) -> Resu
     Ok(())
 }
 
+/// Adds a route for exactly the DNS server's address.  The local network can
+/// announce routes, too (IPv6 router advertisements), and the most specific
+/// one wins: an announced `200::/64` would beat the tunnel's `200::/8` and send
+/// all DNS queries to the attacker.  Nothing is more specific than a /128.
+pub fn protect_dns_route(tun_name: &str) -> Result<()> {
+    change_os_route(true, tun_name, &format!("{MAGIC_DNS_IPV6}/128"))
+}
+
 /// Removes OS-level routes for accepted router ranges that are no longer
 /// configured. Missing routes are not an error: removing a range twice or
 /// after the TUN disappeared is harmless.
@@ -848,7 +856,11 @@ pub fn remove_os_routes(tun_name: &str, ranges: &[crate::ports::Ipv6Range]) -> R
 #[cfg(target_os = "linux")]
 fn change_os_route(add: bool, tun_name: &str, spec: &str) -> Result<()> {
     let action = if add { "replace" } else { "del" };
-    crate::command::run("ip", &["-6", "route", action, spec, "dev", tun_name])
+    // The metric decides between equally specific routes; the lowest wins.
+    crate::command::run(
+        "ip",
+        &["-6", "route", action, spec, "dev", tun_name, "metric", "1"],
+    )
 }
 
 #[cfg(target_os = "macos")]

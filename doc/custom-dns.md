@@ -10,7 +10,7 @@ is in [Networking details](networking.md); how the OS routes DNS queries is in
 
 ```text
 root grant (self-signed; network name + DNS domain; optionally offline)
-    └── signing grant (root-signed; signing key, seeds, open, validity)
+    └── signing grant (root-signed; signing key, seeds, relays, open, validity)
             ├── members snapshot (signed by the signing key)
             └── DNS entries snapshot (signed by the signing key)
 ```
@@ -20,9 +20,9 @@ outside state. The signing key signs both snapshots. Each
 snapshot embeds the signing grant, which embeds the root, so it is
 self-contained up to the trusted root.
 
-- The signing grant carries the signing key, seed list, open flag and
-  validity. Changing seeds or the open flag requires a new root-signed signing
-  grant; a newer `created_at` wins over higher snapshot versions and may reset
+- The signing grant carries the signing key, seed list, relays (`n0` and
+  `relay_sets`), open flag and validity. Changing seeds, relays or the open flag
+  requires a new root-signed signing grant; a newer `created_at` wins over higher snapshot versions and may reset
   the members/DNS version sequences.
 - Members and DNS versions are independent. Equal versions with different
   bytes are rejected.
@@ -103,6 +103,10 @@ relay_sets:
       - url: https://relay2.example.com
         token: optional-token
     data_over_relay: false
+  - hidden_relays:
+      - host: relay3.example.com:7341
+        key: <output of `peerlan relay-key` on the relay>
+    data_over_relay: true
 dns:
   - name: server.mymesh.peerlan
     value: <endpoint-id-z32>
@@ -118,8 +122,10 @@ members:
 - Every member needs a description.
 - `n0` is required: `true` makes the members reachable via n0's public relays
   and DNS (iroh.link), which then learn their endpoint IDs and addresses.
-  `relay_sets` lists custom relays; their tokens are part of the signed
-  snapshot and visible to every node that receives it. A network needs
+  `relay_sets` lists custom relays; their tokens are part of the
+  signing grant and visible to every node that receives it. `hidden_relays` are
+  served by PeerLAN nodes, see [Hidden relays](hidden-relay.md); a set has
+  either `relays` or `hidden_relays`, not both. A network needs
   `n0: true` or at least one relay set, otherwise it is unreachable and
   rejected on import and sync. n0's own relays may not appear in
   `relay_sets`.
@@ -200,8 +206,21 @@ peerlan network import network.yaml
 
 Import signs with the signing key already in daemon state. `--signing <file>`
 uses an external signing file for this import without storing it. The signing
-grant must have the same network name and the same set of seed endpoints as
-`network.yaml` (order does not matter); the `open` flag must match as well.
+grant must have the same network name, seeds (order does not matter), relays and
+`open` flag as `network.yaml`.
+
+To change seeds, relays or the `open` flag, edit `network.yaml`, create a new
+signing grant with the root key and import again:
+
+```bash
+peerlan network key generate signing network.yaml   # --root <file> if it's offline
+peerlan network import network.yaml
+```
+
+Nodes receive the new grant through the relays they already know. So when you
+replace a relay, first add the new one, and only remove the old one after all
+nodes have synced. A relay whose IP address changes needs no new grant if its
+`host` is a DNS name.
 
 Import only stores the signed state. A running node keeps it in sync
 automatically; there is no post-import one-shot sync. The

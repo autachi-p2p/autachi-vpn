@@ -1,6 +1,7 @@
 //! How a network's members reach each other: n0 and/or custom relay sets.
 //!
-//! Part of the signed DNS snapshot, so every member uses the same relays.
+//! Part of the root-signed signing grant, so every member uses the same relays
+//! and a stolen signing key can't redirect the members to other ones.
 //! Example network YAML:
 //!
 //! ```yaml
@@ -11,14 +12,23 @@
 //!       - url: https://relay2.example.com
 //!         token: secret
 //!     data_over_relay: true
+//!   - hidden_relays:
+//!       - host: ["relay3.example.com:7341", "203.0.113.5:7341"]
+//!         key: <output of `peerlan relay-key` on the relay>
 //! ```
 
-use super::{Networks, ZoneState};
+use super::entries::normalize_dns_name;
+use super::{NetworkSelector, Networks, ZoneState};
+use crate::one_or_many::OneOrMany;
 use anyhow::{Context, Result, bail};
 use iroh::{EndpointId, RelayConfig, RelayUrl};
 use iroh_relay::RelayQuicConfig;
+use iroh_utils::hidden_relay::keys::RelayPublicKey;
+use iroh_utils::hidden_relay::proxy::HiddenRelayProxyTarget;
+use iroh_utils::hidden_relay::{HiddenRelay, RelayId};
 use iroh_utils::{RelayPool, RelaySetSpec, TargetSets};
 use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Weak};
 
 /// One relay of a [`NetworkRelaySet`].
@@ -31,12 +41,33 @@ pub struct NetworkRelay {
     pub token: Option<String>,
 }
 
+/// A hidden relay of a [`NetworkRelaySet`], served by a PeerLAN node (see
+/// doc/hidden-relay.md).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkHiddenRelay {
+    /// One or several public DNS names or IP addresses of the relay, each with
+    /// its port.
+    pub host: OneOrMany,
+    /// The relay's public key.
+    pub key: String,
+}
+
+impl NetworkHiddenRelay {
+    fn public_key(&self) -> Result<RelayPublicKey> {
+        RelayPublicKey::from_base64(&self.key).context("run `peerlan relay-key` on the relay")
+    }
+}
+
 /// A custom relay set of a network.  Its relays only learn about members of
 /// the networks listing the set.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkRelaySet {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relays: Vec<NetworkRelay>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_relays: Vec<NetworkHiddenRelay>,
     /// Whether tunneled traffic may flow through the relays when no direct
     /// path exists (otherwise they are only used for hole punching).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -59,6 +90,12 @@ pub struct NetworkRelays {
 }
 
 impl NetworkRelays {
+    /// Only n0.
+    pub const N0: Self = Self {
+        n0: true,
+        relay_sets: Vec::new(),
+    };
+
     /// Validates and canonicalizes the relays (URLs as parsed by iroh).
     pub fn normalize(self) -> Result<Self> {
         if !self.n0 && self.relay_sets.is_empty() {
@@ -96,7 +133,18 @@ impl NetworkRelays {
                     })
                 })
                 .collect();
-            Arc::new(RelaySetSpec::relay_only(relays, set.data_over_relay))
+            let hidden_relays = set
+                .hidden_relays
+                .iter()
+                .filter_map(|relay| {
+                    let key = Arc::new(relay.public_key().ok()?);
+                    Some(HiddenRelay::new(key, relay.host.0.clone()))
+                })
+                .collect();
+            Arc::new(RelaySetSpec {
+                hidden_relays,
+                ..RelaySetSpec::relay_only(relays, set.data_over_relay)
+            })
         });
         n0.into_iter().chain(custom).collect()
     }
@@ -121,7 +169,7 @@ impl ZoneState {
     /// The relay sets of a usable network.
     fn relay_specs(&self) -> Vec<Arc<RelaySetSpec>> {
         if self.is_usable() {
-            self.entries.payload.relays.specs()
+            self.entries.signing.policy.relays.specs()
         } else {
             Vec::new()
         }
@@ -134,6 +182,53 @@ impl Networks {
     pub fn attach_relay_pool(&self, pool: RelayPool) {
         let _ = self.relay_pool.set(pool);
         self.refresh_relays();
+    }
+
+    /// Tells the networks that this node itself serves the hidden relay `id` on
+    /// `port`.  The node then uses it through the loopback interface: its own
+    /// public address often doesn't work from inside.
+    pub fn set_own_relay(&self, id: RelayId, port: u16) {
+        let _ = self.own_relay.set((id, port));
+    }
+
+    /// The relay sets of a network.
+    fn relay_specs(&self, state: &ZoneState) -> Vec<Arc<RelaySetSpec>> {
+        let mut specs = state.relay_specs();
+        if let Some((id, port)) = self.own_relay.get() {
+            let loopback = format!("127.0.0.1:{port}");
+            for spec in &mut specs {
+                if spec.hidden_relays.iter().any(|relay| relay.id() == *id) {
+                    for relay in &mut Arc::make_mut(spec).hidden_relays {
+                        if relay.id() == *id {
+                            relay.set_hosts(vec![loopback.clone()]);
+                        }
+                    }
+                }
+            }
+        }
+        specs
+    }
+
+    /// The hidden relays of the network `name` for other apps on this device.
+    /// Empty if this node doesn't belong to such a network.
+    pub(crate) fn relays_for_apps(&self, name: &str) -> Vec<HiddenRelayProxyTarget> {
+        let zone = NetworkSelector::parse(name)
+            .ok()
+            .and_then(|selector| self.zone_for_selector(&selector));
+        let specs = zone.map(|zone| zone.snapshot().relay_specs());
+        let mut relays: Vec<HiddenRelayProxyTarget> = Vec::new();
+        for spec in specs.unwrap_or_default() {
+            for relay in &spec.hidden_relays {
+                match relays.iter_mut().find(|known| known.id == relay.id()) {
+                    Some(known) => known.data_over_relay |= spec.data_over_relay,
+                    None => relays.push(HiddenRelayProxyTarget {
+                        id: relay.id(),
+                        data_over_relay: spec.data_over_relay,
+                    }),
+                }
+            }
+        }
+        relays
     }
 
     /// The per-peer relay sets for [`RelayPool`]: a peer is reached through
@@ -151,7 +246,7 @@ impl Networks {
         let specs = self
             .zones()
             .iter()
-            .flat_map(|zone| zone.snapshot().relay_specs())
+            .flat_map(|zone| self.relay_specs(&zone.snapshot()))
             .collect();
         pool.set_sets(specs);
         pool.targets_changed();
@@ -177,14 +272,20 @@ impl TargetSets for NetworkTargets {
             .iter()
             .map(|zone| zone.snapshot())
             .filter(|state| state.lists_peer(target))
-            .flat_map(|state| state.relay_specs())
+            .flat_map(|state| networks.relay_specs(&state))
             .collect()
     }
 }
 
 fn normalize_set(set: NetworkRelaySet) -> Result<NetworkRelaySet> {
-    if set.relays.is_empty() {
+    if set.relays.is_empty() && set.hidden_relays.is_empty() {
         bail!("relay set has no relays");
+    }
+    // A member whose home relay is a public one exposes the set's members to
+    // its operator, so hidden relays in the same set would protect nothing.
+    // Separate sets give the same fallback.
+    if !set.relays.is_empty() && !set.hidden_relays.is_empty() {
+        bail!("a relay set has either relays or hidden_relays, not both");
     }
     let mut relays: Vec<NetworkRelay> = Vec::with_capacity(set.relays.len());
     for relay in set.relays {
@@ -194,7 +295,57 @@ fn normalize_set(set: NetworkRelaySet) -> Result<NetworkRelaySet> {
         }
         relays.push(relay);
     }
-    Ok(NetworkRelaySet { relays, ..set })
+    let mut hidden_relays: Vec<NetworkHiddenRelay> = Vec::with_capacity(set.hidden_relays.len());
+    for relay in set.hidden_relays {
+        let relay = normalize_hidden_relay(relay)?;
+        if hidden_relays.iter().any(|known| known.key == relay.key) {
+            bail!("hidden relay {} is listed twice", relay.host.0.join(", "));
+        }
+        hidden_relays.push(relay);
+    }
+    Ok(NetworkRelaySet {
+        relays,
+        hidden_relays,
+        data_over_relay: set.data_over_relay,
+    })
+}
+
+fn normalize_hidden_relay(relay: NetworkHiddenRelay) -> Result<NetworkHiddenRelay> {
+    let hosts = relay
+        .host
+        .iter()
+        .map(|host| normalize_relay_host(host).with_context(|| format!("invalid host {host:?}")))
+        .collect::<Result<Vec<_>>>()?;
+    if hosts.is_empty() {
+        bail!("hidden relay has no host");
+    }
+    let key = relay.public_key()?.to_base64();
+    Ok(NetworkHiddenRelay {
+        host: hosts.into(),
+        key,
+    })
+}
+
+/// `host:port` or `[IPv6]:port`, with the DNS name in canonical form.
+fn normalize_relay_host(host: &str) -> Result<String> {
+    let host = host.trim();
+    if let Ok(addr) = host.parse::<SocketAddr>() {
+        if addr.port() == 0 {
+            bail!("port must not be 0");
+        }
+        return Ok(addr.to_string());
+    }
+    if host.parse::<IpAddr>().is_ok() {
+        bail!("port is missing");
+    }
+    let Some((name, port)) = host.rsplit_once(':') else {
+        bail!("port is missing");
+    };
+    let port: u16 = port.parse().context("invalid port")?;
+    if port == 0 {
+        bail!("port must not be 0");
+    }
+    Ok(format!("{}:{port}", normalize_dns_name(name, false)?))
 }
 
 fn normalize_relay(relay: NetworkRelay) -> Result<NetworkRelay> {
@@ -227,6 +378,7 @@ fn is_n0_relay(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iroh_utils::hidden_relay::keys::RelaySecretKey;
 
     fn relays(yaml: &str) -> Result<NetworkRelays> {
         yaml_serde::from_str::<NetworkRelays>(yaml)?.normalize()
@@ -244,6 +396,10 @@ mod tests {
                 None,
             ),
             ("n0: true\nrelay_sets:\n  - relays: []\n", Some("no relays")),
+            (
+                "n0: false\nrelay_sets:\n  - relays:\n      - url: https://r.example.com\n    hidden_relays:\n      - host: r.example.com:7341\n        key: AAAA\n",
+                Some("not both"),
+            ),
             (
                 "n0: true\nrelay_sets:\n  - relays:\n      - url: https://euc1-1.relay.n0.iroh.link\n",
                 Some("n0 relay"),
@@ -267,6 +423,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hidden_relays() {
+        let key = RelaySecretKey::generate().public().to_base64();
+        let hosts = [
+            // (host, normalized or None if invalid)
+            ("Relay.example.com:7341", Some("relay.example.com:7341")),
+            ("203.0.113.5:7341", Some("203.0.113.5:7341")),
+            ("[2001:db8::1]:443", Some("[2001:db8::1]:443")),
+            ("relay.example.com", None),
+            ("203.0.113.5", None),
+            ("2001:db8::1", None),
+            ("203.0.113.5:0", None),
+            ("relay.example.com:0", None),
+            ("relay.example.com:x", None),
+            ("", None),
+        ];
+        for (host, expected) in hosts {
+            let yaml = format!(
+                "n0: false\nrelay_sets:\n  - hidden_relays:\n      - host: \"{host}\"\n        key: {key}\n"
+            );
+            let result = relays(&yaml);
+            let Some(expected) = expected else {
+                assert!(result.is_err(), "{host}");
+                continue;
+            };
+            let relays = result.unwrap();
+            assert_eq!(relays.relay_sets[0].hidden_relays[0].host.0, [expected]);
+            assert_eq!(relays.specs()[0].hidden_relays.len(), 1);
+        }
+        let bad_key = "n0: false\nrelay_sets:\n  - hidden_relays:\n      - host: a.example:7341\n        key: AAAA\n";
+        assert!(relays(bad_key).is_err());
     }
 
     #[test]

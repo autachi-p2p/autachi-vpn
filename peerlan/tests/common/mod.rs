@@ -19,8 +19,8 @@ use peerlan::access::{AccessControl, FirewallRule, NetworkSelection};
 use peerlan::firewall::{ConnectionTracker, FiveTuple};
 use peerlan::mapping::Registry;
 use peerlan::networks::{
-    EndpointEntry, EntriesJws, Fingerprint, GrantSecretKey, MembersJws, NetworkSelector, Networks,
-    RootGrant, SigningGrant,
+    EndpointEntry, EntriesJws, Fingerprint, GrantPolicy, GrantSecretKey, MembersJws, NetworkRelays,
+    NetworkSelector, Networks, RootGrant, SigningGrant,
 };
 use peerlan::packet::{OutboundPacket, Packet};
 use peerlan::ports::LocalhostPorts;
@@ -65,21 +65,13 @@ pub async fn make_bundle(open: bool, members: &[EndpointId], seeds: &[EndpointId
         &root,
         &root_key,
         &signing_key,
-        &seeds,
-        open,
+        &GrantPolicy::new(&seeds, open, NetworkRelays::N0),
         now,
         None,
         None,
     )
     .unwrap();
-    let entries = EntriesJws::sign(
-        "n0: true\nrecords: []\n",
-        now,
-        &root,
-        &signing,
-        &signing_key,
-    )
-    .unwrap();
+    let entries = EntriesJws::sign("records: []\n", now, &root, &signing, &signing_key).unwrap();
     let members: String = members
         .iter()
         .map(|endpoint| {

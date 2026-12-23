@@ -203,7 +203,12 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
         // the kernel hands packets for them to peerlan (which forwards them to
         // the router peer).
         let ipv6 = NEIPv6Settings(addresses: [nodeIpv6], networkPrefixLengths: [128])
-        var v6Routes = [NEIPv6Route(destinationAddress: "0200::", networkPrefixLength: 8)]
+        var v6Routes = [
+            NEIPv6Route(destinationAddress: "0200::", networkPrefixLength: 8),
+            // The Wi-Fi can announce routes that are more specific than the /8
+            // and redirect DNS queries, but nothing beats a /128.
+            NEIPv6Route(destinationAddress: "0200::53", networkPrefixLength: 128),
+        ]
         if let node = node,
            let routedRanges = try? node.routedRanges(routesYaml: configDocument("routes")) {
             for range in routedRanges {

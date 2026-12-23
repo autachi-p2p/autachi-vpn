@@ -12,6 +12,7 @@ virtual networks for access-rights management. Connect to other computers as if 
 - **Decentralized** — care was taken to not depend on third-party services as much as possible and to allow easily self-hostable alternatives.
   Only an Iroh relay must exist.
   You can use the n0 provided default relay or self-host your own.
+  PeerLAN can even serve a [hidden relay](doc/hidden-relay.md), which only responds to your network's members and is invisible to everyone else.
   Apart from that, member management and DNS entry management is decentralized and synchronized directly between the peers.
   Updates can be triggered from any seed or server member.
   There is no central coordinator and everything is designed to be redundant.
@@ -38,7 +39,7 @@ virtual networks for access-rights management. Connect to other computers as if 
 - **Encrypted transport** — iroh QUIC with node-ID authentication and
   end-to-end encryption; hole punching for NAT traversal.
 - **Discovery** — mDNS on the LAN, plus per network n0 DNS/relays and/or
-  custom relay sets. A peer is only looked up through the relays of its own
+  custom relay sets (normal or hidden relays). A peer is only looked up through the relays of its own
   networks, so a network without n0 stays fully private.
 - **Router role** — forward selected IPv6 ranges for members of selected
   networks.

@@ -9,6 +9,7 @@
 
 use crate::access::{FirewallRule, NetworkSelection, collect_localhost_ports};
 use crate::dns::{DnsUpstream, default_base_resolver, parse_base_resolver_entry};
+use crate::hidden_relay::RelayServerConfig;
 use crate::networks::NetworkSelector;
 pub use crate::one_or_many::OneOrMany;
 use crate::one_or_many::Scalar;
@@ -299,6 +300,11 @@ pub struct VpnEndpointConfig {
     /// the `dns_upstreams` hostnames, replacing the system resolver.  Defaults
     /// to Quad9/Google/Cloudflare (IPv4 + IPv6) via DoH with UDP fallback.
     pub base_resolver: Vec<DnsUpstream>,
+    /// Whether this node serves a hidden relay.
+    pub relay: Option<RelayServerConfig>,
+    /// Localhost UDP port where other apps can use the networks' hidden
+    /// relays, if enabled.
+    pub relay_proxy_port: Option<u16>,
 }
 
 // ── Helpers ──────────────────────────────────────────────────────
@@ -599,6 +605,32 @@ pub struct VpnConfig {
     /// Quad9, Google and Cloudflare (IPv4 + IPv6) via DoH with UDP fallback.
     #[serde(default)]
     pub base_resolver: Vec<String>,
+    /// Serves a hidden relay for the members of the networks this node has a
+    /// members list of (see doc/hidden-relay.md).
+    #[serde(default)]
+    pub relay: Option<RelayServerYaml>,
+    /// Lets other apps on this device use the hidden relays of this node's
+    /// networks (see doc/hidden-relay.md).
+    #[serde(default)]
+    pub relay_proxy: Option<RelayProxyYaml>,
+}
+
+/// The `relay:` section of the endpoint config.  Nothing has a default: a
+/// well-known port would be an obvious target, and which networks may use the
+/// relay must be a deliberate choice.
+#[derive(Debug, Deserialize)]
+pub struct RelayServerYaml {
+    /// UDP port; must be reachable from the Internet.
+    pub port: u16,
+    /// Whose members may use the relay.
+    pub networks: NetworkSelectionSpec,
+}
+
+/// The `relay_proxy:` section of the endpoint config.
+#[derive(Debug, Deserialize)]
+pub struct RelayProxyYaml {
+    /// UDP port on 127.0.0.1.
+    pub port: u16,
 }
 
 /// Top-level firewall document.
@@ -686,6 +718,18 @@ pub fn parse_endpoint_config(contents: &str) -> Result<Parsed<VpnEndpointConfig>
             .collect::<Result<Vec<_>>>()?
     };
 
+    let relay = match config.relay {
+        Some(relay) if relay.port == 0 => anyhow::bail!("relay.port must not be 0"),
+        Some(relay) => Some(RelayServerConfig {
+            port: relay.port,
+            networks: relay.networks.0,
+        }),
+        None => None,
+    };
+    let relay_proxy_port = config.relay_proxy.map(|proxy| proxy.port);
+    if relay_proxy_port == Some(0) {
+        anyhow::bail!("relay_proxy.port must not be 0");
+    }
     Ok(Parsed {
         value: VpnEndpointConfig {
             mdns: config.mdns,
@@ -693,6 +737,8 @@ pub fn parse_endpoint_config(contents: &str) -> Result<Parsed<VpnEndpointConfig>
             forwarded_port: config.forwarded_port,
             dns_upstreams,
             base_resolver,
+            relay,
+            relay_proxy_port,
         },
         warnings,
     })
@@ -763,6 +809,38 @@ mod tests {
 
     fn root_id(byte: u8) -> String {
         format!("{byte:02x}").repeat(32)
+    }
+
+    #[test]
+    fn relay_needs_port_and_networks() {
+        let relay = |yaml| parse_endpoint_config(yaml).map(|parsed| parsed.value.relay);
+        assert_eq!(relay("mdns: true\n").unwrap(), None);
+        let expected = RelayServerConfig {
+            port: 7341,
+            networks: NetworkSelection::All,
+        };
+        assert_eq!(
+            relay("relay:\n  port: 7341\n  networks: all\n").unwrap(),
+            Some(expected)
+        );
+        for yaml in [
+            "relay: {}\n",
+            "relay:\n  port: 7341\n",
+            "relay:\n  networks: all\n",
+            "relay:\n  port: 0\n  networks: all\n",
+        ] {
+            assert!(relay(yaml).is_err(), "{yaml}");
+        }
+    }
+
+    #[test]
+    fn relay_proxy_needs_a_port() {
+        let port = |yaml| parse_endpoint_config(yaml).map(|parsed| parsed.value.relay_proxy_port);
+        assert_eq!(port("mdns: true\n").unwrap(), None);
+        assert_eq!(port("relay_proxy:\n  port: 7342\n").unwrap(), Some(7342));
+        for yaml in ["relay_proxy: {}\n", "relay_proxy:\n  port: 0\n"] {
+            assert!(port(yaml).is_err(), "{yaml}");
+        }
     }
 
     // ── Port parsing ──────────────────────────────────────────

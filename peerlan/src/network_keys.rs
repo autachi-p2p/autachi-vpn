@@ -190,7 +190,7 @@ pub(crate) fn generate_signing(
     let now = time::OffsetDateTime::now_utc();
     let not_after = (valid_days > 0).then(|| now + time::Duration::days(valid_days));
     let signing_file =
-        SigningKeyFile::generate(&root.file, &config.seeds, config.open, now, None, not_after)?;
+        SigningKeyFile::generate(&root.file, &config.policy(), now, None, not_after)?;
     write_private(
         &network_signing_key_file(config_dir, &config.domain),
         signing_file.to_json_pretty()?,

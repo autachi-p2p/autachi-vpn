@@ -3,7 +3,7 @@
 
 use super::GrantSecretKey;
 use super::entries::{DnsRecord, EntriesJws};
-use super::grant::{EndpointEntry, SigningGrant, normalize_network_name};
+use super::grant::{EndpointEntry, GrantPolicy, SigningGrant, normalize_network_name};
 use super::members::MembersJws;
 use super::relays::{NetworkRelaySet, NetworkRelays};
 use super::store::ZoneState;
@@ -36,31 +36,36 @@ impl NetworkConfig {
     pub fn from_yaml(yaml: &str) -> Result<Self> {
         let config: Self = yaml_serde::from_str(yaml).context("failed to parse network YAML")?;
         let domain = normalize_network_name(&config.domain)?;
-        let seeds = super::grant::normalize_entries(config.seeds, "seed")?;
-        if seeds.is_empty() {
-            bail!("network YAML must list at least one seed");
-        }
         let members = super::grant::normalize_entries(config.members, "member")?;
-        let relays = NetworkRelays {
-            n0: config.n0,
-            relay_sets: config.relay_sets,
+        let policy = GrantPolicy {
+            seeds: config.seeds,
+            open: config.open,
+            relays: NetworkRelays {
+                n0: config.n0,
+                relay_sets: config.relay_sets,
+            },
         }
         .normalize()?;
         Ok(Self {
             domain,
-            seeds,
-            n0: relays.n0,
-            relay_sets: relays.relay_sets,
+            open: policy.open,
+            seeds: policy.seeds,
+            n0: policy.relays.n0,
+            relay_sets: policy.relays.relay_sets,
+            dns: config.dns,
             members,
-            ..config
         })
     }
 
-    /// The network's relays.
-    pub fn relays(&self) -> NetworkRelays {
-        NetworkRelays {
-            n0: self.n0,
-            relay_sets: self.relay_sets.clone(),
+    /// The part that goes into the root-signed signing grant.
+    pub fn policy(&self) -> GrantPolicy {
+        GrantPolicy {
+            seeds: self.seeds.clone(),
+            open: self.open,
+            relays: NetworkRelays {
+                n0: self.n0,
+                relay_sets: self.relay_sets.clone(),
+            },
         }
     }
 
@@ -82,16 +87,19 @@ impl NetworkConfig {
                 .cmp(&b.description)
                 .then_with(|| a.endpoint.cmp(&b.endpoint))
         });
-        let mut seeds = state.entries.signing.payload.seeds.clone();
+        let GrantPolicy {
+            mut seeds,
+            open,
+            relays,
+        } = state.entries.signing.policy.clone();
         seeds.sort_by(|a, b| {
             a.description
                 .cmp(&b.description)
                 .then_with(|| a.endpoint.cmp(&b.endpoint))
         });
-        let relays = state.entries.payload.relays.clone();
         Ok(Self {
             domain: state.root.scope.name.clone(),
-            open: state.is_open(),
+            open,
             seeds,
             n0: relays.n0,
             relay_sets: relays.relay_sets,
@@ -109,24 +117,28 @@ impl NetworkConfig {
                 signing.root.scope.name
             );
         }
-        if signing.open != self.open {
-            bail!("network YAML open flag does not match the signing grant");
-        }
-        let config_seeds: BTreeSet<_> =
-            super::grant::normalize_entries(self.seeds.clone(), "seed")?
-                .into_iter()
-                .map(|seed| (seed.endpoint, seed.description))
-                .collect();
-        let grant_seeds: BTreeSet<_> = signing
-            .payload
-            .seeds
-            .iter()
-            .map(|seed| (seed.endpoint.clone(), seed.description.clone()))
-            .collect();
-        if config_seeds != grant_seeds {
-            bail!("network YAML seeds (endpoint and description) do not match the signing grant");
-        }
-        Ok(())
+        let policy = self.policy().normalize()?;
+        let seeds = |policy: &GrantPolicy| -> BTreeSet<_> {
+            policy
+                .seeds
+                .iter()
+                .map(|seed| (seed.endpoint.clone(), seed.description.clone()))
+                .collect()
+        };
+        let differs = if policy.open != signing.policy.open {
+            "open flag"
+        } else if policy.relays != signing.policy.relays {
+            "relays (n0 and relay_sets)"
+        } else if seeds(&policy) != seeds(&signing.policy) {
+            "seeds (endpoint and description)"
+        } else {
+            return Ok(());
+        };
+        bail!(
+            "network YAML and signing grant have different {differs}; to change them, create a \
+             new signing grant with the root key: `peerlan network key generate signing \
+             <network.yaml>`"
+        )
     }
 
     /// Verifies the editable config against the signing grant and signs the
@@ -139,14 +151,8 @@ impl NetworkConfig {
     ) -> Result<(EntriesJws, MembersJws)> {
         self.verify(signing)?;
         let root = &signing.root;
-        let entries = EntriesJws::sign_records(
-            self.dns.clone(),
-            self.relays(),
-            version,
-            root,
-            signing,
-            signing_key,
-        )?;
+        let entries =
+            EntriesJws::sign_records(self.dns.clone(), version, root, signing, signing_key)?;
         let members =
             MembersJws::sign_entries(self.members.clone(), version, signing, signing_key)?;
         Ok((entries, members))
@@ -231,8 +237,7 @@ mod tests {
             &root,
             &root_key,
             &signing_key,
-            &[a.clone(), b.clone()],
-            false,
+            &GrantPolicy::new(&[a.clone(), b.clone()], false, NetworkRelays::N0),
             OffsetDateTime::now_utc(),
             None,
             None,
@@ -272,8 +277,7 @@ mod tests {
             &root,
             &root_key,
             &signing_key,
-            &[seed(33)],
-            false,
+            &GrantPolicy::new(&[seed(33)], false, NetworkRelays::N0),
             OffsetDateTime::now_utc(),
             None,
             None,
@@ -317,75 +321,73 @@ mod tests {
     }
 
     #[test]
-    fn seed_descriptions_must_match_the_signing_grant() {
+    fn the_signing_key_cannot_change_the_policy() {
         let root_key = GrantSecretKey::generate();
         let signing_key = GrantSecretKey::generate();
         let root = RootGrant::generate("example.peerlan", None, None, &root_key).unwrap();
-        let granted_seed = EndpointEntry {
-            endpoint: seed(23).endpoint,
-            description: "Original description".into(),
-        };
-        let signing = SigningGrant::sign(
-            &root,
-            &root_key,
-            &signing_key,
-            std::slice::from_ref(&granted_seed),
-            false,
-            OffsetDateTime::now_utc(),
-            None,
-            None,
-        )
-        .unwrap();
         let config = NetworkConfig {
             domain: "example.peerlan".into(),
             open: false,
-            seeds: vec![EndpointEntry {
-                endpoint: granted_seed.endpoint,
-                description: "Changed description".into(),
-            }],
+            seeds: vec![seed(3)],
             n0: true,
             relay_sets: vec![],
             dns: vec![],
             members: vec![],
         };
-        let error = config.verify(&signing).unwrap_err();
-        assert!(error.to_string().contains("description"));
-    }
+        let now = OffsetDateTime::now_utc();
+        let signing = SigningGrant::sign(
+            &root,
+            &root_key,
+            &signing_key,
+            &config.policy(),
+            now,
+            None,
+            None,
+        )
+        .unwrap();
+        let sign = |config: &NetworkConfig| config.sign(&signing, &signing_key, now);
+        let (entries, _) = sign(&config).unwrap();
+        assert_eq!(entries.signing.policy, config.policy());
 
-    #[test]
-    fn seeds_must_match_the_signing_grant() {
-        let root_key = GrantSecretKey::generate();
-        let signing_key = GrantSecretKey::generate();
-        let root = RootGrant::generate("example.peerlan", None, None, &root_key).unwrap();
-        let granted_seed = seed(3);
-        let config_seed = seed(4);
-        let signing = SigningGrant::sign(
-            &root,
-            &root_key,
-            &signing_key,
-            &[granted_seed],
-            false,
-            OffsetDateTime::now_utc(),
-            None,
-            None,
-        )
-        .unwrap();
-        let config = NetworkConfig {
-            domain: "example.peerlan".into(),
-            open: false,
-            seeds: vec![config_seed],
-            n0: true,
-            relay_sets: vec![],
-            dns: vec![],
-            members: vec![],
+        let relay_sets = "- relays:\n    - url: https://r.example.com\n";
+        let described = EndpointEntry {
+            description: "other".into(),
+            ..seed(3)
         };
-        let error = config
-            .sign(&signing, &signing_key, OffsetDateTime::now_utc())
-            .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("seeds (endpoint and description) do not match")
-        );
+        // (changed config, expected error)
+        let cases = [
+            (
+                NetworkConfig {
+                    open: true,
+                    ..config.clone()
+                },
+                "different open flag",
+            ),
+            (
+                NetworkConfig {
+                    relay_sets: yaml_serde::from_str(relay_sets).unwrap(),
+                    ..config.clone()
+                },
+                "different relays",
+            ),
+            (
+                NetworkConfig {
+                    seeds: vec![seed(4)],
+                    ..config.clone()
+                },
+                "different seeds",
+            ),
+            (
+                NetworkConfig {
+                    seeds: vec![described],
+                    ..config.clone()
+                },
+                "different seeds",
+            ),
+        ];
+        for (config, expected) in cases {
+            let error = sign(&config).unwrap_err().to_string();
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
     }
 }

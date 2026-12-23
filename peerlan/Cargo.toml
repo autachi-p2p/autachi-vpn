@@ -11,6 +11,9 @@ iroh = { workspace = true, features = ["unstable-custom-transports"] }
 iroh-relay.workspace = true
 iroh-utils = { path = "../../iroh-utils" }
 noq.workspace = true
+# Batched UDP I/O of the hidden relay (also used by iroh).
+noq-udp = "1.6"
+socket2 = "0.6"
 tun-rs.workspace = true
 
 # Sink/Stream adapters for tun-rs framed GSO/GRO I/O on Linux.

@@ -476,9 +476,10 @@ impl NetworkEvents {
 
     /// Notifies the protocol that the underlying network may have changed.
     ///
-    /// Mobile OSes don't expose route/interface monitoring to native code
-    /// (Android's netmon is a stub), so the app calls this on connectivity
-    /// events (WiFi↔cellular switch).  Recovery happens in two places:
+    /// On desktop the network watch calls this.  Mobile OSes don't expose
+    /// route/interface monitoring to native code (Android's netmon is a stub),
+    /// so there the app calls it on connectivity events (WiFi↔cellular
+    /// switch).  Recovery happens in two places:
     ///
     /// - The relay pool **re-establishes its sessions** (the old network's
     ///   sessions are dead) and invalidates the discovered public address via
@@ -581,7 +582,7 @@ impl VpnProtocol {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         tasks.push(self.spawn_sync_activity_watch());
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        tasks.push(self.spawn_standby_watchdog());
+        tasks.extend([self.spawn_standby_watchdog(), self.spawn_network_watch()]);
         if crate::env_switch("PEERLAN_CONNECTION_STATS") {
             tasks.push(self.spawn_connection_stats_logger());
         }
@@ -901,6 +902,17 @@ impl VpnProtocol {
                 async move { events.wakeup_check().await }
             },
         ))
+    }
+
+    /// Desktop: runs [`NetworkEvents::network_change`] when the device
+    /// switched networks.  On mobile the app calls it.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn spawn_network_watch(&self) -> AbortOnDropHandle<()> {
+        let events = self.events();
+        AbortOnDropHandle::new(iroh_utils::spawn_network_watch(move || {
+            let events = events.clone();
+            async move { events.network_change().await }
+        }))
     }
 
     // ── Send path ──────────────────────────────────────────────────

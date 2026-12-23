@@ -45,7 +45,7 @@ impl ZoneState {
     }
 
     pub fn is_open(&self) -> bool {
-        self.entries.signing.open
+        self.entries.signing.policy.open
     }
 
     pub fn is_full_state(&self) -> bool {
@@ -99,6 +99,21 @@ impl ZoneState {
                         .member_ids()
                         .is_ok_and(|ids| ids.contains(&endpoint))
             })
+    }
+
+    /// The seeds and listed members of a closed network, as long as the
+    /// network and its members snapshot are valid.  Empty for open networks.
+    pub fn listed_members(&self) -> BTreeSet<EndpointId> {
+        let mut listed = BTreeSet::new();
+        if self.is_usable() && !self.is_open() {
+            listed.extend(self.effective_seeds());
+            if let Some(members) = &self.members
+                && members.is_usable_now(&self.root)
+            {
+                listed.extend(members.member_ids().unwrap_or_default());
+            }
+        }
+        listed
     }
 
     /// Seeds plus every listed member, whether or not the members snapshot
@@ -156,7 +171,7 @@ impl ZoneState {
         {
             anyhow::bail!("members and DNS snapshots do not share the same signing grant");
         }
-        if entries.signing.open {
+        if entries.signing.policy.open {
             return Ok(());
         }
         let allowed = members.effective_member_ids()?;

@@ -2,7 +2,8 @@ use super::protocol::{Fetch, FetchResponse, SyncReject};
 use super::session::fetch_response;
 use super::*;
 use crate::networks::{
-    EndpointEntry, EntriesJws, GrantSecretKey, MembersJws, RootGrant, SigningGrant,
+    EndpointEntry, EntriesJws, GrantPolicy, GrantSecretKey, MembersJws, NetworkRelays, RootGrant,
+    SigningGrant,
 };
 use iroh::address_lookup::EndpointData;
 use iroh::address_lookup::memory::MemoryLookup;
@@ -53,7 +54,7 @@ impl TestNetwork {
     fn entries(&self, version: OffsetDateTime, servers: &[EndpointId]) -> EntriesJws {
         let domain = self.root.scope.domain.clone();
         let mut yaml = format!(
-            "n0: true\nrecords:\n  - name: {domain}\n    type: A\n    ttl: 60\n    value: 192.0.2.10\n"
+            "records:\n  - name: {domain}\n    type: A\n    ttl: 60\n    value: 192.0.2.10\n"
         );
         for (index, server) in servers.iter().enumerate() {
             yaml.push_str(&format!(
@@ -88,8 +89,7 @@ fn sign_grant(
         root,
         root_key,
         signing_key,
-        &seeds,
-        false,
+        &GrantPolicy::new(&seeds, false, NetworkRelays::N0),
         created_at,
         None,
         None,

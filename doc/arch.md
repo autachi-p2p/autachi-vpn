@@ -8,7 +8,8 @@ root-signed network domains, so unmodified applications can reach peers
 without public DNS, CAs or inbound port forwards.
 
 A network is a self-signed root key plus signed members and DNS snapshots.
-The root key signs a signing grant; the signing key signs both snapshots.
+The root key signs a signing grant (with the seeds and relays); the signing key
+signs both snapshots.
 Both keys live in daemon state by default; `--offline`/`--out` keep the root
 outside state for deployments that require that separation. The members list is distributed only to seeds and DNS-listed
 servers.
@@ -91,6 +92,8 @@ Each topic has one home; this file only gives the overview.
   firewall, router role, loopback proxy, transport and connection management.
 - [Root-signed networks](custom-dns.md) — trust chain, network names and DNS
   domains, `network.yaml`, CLI, members and DNS entries.
+- [Hidden relays](hidden-relay.md) — self-hosted relays that only members can
+  see, also for other iroh-based apps.
 - [Network sync](sync.md) — how snapshots reach every node.
 - [DNS setup and troubleshooting](dns-setup.md) — OS DNS configuration per
   platform and strict mode.
@@ -104,6 +107,7 @@ Paths:
 
 - `config/config.yaml` — transport/discovery config (operator-edited, restart required)
 - `state/secret.key` — node identity
+- `state/relay.key` — secret key of this node's hidden relay
 - `state/network/<network-name>/root.json` — root key and self-signed root grant (unless kept offline)
 - `state/network/<network-name>/signing.json` — signing key and root-signed signing grant
 - `state/network/<network-name>/sync.json` — trusted root snapshots
@@ -117,6 +121,17 @@ Paths:
 # Discovery (relays are configured per network, see custom-dns.md)
 mdns: true           # local discovery
 mtu: 1280
+
+# Optional: serve a hidden relay for the members of your networks, see
+# hidden-relay.md.
+relay:
+  port: 7341       # no default: pick your own
+  networks: all    # no default: all, or a list of networks
+
+# Optional: let other apps on this device use the hidden relays of your
+# networks, see hidden-relay.md.
+relay_proxy:
+  port: 7342       # UDP port on 127.0.0.1, no default
 
 # Optional strict DNS: forward queries outside trusted roots to these servers.
 dns_upstreams:

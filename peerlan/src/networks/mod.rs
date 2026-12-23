@@ -24,9 +24,9 @@ mod sync;
 
 pub use entries::{DnsRecord, EntriesJws, EntriesPayload, Lookup, RecordType};
 pub use grant::{
-    DomainScope, EndpointEntry, Fingerprint, NetworkSelector, PrivateJwk, PublicJwk, RootGrant,
-    RootKeyFile, SigningGrant, SigningKeyFile, format_time, normalize_name, normalize_network_name,
-    normalize_root_domain, parse_time, validate_dns_name,
+    DomainScope, EndpointEntry, Fingerprint, GrantPolicy, NetworkSelector, PrivateJwk, PublicJwk,
+    RootGrant, RootKeyFile, SigningGrant, SigningKeyFile, format_time, normalize_name,
+    normalize_network_name, normalize_root_domain, parse_time, validate_dns_name,
 };
 pub use grant_key::{GrantPublicKey, GrantSecretKey};
 pub use invite::Invite;
@@ -39,6 +39,7 @@ use store::to_unix;
 pub use store::{Zone, ZoneState};
 pub use sync::FetchedNetwork;
 
+use crate::access::NetworkSelection;
 use crate::mapping::Registry;
 use crate::policy::AlpnState;
 use anyhow::{Context, Result, bail};
@@ -87,6 +88,8 @@ pub struct Networks {
     sync_events: OnceLock<sync::SyncEventSender>,
     /// The node's relays; its sets follow the networks' relays.
     relay_pool: OnceLock<iroh_utils::RelayPool>,
+    /// The hidden relay this node serves and its port, if any.
+    own_relay: OnceLock<(iroh_utils::hidden_relay::RelayId, u16)>,
 }
 
 impl Networks {
@@ -130,6 +133,7 @@ impl Networks {
             alpns: OnceLock::new(),
             sync_events: OnceLock::new(),
             relay_pool: OnceLock::new(),
+            own_relay: OnceLock::new(),
         }))
     }
 
@@ -356,6 +360,49 @@ impl Networks {
     pub fn is_authorized_peer_in(&self, root: Fingerprint, endpoint: EndpointId) -> bool {
         self.zone(root)
             .is_some_and(|zone| zone.is_authorized_peer(endpoint))
+    }
+
+    /// The current members (and seeds) of each selected closed network.  Open
+    /// networks are left out: they accept anyone.
+    pub fn members_by_network(
+        &self,
+        selection: &NetworkSelection,
+    ) -> Vec<(Fingerprint, BTreeSet<EndpointId>)> {
+        self.selected_zones(selection)
+            .iter()
+            .map(|zone| (zone.fingerprint, zone.read(ZoneState::listed_members)))
+            .collect()
+    }
+
+    /// The selected closed networks that list `endpoint` as a member or seed.
+    pub fn memberships(
+        &self,
+        selection: &NetworkSelection,
+        endpoint: EndpointId,
+    ) -> Vec<Fingerprint> {
+        self.members_by_network(selection)
+            .into_iter()
+            .filter(|(_, members)| members.contains(&endpoint))
+            .map(|(network, _)| network)
+            .collect()
+    }
+
+    /// Whether this node has the members list of at least one selected
+    /// closed network, so [`Self::memberships`] can find someone.
+    pub fn can_check_members(&self, selection: &NetworkSelection) -> bool {
+        self.selected_zones(selection).iter().any(|zone| {
+            zone.read(|state| state.is_usable() && !state.is_open() && state.is_full_state())
+        })
+    }
+
+    fn selected_zones(&self, selection: &NetworkSelection) -> Vec<Arc<Zone>> {
+        match selection {
+            NetworkSelection::All => self.zones(),
+            NetworkSelection::Selectors(selectors) => selectors
+                .iter()
+                .filter_map(|selector| self.zone_for_selector(selector))
+                .collect(),
+        }
     }
 
     /// Whether a trusted open network exists. Open networks accept any peer.
@@ -623,7 +670,7 @@ fn zone_info(zone: &Arc<Zone>) -> ZoneInfo {
         member_count: state.effective_member_ids().len(),
         usable: state.is_usable(),
         record_count: state.entries.payload.records.len(),
-        seeds: state.entries.signing.payload.seeds.clone(),
+        seeds: state.entries.signing.policy.seeds.clone(),
         last_attempt_unix: to_unix(state.last_attempt),
         last_success_unix: to_unix(state.last_success),
     }
@@ -677,7 +724,6 @@ mod tests {
     use time::OffsetDateTime;
 
     const ENTRIES: &str = r#"
-n0: true
 records:
   - name: example.peerlan
     type: A
@@ -721,11 +767,14 @@ records:
             &root,
             &root_key,
             &signing_key,
-            &[EndpointEntry::new(
-                SecretKey::from_bytes(&[1u8; 32]).public(),
-                "seed",
-            )],
-            false,
+            &GrantPolicy::new(
+                &[EndpointEntry::new(
+                    SecretKey::from_bytes(&[1u8; 32]).public(),
+                    "seed",
+                )],
+                false,
+                NetworkRelays::N0,
+            ),
             created_at,
             None,
             None,
@@ -760,11 +809,14 @@ records:
             &root,
             &root_key,
             &signing_key,
-            &[EndpointEntry::new(
-                SecretKey::from_bytes(&[1u8; 32]).public(),
-                "seed",
-            )],
-            false,
+            &GrantPolicy::new(
+                &[EndpointEntry::new(
+                    SecretKey::from_bytes(&[1u8; 32]).public(),
+                    "seed",
+                )],
+                false,
+                NetworkRelays::N0,
+            ),
             created_at,
             None,
             None,
@@ -815,8 +867,7 @@ records:
             &other_root,
             &other_root_key,
             &other_signing_key,
-            &[other_seed],
-            false,
+            &GrantPolicy::new(&[other_seed], false, NetworkRelays::N0),
             now + time::Duration::seconds(1),
             None,
             None,
@@ -844,7 +895,7 @@ records:
         let custom = Networks::load(dir.path()).unwrap();
         let now = OffsetDateTime::now_utc();
         let base = import_test_zone(&custom, "example.peerlan", ENTRIES, now).await;
-        let dev_records = "n0: true\nrecords:\n  - name: dev.example.peerlan\n    type: A\n    ttl: 60\n    value: 192.0.2.20\n";
+        let dev_records = "records:\n  - name: dev.example.peerlan\n    type: A\n    ttl: 60\n    value: 192.0.2.20\n";
         let dev = import_test_zone(
             &custom,
             "example.peerlan@10-dev",
@@ -888,8 +939,7 @@ records:
         import_test_zone(
             &custom,
             "example.peerlan",
-            "n0: true
-records:
+            "records:
   - name: shared.example.peerlan
     type: A
     ttl: 60
@@ -905,8 +955,7 @@ records:
         import_test_zone(
             &custom,
             "example.peerlan@10-dev",
-            "n0: true
-records:
+            "records:
   - name: shared.example.peerlan
     type: A
     ttl: 60
@@ -1036,8 +1085,11 @@ records:
             &fixture.root,
             &fixture.root_key,
             &fixture.signing_key,
-            &[EndpointEntry::new(other_seed, "new seed")],
-            false,
+            &GrantPolicy::new(
+                &[EndpointEntry::new(other_seed, "new seed")],
+                false,
+                NetworkRelays::N0,
+            ),
             now,
             None,
             None,
@@ -1064,8 +1116,11 @@ records:
             &fixture.root,
             &fixture.root_key,
             &fixture.signing_key,
-            &[EndpointEntry::new(other_seed, "new seed")],
-            false,
+            &GrantPolicy::new(
+                &[EndpointEntry::new(other_seed, "new seed")],
+                false,
+                NetworkRelays::N0,
+            ),
             now + time::Duration::milliseconds(1),
             None,
             None,
@@ -1100,11 +1155,14 @@ records:
             &root,
             &root_key,
             &signing_key,
-            &[EndpointEntry::new(
-                SecretKey::from_bytes(&[3u8; 32]).public(),
-                "seed",
-            )],
-            false,
+            &GrantPolicy::new(
+                &[EndpointEntry::new(
+                    SecretKey::from_bytes(&[3u8; 32]).public(),
+                    "seed",
+                )],
+                false,
+                NetworkRelays::N0,
+            ),
             now - time::Duration::hours(2),
             None,
             Some(now - time::Duration::hours(1)),
@@ -1219,7 +1277,7 @@ records:
         // An EndpointID in an AAAA value resolves to the overlay address.
         let peer = SecretKey::from_bytes(&[11u8; 32]).public();
         let dns_yaml = format!(
-            "n0: true\nrecords:\n  - name: peer.example.peerlan\n    type: AAAA\n    ttl: 60\n    value: {}\n",
+            "records:\n  - name: peer.example.peerlan\n    type: AAAA\n    ttl: 60\n    value: {}\n",
             peer.to_z32()
         );
         let entries = EntriesJws::sign(
@@ -1279,11 +1337,14 @@ records:
             &fixture.root,
             &fixture.root_key,
             &new_key,
-            &[EndpointEntry::new(
-                SecretKey::from_bytes(&[5u8; 32]).public(),
-                "seed",
-            )],
-            false,
+            &GrantPolicy::new(
+                &[EndpointEntry::new(
+                    SecretKey::from_bytes(&[5u8; 32]).public(),
+                    "seed",
+                )],
+                false,
+                NetworkRelays::N0,
+            ),
             now + time::Duration::seconds(1),
             None,
             None,
@@ -1331,11 +1392,14 @@ records:
             &fixture.root,
             &fixture.root_key,
             &new_key,
-            &[EndpointEntry::new(
-                SecretKey::from_bytes(&[4u8; 32]).public(),
-                "seed",
-            )],
-            false,
+            &GrantPolicy::new(
+                &[EndpointEntry::new(
+                    SecretKey::from_bytes(&[4u8; 32]).public(),
+                    "seed",
+                )],
+                false,
+                NetworkRelays::N0,
+            ),
             now + time::Duration::seconds(1),
             None,
             None,
@@ -1388,8 +1452,11 @@ records:
             &root,
             &root_key,
             &signing_key,
-            &[EndpointEntry::new(seed, "seed")],
-            false,
+            &GrantPolicy::new(
+                &[EndpointEntry::new(seed, "seed")],
+                false,
+                NetworkRelays::N0,
+            ),
             now,
             None,
             None,
@@ -1402,7 +1469,7 @@ records:
         );
         let members = MembersJws::sign(&members_yaml, now, &signing, &signing_key).unwrap();
         let dns_yaml = format!(
-            "n0: true\nrecords:\n  - name: alice.example.com\n    type: AAAA\n    ttl: 60\n    value: {}\n",
+            "records:\n  - name: alice.example.com\n    type: AAAA\n    ttl: 60\n    value: {}\n",
             member.to_z32()
         );
         let entries = EntriesJws::sign(&dns_yaml, now, &root, &signing, &signing_key).unwrap();
@@ -1451,11 +1518,14 @@ records:
             &root,
             &root_key,
             &signing_key,
-            &[EndpointEntry::new(
-                SecretKey::from_bytes(&[8u8; 32]).public(),
-                "seed",
-            )],
-            false,
+            &GrantPolicy::new(
+                &[EndpointEntry::new(
+                    SecretKey::from_bytes(&[8u8; 32]).public(),
+                    "seed",
+                )],
+                false,
+                NetworkRelays::N0,
+            ),
             now,
             None,
             None,
@@ -1463,7 +1533,7 @@ records:
         .unwrap();
         let members = MembersJws::sign("members: []\n", now, &signing, &signing_key).unwrap();
         let dns_yaml = format!(
-            "n0: true\nrecords:\n  - name: alice.example.com\n    type: AAAA\n    ttl: 60\n    value: {}\n",
+            "records:\n  - name: alice.example.com\n    type: AAAA\n    ttl: 60\n    value: {}\n",
             member.to_z32()
         );
         let entries = EntriesJws::sign(&dns_yaml, now, &root, &signing, &signing_key).unwrap();

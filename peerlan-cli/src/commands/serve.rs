@@ -11,6 +11,10 @@ use peerlan::{VpnNode, dns_config};
 use tracing::{error, info, warn};
 
 pub async fn run(config_dir: &Path) -> Result<()> {
+    // Checked on every start: the folder may have been created or changed
+    // after the installation.
+    #[cfg(windows)]
+    peerlan::fsutil::secure_dir(config_dir)?;
     let runtime = load_runtime_config(config_dir)?;
     print_summary(&runtime);
 

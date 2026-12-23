@@ -68,3 +68,129 @@ mod tests {
         }
     }
 }
+
+/// Owner SIDs allowed for the config folder and everything in it: SYSTEM,
+/// which runs the service, and Administrators, which owns what elevated
+/// administrators create.
+#[cfg(windows)]
+const TRUSTED_OWNERS: [&str; 2] = ["S-1-5-18", "S-1-5-32-544"];
+
+/// Gives only SYSTEM and Administrators access to `dir` and everything in it.
+///
+/// Windows has no equivalent of the `0600` mode that [`write_private`] uses:
+/// files inherit the folder's permissions, and every user can read folders
+/// under `%ProgramData%` by default.  Users can also create folders there,
+/// so before tightening the permissions this checks that the folder and all
+/// files in it belong to SYSTEM or Administrators.  Otherwise another user
+/// could have created `peerlan` before the installation, keeping the owner's
+/// right to change permissions, or could have planted a key.
+#[cfg(windows)]
+pub fn secure_dir(dir: &Path) -> Result<()> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
+    };
+
+    std::fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    check_owners(dir, dir)?;
+    // P: don't inherit from %ProgramData%. OICI: files and folders inside
+    // inherit these entries. FA: full access.
+    let descriptor =
+        crate::control::OwnedSecurityDescriptor::from_sddl("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")?;
+    let mut present = 0;
+    let mut defaulted = 0;
+    let mut dacl = std::ptr::null_mut();
+    anyhow::ensure!(
+        unsafe { GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut dacl, &mut defaulted) }
+            != 0
+            && present != 0,
+        "invalid folder permissions"
+    );
+    let name = wide(dir);
+    // Also replaces the inherited permissions of everything inside.
+    let status = unsafe {
+        SetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            dacl,
+            std::ptr::null(),
+        )
+    };
+    anyhow::ensure!(
+        status == ERROR_SUCCESS,
+        "failed to restrict the permissions of {} (error {status})",
+        dir.display()
+    );
+    Ok(())
+}
+
+/// Fails if `path` or anything in it doesn't belong to [`TRUSTED_OWNERS`].
+/// Links are checked but not followed.
+#[cfg(windows)]
+fn check_owners(root: &Path, path: &Path) -> Result<()> {
+    let owner = owner_sid(path)?;
+    anyhow::ensure!(
+        TRUSTED_OWNERS.contains(&owner.as_str()),
+        "{} belongs to {owner} instead of SYSTEM or Administrators, so that account \
+         can read PeerLAN's keys. If you didn't create it yourself with another \
+         account, delete {} and start PeerLAN again. Otherwise make Administrators \
+         the owner: takeown /a /r /d y /f \"{}\"",
+        path.display(),
+        root.display(),
+        root.display()
+    );
+    let metadata = std::fs::symlink_metadata(path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    if metadata.is_dir() {
+        for entry in
+            std::fs::read_dir(path).with_context(|| format!("failed to list {}", path.display()))?
+        {
+            check_owners(root, &entry?.path())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn owner_sid(path: &Path) -> Result<String> {
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION;
+
+    let name = wide(path);
+    let mut owner = std::ptr::null_mut();
+    let mut descriptor = std::ptr::null_mut();
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    anyhow::ensure!(
+        status == ERROR_SUCCESS && !owner.is_null(),
+        "failed to read the owner of {} (error {status})",
+        path.display()
+    );
+    let sid = crate::control::sid_to_string(owner);
+    unsafe { LocalFree(descriptor.cast()) };
+    sid.with_context(|| format!("{} has an invalid owner", path.display()))
+}
+
+#[cfg(windows)]
+fn wide(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}

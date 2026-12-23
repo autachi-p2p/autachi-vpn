@@ -414,7 +414,7 @@ fn token_sid(token: windows_sys::Win32::Foundation::HANDLE) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn sid_to_string(sid: windows_sys::Win32::Security::PSID) -> Option<String> {
+pub(crate) fn sid_to_string(sid: windows_sys::Win32::Security::PSID) -> Option<String> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::LocalFree;
@@ -477,11 +477,13 @@ fn token_is_admin(token: windows_sys::Win32::Foundation::HANDLE) -> bool {
 }
 
 #[cfg(windows)]
-struct OwnedSecurityDescriptor(windows_sys::Win32::Security::PSECURITY_DESCRIPTOR);
+pub(crate) struct OwnedSecurityDescriptor(
+    pub(crate) windows_sys::Win32::Security::PSECURITY_DESCRIPTOR,
+);
 
 #[cfg(windows)]
 impl OwnedSecurityDescriptor {
-    fn from_sddl(sddl: &str) -> Result<Self> {
+    pub(crate) fn from_sddl(sddl: &str) -> Result<Self> {
         use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
         let wide: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
         let mut descriptor = std::ptr::null_mut();

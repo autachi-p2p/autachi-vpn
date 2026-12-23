@@ -94,7 +94,13 @@ key.
   asks the daemon for the public identity.
 - On Unix it is written atomically with mode `0600`, owned by root. All other
   private state files (root and signing keys, policies) are written the same
-  way. On Windows the files rely on the ACLs of `%ProgramData%`.
+  way. On Windows, where files inherit the permissions of their folder, the
+  daemon and `peerlan service install` restrict `%ProgramData%\peerlan\` to
+  SYSTEM and Administrators. By default every user can read folders under
+  `%ProgramData%` and create new ones, so the daemon first checks that the
+  folder and everything in it belong to SYSTEM or Administrators. Otherwise
+  another user could have created it before the installation to read the
+  keys later, and the daemon refuses to start.
 - There is no rotation or revocation of a node key itself. To retire a node,
   remove it from the members list and DNS entries of its networks; to reset an
   identity, stop the service, delete the key and start the service again.

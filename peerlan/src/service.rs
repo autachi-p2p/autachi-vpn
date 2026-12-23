@@ -62,6 +62,8 @@ pub fn install(connection_stats: bool) -> Result<InstallResult> {
     std::fs::create_dir_all(&config_dir).context("Failed to create system config directory")?;
     std::fs::create_dir_all(config::state_dir(&config_dir))
         .context("Failed to create system state directory")?;
+    #[cfg(target_os = "windows")]
+    crate::fsutil::secure_dir(&config_dir)?;
 
     // Write platform service file.
     let unit_path = write_service_file(&binary, &config_dir, connection_stats)?;

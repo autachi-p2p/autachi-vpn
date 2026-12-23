@@ -118,24 +118,29 @@ the relay also forwards the data if no direct connection is possible.
 The client's handshake is one message split into three UDP packets of at most
 1200 bytes:
 
-- `timestamp` (milliseconds, unencrypted): the relay rejects handshakes older
-  or newer than 2 minutes, so the client's clock must be roughly correct.
 - A key encapsulation to the relay's public key: composite ML-KEM-1024 + ECDH
   P-384 following draft-ietf-lamps-pq-composite-kem (`MLKEM1024-P384`,
   SHA3-256 combiner).
 - Encrypted with ChaCha20-Poly1305 under the resulting shared secret: the
-  member's EndpointID, a temporary public key of the same kind (new for every
-  handshake), and the member's Ed25519 signature over the relay's ID, the
-  timestamp, the encapsulation and the temporary key. The EndpointID is never
-  visible on the wire.
-- Each packet carries a 16-byte MAC keyed with a hash of the relay's public
-  key. Anyone could send junk with a current timestamp; without the MAC the
-  relay would have to decrypt it, and the junk would use up the rate limits so
-  that members couldn't connect.
+  member's EndpointID, the current time in milliseconds, a temporary public
+  key of the same kind (new for every handshake), and the member's Ed25519
+  signature over the relay's ID, the time, the encapsulation and the temporary
+  key. Neither the EndpointID nor the exact time is visible on the wire, so an
+  observer can't recognize a device by the offset of its clock either.
+- Each packet carries a 16-byte MAC. Without it the relay would have to decrypt
+  junk, and the junk would use up the rate limits so that members couldn't
+  connect. Its key is a hash of the relay's public key and the current
+  2-minute period, and each packet names its period modulo 4. The relay accepts
+  the period before, at and after its own. So clocks may differ by about 2
+  minutes, and a recorded packet stops working after 2 to 6 minutes: a packet
+  sent at 10:01:30 belongs to the period from 10:00, and from 10:04 on no relay
+  accepts it.
 
 The relay checks, cheapest first: the MAC, a rate limit per sender, reassembly,
-the timestamp, replay, a global rate limit, decryption, whether the endpoint is
-a member, and the signature. If any check fails, the relay stays silent.
+replay, a global rate limit, decryption, the time (±2 minutes), whether the
+endpoint is a member, and the signature. If any check fails, the relay stays
+silent. A client with a clock that is off by more than about 2 minutes can't
+connect, and doesn't learn why.
 
 Only then does it create a second secret and encapsulate it to the temporary
 key. Its answer (two packets, smaller than the handshake) contains this
@@ -145,18 +150,29 @@ forget the temporary key and the second secret once the session exists, so
 recorded sessions stay unreadable even if the relay's key is stolen later
 (forward secrecy).
 
-The timestamp is used for replay protection.
-
 Rate limits: 45 packets per sender within any 10 s window (an IPv4 address or
-an IPv6 /64), and 200 decryptions within any second for all senders together.
-The relay remembers at most 10,000 senders at a time and ignores further ones
-until older entries expire (after 10 to 20 s). Because the MAC is checked
-first, junk from someone who doesn't know the relay's public key doesn't count.
+an IPv6 /64), 450 for each IPv6 /48 together, and 200 decryptions within any
+second for all senders together. Without the /48 limit, an attacker with one
+/48, which hosting providers often hand out, would have 65,536 /64s with 45
+packets each. With it, the whole /48 gets as much as ten senders. Some mobile
+carriers put many customers into one /48, but an attacker among them would
+still have to use up 150 handshakes per 10 seconds.
+Because the MAC is checked first, junk from someone who doesn't know the
+relay's public key doesn't count.
+
+The relay remembers at most 10,000 senders, 10,000 /48s and 4,096 incomplete
+handshakes, at most 3 of them per sender and 30 per /48. When a table is full, a random entry makes room.
+Refusing new entries would let an attacker with many addresses lock everybody
+out by keeping the tables full. Pushing out the oldest entry would let them
+push out a member's handshake reliably by sending fast enough. With a random
+entry, a member's handshake survives as long as the attacker's do on average:
+at 100,000 attacker packets per second about 40 ms, while its three packets
+usually arrive within a millisecond.
 
 Replay protection: each handshake's encapsulation is new, and its hash is the
-handshake's ID. The relay remembers every accepted ID until its timestamp is
-older than 2 minutes, so a recorded handshake is rejected, whichever IP address
-sends it.
+handshake's ID. The relay remembers every accepted ID for 6 minutes, until its
+MAC is too old anyway, so a recorded handshake is rejected, whichever IP
+address sends it.
 
 ### Session
 
@@ -242,10 +258,12 @@ and the relay.
   members are or who talks to whom, and the relay won't respond to the
   observer's own packets.
 - **Denial of service.** Someone who knows the relay's public key, such as a
-  former member, can use up the rate limits and this way keep members from
-  starting new sessions. So can someone who recorded a handshake, by resending
-  its packets with forged IP addresses. Neither gets a session, and existing
-  sessions continue to work.
+  former member, can send handshakes that use up the 200 decryptions per
+  second, so that members' new sessions only get through by chance. Changing
+  the relay's key after removing members stops former members. Someone who
+  only recorded packets can do the same for a few minutes at most, until the
+  MAC key changes. Nobody gets a session this way, and existing sessions
+  continue to work.
 - **Local apps.** If the [proxy](#other-apps) is enabled, every app and user on
   the device can use the relays through it. While PeerLAN isn't running, another
   local program could take the port and pretend to be the proxy. It would see

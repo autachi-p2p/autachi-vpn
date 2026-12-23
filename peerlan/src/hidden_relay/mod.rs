@@ -9,6 +9,7 @@
 //!   proxy, which relays the networks have.
 
 pub(crate) mod apps;
+mod bounded;
 mod rate;
 mod reassembly;
 pub mod server;

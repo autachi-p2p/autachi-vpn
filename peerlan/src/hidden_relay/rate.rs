@@ -1,7 +1,8 @@
 //! Rate limits with a moving window: at most `max` events within any period
 //! of length `per`.
 
-use std::collections::{HashMap, VecDeque};
+use super::bounded::BoundedMap;
+use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
@@ -19,14 +20,19 @@ impl MovingWindow {
     /// Whether another event is allowed now.  Only allowed events are
     /// remembered, so there are never more than `max` times.
     pub fn allow(&mut self, now: Instant, limit: Limit) -> bool {
+        let allowed = self.has_room(now, limit);
+        if allowed {
+            self.0.push_back(now);
+        }
+        allowed
+    }
+
+    /// Whether another event would be allowed now, without counting it.
+    fn has_room(&mut self, now: Instant, limit: Limit) -> bool {
         while self.0.front().is_some_and(|t| expired(*t, now, limit)) {
             self.0.pop_front();
         }
-        if self.0.len() >= limit.max {
-            return false;
-        }
-        self.0.push_back(now);
-        true
+        self.0.len() < limit.max
     }
 }
 
@@ -34,31 +40,85 @@ fn expired(time: Instant, now: Instant, limit: Limit) -> bool {
     now.duration_since(time) >= limit.per
 }
 
-/// One [`MovingWindow`] per sender: an IPv4 address or an IPv6 /64, because a
-/// single device can usually pick any address of its /64.
-#[derive(Debug, Default)]
-pub struct SenderLimits(HashMap<IpAddr, MovingWindow>);
+/// The sender of a packet from `ip`: the IPv4 address or the IPv6 /64,
+/// because a single device can usually pick any address of its /64.
+pub fn sender(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(v6) => Ipv6Addr::from_bits(v6.to_bits() & (!0 << 64)).into(),
+    }
+}
+
+/// The IPv6 /48 of `ip`, the network that hosting providers and many ISPs
+/// give one customer.  `None` for IPv4: a single address is scarce enough,
+/// and grouping more would put many users behind carrier NAT together.
+pub fn network(ip: IpAddr) -> Option<IpAddr> {
+    match ip {
+        IpAddr::V4(_) => None,
+        IpAddr::V6(v6) => Some(Ipv6Addr::from_bits(v6.to_bits() & (!0 << 80)).into()),
+    }
+}
+
+/// One [`MovingWindow`] per [`sender`], and a second, larger one per IPv6
+/// [`network`].  Without the second one, an attacker with one /48 would have
+/// 65,536 /64s, each with its own limit.  Example with 45 packets per /64 and
+/// 450 per /48: one /64 gets 45 packets, all /64s of the /48 together 450.
+pub struct SenderLimits {
+    senders: BoundedMap<IpAddr, MovingWindow>,
+    networks: BoundedMap<IpAddr, MovingWindow>,
+    sender_limit: Limit,
+    network_limit: Limit,
+}
 
 impl SenderLimits {
-    /// Senders remembered at most, which bounds the memory.  When full, new
-    /// senders are refused until [`Self::remove_expired`] makes room.
+    /// Senders and networks remembered at most, which bounds the memory.
+    /// When full, a random one is forgotten, so attackers with many addresses
+    /// can't lock out new senders.  The forgotten one starts over with a full
+    /// limit, so the limits only work against attackers with few networks.
     const MAX_SENDERS: usize = 10_000;
 
-    pub fn allow(&mut self, ip: IpAddr, now: Instant, limit: Limit) -> bool {
-        let sender = match ip {
-            IpAddr::V4(_) => ip,
-            IpAddr::V6(v6) => Ipv6Addr::from_bits(v6.to_bits() & (!0 << 64)).into(),
-        };
-        if self.0.len() >= Self::MAX_SENDERS && !self.0.contains_key(&sender) {
-            return false;
+    pub fn new(sender_limit: Limit, network_limit: Limit) -> Self {
+        Self {
+            senders: BoundedMap::new(Self::MAX_SENDERS),
+            networks: BoundedMap::new(Self::MAX_SENDERS),
+            sender_limit,
+            network_limit,
         }
-        self.0.entry(sender).or_default().allow(now, limit)
     }
 
-    /// Forgets senders without events within the last `limit.per`.
-    pub fn remove_expired(&mut self, now: Instant, limit: Limit) {
-        self.0
-            .retain(|_, w| w.0.back().is_some_and(|t| !expired(*t, now, limit)));
+    /// Whether a packet from `ip` is within both limits.  Only allowed
+    /// packets count.
+    pub fn allow(&mut self, ip: IpAddr, now: Instant) -> bool {
+        let sender = sender(ip);
+        let (window, _) = self
+            .senders
+            .get_or_insert_with(sender, MovingWindow::default);
+        if !window.has_room(now, self.sender_limit) {
+            return false;
+        }
+        if let Some(network) = network(ip) {
+            let (window, _) = self
+                .networks
+                .get_or_insert_with(network, MovingWindow::default);
+            if !window.allow(now, self.network_limit) {
+                return false;
+            }
+        }
+        let (window, _) = self
+            .senders
+            .get_or_insert_with(sender, MovingWindow::default);
+        window.allow(now, self.sender_limit)
+    }
+
+    /// Forgets senders and networks without packets within their limit's
+    /// period.
+    pub fn remove_expired(&mut self, now: Instant) {
+        for (map, limit) in [
+            (&mut self.senders, self.sender_limit),
+            (&mut self.networks, self.network_limit),
+        ] {
+            map.retain(|_, w| w.0.back().is_some_and(|t| !expired(*t, now, limit)));
+        }
     }
 }
 
@@ -97,7 +157,12 @@ mod tests {
     #[test]
     fn senders() {
         let now = Instant::now();
-        let mut senders = SenderLimits::default();
+        let network_limit = Limit {
+            max: 3,
+            per: LIMIT.per,
+        };
+        let mut senders = SenderLimits::new(LIMIT, network_limit);
+        // 2 per IPv4 address or /64, 3 per /48.
         let events = [
             ("192.0.2.1", true),
             ("192.0.2.1", true),
@@ -107,22 +172,27 @@ mod tests {
             ("2001:db8:0:1::2", true),
             ("2001:db8:0:1::3", false),
             ("2001:db8:0:2::1", true),
+            // The /48 is used up, also for its /64s that sent nothing yet.
+            ("2001:db8:0:3::1", false),
+            ("2001:db8:0:2::1", false),
+            // Another /48 has its own limit.
+            ("2001:db8:1::1", true),
         ];
         for (ip, allowed) in events {
-            assert_eq!(senders.allow(ip.parse().unwrap(), now, LIMIT), allowed);
+            assert_eq!(senders.allow(ip.parse().unwrap(), now), allowed, "{ip}");
         }
 
         let mut next = u32::from(Ipv4Addr::new(10, 0, 0, 0));
-        while senders.0.len() < SenderLimits::MAX_SENDERS {
-            assert!(senders.allow(Ipv4Addr::from(next).into(), now, LIMIT));
+        while senders.senders.len() < SenderLimits::MAX_SENDERS {
+            assert!(senders.allow(Ipv4Addr::from(next).into(), now));
             next += 1;
         }
+        // A full table still lets new senders in.
         let new = Ipv4Addr::from(next).into();
-        assert!(!senders.allow(new, now, LIMIT), "table full");
-        assert!(senders.allow("192.0.2.2".parse().unwrap(), now, LIMIT));
-        let later = now + LIMIT.per;
-        senders.remove_expired(later, LIMIT);
-        assert!(senders.0.is_empty());
-        assert!(senders.allow(new, later, LIMIT));
+        assert!(senders.allow(new, now), "table full");
+        assert_eq!(senders.senders.len(), SenderLimits::MAX_SENDERS);
+        senders.remove_expired(now + LIMIT.per);
+        assert_eq!(senders.senders.len(), 0);
+        assert_eq!(senders.networks.len(), 0);
     }
 }

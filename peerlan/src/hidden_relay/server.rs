@@ -6,13 +6,15 @@
 //! unauthorized senders cost almost nothing and learn nothing:
 //!
 //! 1. the datagram's MAC: only people who know the relay's public key can
-//!    create it, so other people's junk can't use up the rate limits,
-//! 2. rate limit per sender (IPv4 address or IPv6 /64),
+//!    create it, so other people's junk can't use up the rate limits.  Its
+//!    key changes every 2 minutes, so recorded datagrams stop working after
+//!    a few minutes,
+//! 2. rate limits per sender (IPv4 address or IPv6 /64) and per IPv6 /48,
 //! 3. reassembly: a handshake arrives as several datagrams, which wait in
 //!    `Reassembly` until the last one is there,
-//! 4. timestamp within ±`MAX_CLOCK_SKEW`,
-//! 5. replay check: every handshake is accepted at most once,
-//! 6. decryption (the expensive part; limited per second across all senders),
+//! 4. replay check: every handshake is accepted at most once,
+//! 5. decryption (the expensive part; limited per second across all senders),
+//! 6. the encrypted timestamp within ±`MAX_CLOCK_SKEW`,
 //! 7. the client is a member of one of the relay's closed networks,
 //! 8. its signature.
 //!
@@ -27,7 +29,8 @@ use crate::networks::{Fingerprint, Networks};
 use anyhow::{Context, Result};
 use iroh::EndpointId;
 use iroh_utils::hidden_relay::handshake::{
-    AcceptedHiddenRelayHandshake, HiddenRelayHandshake, HiddenRelayHandshakeId, check_fragment,
+    AcceptedHiddenRelayHandshake, HiddenRelayHandshake, HiddenRelayHandshakeId, MAC_LIFETIME_MS,
+    check_fragment,
 };
 use iroh_utils::hidden_relay::keys::RelaySecretKey;
 use iroh_utils::hidden_relay::session::HiddenRelaySessionId;
@@ -49,6 +52,13 @@ const MAX_CLOCK_SKEW: Duration = Duration::from_secs(120);
 /// datagrams up to once a second.
 const SENDER_LIMIT: Limit = Limit {
     max: 45,
+    per: Duration::from_secs(10),
+};
+/// Handshake datagrams accepted per IPv6 /48 together, as much as for ten
+/// senders.  Some mobile carriers put many customers into one /48; an
+/// attacker among them would rarely use up 150 handshakes per 10 s.
+const NETWORK_LIMIT: Limit = Limit {
+    max: 450,
     per: Duration::from_secs(10),
 };
 /// Handshakes decrypted across all senders, bounding the CPU spent.
@@ -97,14 +107,24 @@ struct Relay {
 }
 
 /// What is remembered to reject handshakes.
-#[derive(Default)]
 struct Handshakes {
     reassembly: Reassembly,
     senders: SenderLimits,
     decrypted: MovingWindow,
     /// Accepted handshakes and when (in Unix milliseconds) they can be
-    /// forgotten: their timestamp is then too old anyway.
+    /// forgotten: their MAC is then too old anyway.
     accepted: HashMap<[u8; 32], u64>,
+}
+
+impl Default for Handshakes {
+    fn default() -> Self {
+        Self {
+            reassembly: Reassembly::default(),
+            senders: SenderLimits::new(SENDER_LIMIT, NETWORK_LIMIT),
+            decrypted: MovingWindow::default(),
+            accepted: HashMap::new(),
+        }
+    }
 }
 
 /// A handshake that passed all checks.
@@ -112,7 +132,6 @@ struct Verified {
     accepted: AcceptedHiddenRelayHandshake,
     msg_id: HiddenRelayHandshakeId,
     replay_id: [u8; 32],
-    timestamp_ms: u64,
     networks: Vec<Fingerprint>,
     route: Route,
 }
@@ -144,7 +163,7 @@ impl Relay {
         }
     }
 
-    /// Steps 1–6 up to the decryption, for a single datagram.  Returns the
+    /// Steps 1–5 up to the decryption, for a single datagram.  Returns the
     /// handshake when its last missing datagram arrives.
     fn handshake(
         &mut self,
@@ -152,21 +171,14 @@ impl Relay {
         route: Route,
         now: Instant,
     ) -> Option<(HiddenRelayHandshakeId, HiddenRelayHandshake)> {
-        let fragment = check_fragment(self.key.public(), datagram)?;
+        let fragment = check_fragment(self.key.public(), datagram, unix_ms())?;
         let handshakes = &mut self.handshakes;
-        if !handshakes
-            .senders
-            .allow(route.client.ip(), now, SENDER_LIMIT)
-        {
+        if !handshakes.senders.allow(route.client.ip(), now) {
             return None;
         }
         let msg_id = fragment.msg_id;
         let message = handshakes.reassembly.add(route.client, fragment, now)?;
         let message = HiddenRelayHandshake::parse(&message)?;
-        if message.timestamp_ms.abs_diff(unix_ms()) > MAX_CLOCK_SKEW.as_millis() as u64 {
-            debug!("handshake with a wrong timestamp");
-            return None;
-        }
         if handshakes.accepted.contains_key(&message.replay_id())
             || !handshakes.decrypted.allow(now, DECRYPT_LIMIT)
         {
@@ -175,7 +187,7 @@ impl Relay {
         Some((msg_id, message))
     }
 
-    /// Steps 6–8, on a blocking thread because of the decryption.
+    /// Steps 5–8, on a blocking thread because of the decryption.
     fn verify(
         &self,
         msg_id: HiddenRelayHandshakeId,
@@ -191,6 +203,10 @@ impl Relay {
                 debug!("handshake does not decrypt");
                 return;
             };
+            if opened.timestamp_ms.abs_diff(unix_ms()) > MAX_CLOCK_SKEW.as_millis() as u64 {
+                debug!("handshake with a wrong timestamp");
+                return;
+            }
             let networks = networks.memberships(&selection, opened.client);
             let client = opened.client.fmt_short();
             if networks.is_empty() {
@@ -205,7 +221,6 @@ impl Relay {
                 accepted: opened.accept(),
                 msg_id,
                 replay_id: message.replay_id(),
-                timestamp_ms: message.timestamp_ms,
                 networks,
                 route,
             });
@@ -218,11 +233,10 @@ impl Relay {
             accepted,
             msg_id,
             replay_id,
-            timestamp_ms,
             networks,
             route,
         } = verified;
-        let forget_at = timestamp_ms.saturating_add(MAX_CLOCK_SKEW.as_millis() as u64);
+        let forget_at = unix_ms().saturating_add(MAC_LIFETIME_MS);
         // Checked again: two copies may have been verified at the same time.
         let known = self.handshakes.accepted.insert(replay_id, forget_at);
         if known.is_some() {
@@ -254,7 +268,7 @@ impl Relay {
         let handshakes = &mut self.handshakes;
         handshakes.accepted.retain(|_, until| *until >= now_ms);
         handshakes.reassembly.remove_expired(now);
-        handshakes.senders.remove_expired(now, SENDER_LIMIT);
+        handshakes.senders.remove_expired(now);
         let members = self.networks.members_by_network(&self.config.networks);
         let memberships = |endpoint: EndpointId| {
             members

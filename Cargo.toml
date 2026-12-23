@@ -49,8 +49,13 @@ yaml_serde = "0.10"
 #   separate flusher task, larger transmit batches.
 # - net-tools branch `fix/send-coop-budget`: netwatch's UDP sender ignores
 #   tokio's cooperative budget, which made iroh silently drop transmits.
+# - getifs branch `ios-route-h` (0.6.1): newer libc versions leave out
+#   `<net/route.h>` on iOS and the other mobile Apple systems, whose SDKs
+#   don't publish it; getifs (via hick's mDNS) needs it, so it declares it
+#   there itself.
 [patch.crates-io]
 noq = { path = "../noq/noq" }
 noq-proto = { path = "../noq/noq-proto" }
 noq-udp = { path = "../noq/noq-udp" }
 netwatch = { path = "../net-tools/netwatch" }
+getifs = { path = "../getifs" }

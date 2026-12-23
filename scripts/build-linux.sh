@@ -10,7 +10,7 @@
 # while the binary doesn't change, so rsync skips it.
 #
 # The sources (this checkout and its sibling path dependencies iroh-utils,
-# noq and net-tools) are streamed into the container, so nothing is
+# noq, net-tools and getifs) are streamed into the container, so nothing is
 # bind-mounted; build output and crates stay in the volumes peerlan-target
 # and peerlan-cargo, so rebuilds are incremental.
 set -eu
@@ -39,7 +39,7 @@ tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 
 COPYFILE_DISABLE=1 tar -C "$root" --exclude target --exclude .git \
-    --exclude peerlan-mobile-apps -cf - peerlan iroh-utils noq net-tools |
+    --exclude peerlan-mobile-apps -cf - peerlan iroh-utils noq net-tools getifs |
   "$runtime" run --rm -i \
     -v peerlan-cargo:/usr/local/cargo/registry \
     -v peerlan-target:/target -e CARGO_TARGET_DIR=/target \

@@ -91,14 +91,11 @@ windows-sys = { version = "0.101", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 # Per-link DNS configuration for systemd-resolved / NetworkManager.
 zbus = { version = "6", default-features = false, features = ["tokio"] }
-# Pinned to 0.2.189: libc 0.2.190 and newer no longer offer the routing
-# socket constants (RTM_*, RTAX_*) on iOS, which getifs 0.6 and 0.8 (via
-# hick's mDNS) still use there. One libc version serves all targets.
-libc = "=0.2.189"
+libc = "0.2"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 # dlsym and msghdr types for batched utun I/O (recvmsg_x/sendmsg_x).
-libc = "=0.2.189"
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

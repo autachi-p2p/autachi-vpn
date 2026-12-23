@@ -171,8 +171,10 @@ firewall:
   larger than the current limit are fragmented below IP. Whole IPv6 packets
   start with their version nibble, fragments start with `0x00`, and the
   receiver reassembles before the firewall and TUN. At most 16 fragments per
-  packet, 64 incomplete packets per peer, a 5-second timeout, and an 8 MiB
-  process-wide budget apply. The sender's fragmentation decision is per packet,
+  packet, 16 incomplete packets per peer, a 5-second timeout, and an 8 MiB
+  process-wide budget apply. When the budget is full, the peer holding the
+  most gives back its oldest incomplete packet, so a peer that only sends first
+  fragments can't block other peers' packets. The sender's fragmentation decision is per packet,
   so no mode change or handshake is needed when the path MTU changes.
 - Peers exchange their TUN receive MTU at connection start over one
   unidirectional stream each. The exchange is mandatory: a missing or malformed

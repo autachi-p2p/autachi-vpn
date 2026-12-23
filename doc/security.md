@@ -170,8 +170,10 @@ PeerLAN bounds the memory and work a peer can cause:
 
 - Failed dials to a peer are suppressed for 2 seconds.
 - Per-peer send queues are bounded (CoDel plus a hard limit of 2048 packets).
-- Fragment reassembly allows 16 fragments per packet, 64 incomplete packets
+- Fragment reassembly allows 16 fragments per packet, 16 incomplete packets
   per peer and 8 MiB process-wide; incomplete packets expire after 5 seconds.
+  When the 8 MiB are used up, the peer holding the most memory gives back
+  first, so peers can only use up their own share.
 - The firewall caches at most 256 fragment verdicts per connection and parses
   at most 8 extension headers.
 - Sync limits message sizes (1 MiB control, 16 MiB per fetch response) and

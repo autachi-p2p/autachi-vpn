@@ -12,7 +12,7 @@ iroh-relay.workspace = true
 iroh-utils = { path = "../../iroh-utils" }
 noq.workspace = true
 # Batched UDP I/O of the hidden relay (also used by iroh).
-noq-udp = "1.6"
+noq-udp = "1.7"
 socket2 = "0.6"
 tun-rs.workspace = true
 
@@ -91,8 +91,9 @@ windows-sys = { version = "0.101", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 # Per-link DNS configuration for systemd-resolved / NetworkManager.
 zbus = { version = "6", default-features = false, features = ["tokio"] }
-# Pinned to 0.2.189: newer libc versions gate `in6_ifreq` to macOS, but
-# netdev 0.46.3 (via netwatch) still uses it on iOS.
+# Pinned to 0.2.189: libc 0.2.190 and newer no longer offer the routing
+# socket constants (RTM_*, RTAX_*) on iOS, which getifs 0.6 and 0.8 (via
+# hick's mDNS) still use there. One libc version serves all targets.
 libc = "=0.2.189"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]

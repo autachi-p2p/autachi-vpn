@@ -167,6 +167,7 @@ impl EntriesPayload {
             bail!("signing grant does not belong to the root grant");
         }
         let records = normalize_records(records, &root.scope)?;
+        require_sync_peer(&records, signing)?;
         Ok(Self {
             format: ENTRIES_FORMAT,
             version: format_time(version)?,
@@ -181,17 +182,7 @@ impl EntriesPayload {
 
     /// EndpointIDs referenced by AAAA values in this snapshot.
     pub fn endpoint_ids(&self) -> Result<Vec<EndpointId>> {
-        let mut endpoints = BTreeSet::new();
-        for record in &self.records {
-            if record.rtype == RecordType::Aaaa {
-                endpoints.extend(
-                    record
-                        .value
-                        .iter()
-                        .filter_map(|value| EndpointId::from_z32(value).ok()),
-                );
-            }
-        }
+        let endpoints: BTreeSet<_> = server_ids(&self.records).collect();
         Ok(endpoints.into_iter().collect())
     }
 
@@ -423,8 +414,29 @@ impl SnapshotPayload for EntriesPayload {
 
     fn normalize(self, signing: &SigningGrant) -> Result<Self> {
         let records = normalize_records(self.records, &signing.root.scope)?;
+        require_sync_peer(&records, signing)?;
         Ok(Self { records, ..self })
     }
+}
+
+/// Members sync from seeds and DNS-listed servers, so a network without
+/// either could never spread an update.
+fn require_sync_peer(records: &[DnsRecord], signing: &SigningGrant) -> Result<()> {
+    if signing.policy.seeds.is_empty() && server_ids(records).next().is_none() {
+        bail!(
+            "a network needs at least one seed or DNS-listed server (an AAAA record whose value is an endpoint ID)"
+        );
+    }
+    Ok(())
+}
+
+/// EndpointIDs referenced by AAAA values, i.e. the DNS-listed servers.
+fn server_ids(records: &[DnsRecord]) -> impl Iterator<Item = EndpointId> + '_ {
+    records
+        .iter()
+        .filter(|record| record.rtype == RecordType::Aaaa)
+        .flat_map(|record| record.value.iter())
+        .filter_map(|value| EndpointId::from_z32(value).ok())
 }
 
 impl EntriesJws {

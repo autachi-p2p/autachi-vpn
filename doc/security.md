@@ -123,6 +123,10 @@ described in [Root-signed networks](custom-dns.md). Security-relevant rules:
   wins.
 - The signing key cannot change the DNS domain scope, the seeds, the relays or
   the open/closed policy; those require a new root-signed signing grant.
+- Seeds are optional. A network without seeds syncs only from DNS-listed
+  servers, which the signing key controls: a stolen signing key can then
+  point every member at the thief's servers, and the replacement signing
+  grant has to be imported by hand on each device.
 - The embedded root grant is not an implicit trust anchor. Sync only accepts
   it when its key ID and network name match the locally trusted root. The trust
   decision is the explicit `peerlan network import`.

@@ -660,9 +660,6 @@ impl GrantPolicy {
     }
 
     pub(super) fn normalize(self) -> Result<Self> {
-        if self.seeds.is_empty() {
-            bail!("a signing grant must list at least one seed");
-        }
         Ok(Self {
             seeds: normalize_entries(self.seeds, "seed")?,
             open: self.open,
@@ -1012,23 +1009,37 @@ mod tests {
     }
 
     #[test]
-    fn signing_grant_requires_seeds() {
+    fn a_network_needs_a_seed_or_server() {
+        use crate::networks::entries::EntriesJws;
         let root_key = GrantSecretKey::generate();
         let signing_key = GrantSecretKey::generate();
         let root = RootGrant::generate("example.com", None, None, &root_key).unwrap();
-        assert!(
+        let now = OffsetDateTime::now_utc();
+        let grant = |seeds: &[EndpointEntry]| {
             SigningGrant::sign(
                 &root,
                 &root_key,
                 &signing_key,
-                &GrantPolicy::new(&[], false, NetworkRelays::N0),
-                OffsetDateTime::now_utc(),
+                &GrantPolicy::new(seeds, false, NetworkRelays::N0),
+                now,
                 None,
-                None
+                None,
             )
-            .is_err(),
-            "a signing grant without seeds must be rejected"
+            .unwrap()
+        };
+        let peer = iroh::SecretKey::generate().public();
+        let server = format!(
+            "records:\n  - name: server.example.com\n    value: {}\n",
+            peer.to_z32()
         );
+        let entries = |signing: &SigningGrant, yaml: &str| {
+            EntriesJws::sign(yaml, now, &root, signing, &signing_key)
+        };
+
+        let seedless = grant(&[]);
+        assert!(entries(&seedless, "records: []\n").is_err());
+        entries(&seedless, &server).unwrap();
+        entries(&grant(&[EndpointEntry::new(peer, "seed")]), "records: []\n").unwrap();
     }
 
     #[test]

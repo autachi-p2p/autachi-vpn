@@ -118,7 +118,16 @@ members:
 - `domain` holds the full network name. The optional `@`-separated identifiers
   distinguish overlapping networks; DNS records stay below the DNS domain
   before the first `@`.
-- The seed list must be non-empty; every seed needs a description.
+- `seeds` is optional; every seed needs a description. A network needs at
+  least one seed or DNS-listed server (an AAAA record whose value is an
+  endpoint ID), because members only sync from those; a DNS snapshot without
+  either is rejected. Seeds are worth having if you keep the root key apart:
+  only the root key can change them, while the signing key controls DNS
+  records. Example: someone steals the signing key and publishes DNS entries
+  in which their own node is the only server. Without a seed, members then
+  sync only from that evil node. With a seed under your control, you could
+  create a new signing grant (with your root key) and override any evil
+  changes done by the attacker.
 - Every member needs a description.
 - `n0` is required: `true` makes the members reachable via n0's public relays
   and DNS (iroh.link), which then learn their endpoint IDs and addresses.

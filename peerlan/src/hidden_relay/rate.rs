@@ -27,6 +27,12 @@ impl MovingWindow {
         allowed
     }
 
+    /// How many events are within the last `limit.per`.
+    pub fn count(&mut self, now: Instant, limit: Limit) -> usize {
+        self.has_room(now, limit);
+        self.0.len()
+    }
+
     /// Whether another event would be allowed now, without counting it.
     fn has_room(&mut self, now: Instant, limit: Limit) -> bool {
         while self.0.front().is_some_and(|t| expired(*t, now, limit)) {
@@ -108,6 +114,11 @@ impl SenderLimits {
             .senders
             .get_or_insert_with(sender, MovingWindow::default);
         window.allow(now, self.sender_limit)
+    }
+
+    /// Whether a table is at least half full.
+    pub fn is_half_full(&self) -> bool {
+        self.senders.is_half_full() || self.networks.is_half_full()
     }
 
     /// Forgets senders and networks without packets within their limit's

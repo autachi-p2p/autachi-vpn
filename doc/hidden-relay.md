@@ -136,10 +136,11 @@ The client's handshake is one message split into three UDP packets of at most
   sent at 10:01:30 belongs to the period from 10:00, and from 10:04 on no relay
   accepts it.
 
-The relay checks, cheapest first: the MAC, a rate limit per sender, reassembly,
-replay, a global rate limit, decryption, the time (±2 minutes), whether the
-endpoint is a member, and the signature. If any check fails, the relay stays
-silent. A client with a clock that is off by more than about 2 minutes can't
+The relay checks, cheapest first: the MAC, while it is busy a cookie (see
+below), a rate limit per sender, reassembly, replay, a global rate limit,
+decryption, the time (±2 minutes), whether the endpoint is a member, and the
+signature. If any check fails, the relay stays silent, apart from cookie
+replies. A client with a clock that is off by more than about 2 minutes can't
 connect, and doesn't learn why.
 
 Only then does it create a second secret and encapsulate it to the temporary
@@ -168,6 +169,32 @@ push out a member's handshake reliably by sending fast enough. With a random
 entry, a member's handshake survives as long as the attacker's do on average:
 at 100,000 attacker packets per second about 40 ms, while its three packets
 usually arrive within a millisecond.
+
+Cookies: an attacker who knows the relay's public key can send handshakes
+with forged sender addresses, which no per-sender limit stops. So while the
+relay is busy, it first asks every sender to prove its address:
+
+```
+member -> relay   handshake (3 packets)
+relay  -> member  cookie for your address and port (41 bytes, only to packet 0)
+member -> relay   the same 3 packets, each with a MAC made with the cookie
+```
+
+The cookie is a hash of a secret and the sender's address and port. The
+secret changes every 2 minutes, and the previous one stays valid, so the relay
+stores nothing per sender. Without a valid cookie, the relay neither stores
+nor decrypts a packet while it is busy. Forged addresses never see their
+cookie, so their handshakes cost the relay one hash each, and recorded
+handshakes are useless too. The relay counts as busy while it uses at least
+half of its 200 decryptions per second or a table is at least half full, and
+for 10 seconds after. Members then need one more round trip.
+
+The cookie reply is much smaller than the packet it answers, so forged
+addresses can't use the relay to amplify traffic, and the relay sends at most
+2,000 of them per second (about 80 KB/s). Anyone who knows the relay's public
+key or recorded a packet in the last few minutes gets an answer while the
+relay is busy, which reveals that it's a hidden relay; an observer who saw
+the traffic knows that anyway.
 
 Replay protection: each handshake's encapsulation is new, and its hash is the
 handshake's ID. The relay remembers every accepted ID for 6 minutes, until its
@@ -258,11 +285,12 @@ and the relay.
   members are or who talks to whom, and the relay won't respond to the
   observer's own packets.
 - **Denial of service.** Someone who knows the relay's public key, such as a
-  former member, can send handshakes that use up the 200 decryptions per
-  second, so that members' new sessions only get through by chance. Changing
-  the relay's key after removing members stops former members. Someone who
-  only recorded packets can do the same for a few minutes at most, until the
-  MAC key changes. Nobody gets a session this way, and existing sessions
+  former member, and controls many real addresses (not forged ones, which the
+  [cookies](#handshake) stop) can send handshakes that use up the 200
+  decryptions per second, so that members' new sessions only get through by
+  chance. Each IPv6 /48 counts as at most ten senders, so this needs many
+  networks, e.g. a botnet. Changing the relay's key after removing members
+  stops former members. Nobody gets a session this way, and existing sessions
   continue to work.
 - **Local apps.** If the [proxy](#other-apps) is enabled, every app and user on
   the device can use the relays through it. While PeerLAN isn't running, another

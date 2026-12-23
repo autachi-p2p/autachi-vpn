@@ -33,6 +33,11 @@ impl<K: Hash + Eq + Clone, V> BoundedMap<K, V> {
         self.entries.len()
     }
 
+    /// Whether at least half of the room is used, a sign of an attack.
+    pub fn is_half_full(&self) -> bool {
+        self.entries.len() >= self.max / 2
+    }
+
     pub fn contains_key(&self, key: &K) -> bool {
         self.index.contains_key(key)
     }

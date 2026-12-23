@@ -4,9 +4,7 @@
 
 use super::bounded::BoundedMap;
 use super::rate::{network, sender};
-use iroh_utils::hidden_relay::handshake::{
-    FRAGMENTS, HiddenRelayHandshakeFragment, HiddenRelayHandshakeId,
-};
+use iroh_utils::hidden_relay::handshake::{FRAGMENTS, HiddenRelayHandshakeId};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -25,6 +23,13 @@ const MAX_PER_SENDER: usize = 3;
 const MAX_PER_NETWORK: usize = 30;
 
 type Key = (SocketAddr, HiddenRelayHandshakeId);
+
+/// One handshake datagram's part of the message.
+pub struct Chunk<'a> {
+    pub msg_id: HiddenRelayHandshakeId,
+    pub index: usize,
+    pub chunk: &'a [u8],
+}
 
 /// The handshakes of which some fragments are still missing.
 pub struct Reassembly {
@@ -106,12 +111,7 @@ impl Reassembly {
     /// Adds one fragment.  Returns the whole message if this was the last
     /// missing fragment of its handshake; otherwise keeps the fragment until the
     /// others arrive.
-    pub fn add(
-        &mut self,
-        from: SocketAddr,
-        fragment: HiddenRelayHandshakeFragment,
-        now: Instant,
-    ) -> Option<Vec<u8>> {
+    pub fn add(&mut self, from: SocketAddr, fragment: Chunk, now: Instant) -> Option<Vec<u8>> {
         let key = (from, fragment.msg_id);
         if !self.incomplete.contains_key(&key) && !self.counts.add(from.ip()) {
             return None;
@@ -133,6 +133,11 @@ impl Reassembly {
         let handshake = self.incomplete.remove(&key)?;
         self.counts.remove(from.ip());
         Some(handshake.chunks.into_iter().flatten().flatten().collect())
+    }
+
+    /// Whether the table is at least half full.
+    pub fn is_half_full(&self) -> bool {
+        self.incomplete.is_half_full()
     }
 
     /// Forgets handshakes whose remaining fragments didn't arrive in time.
@@ -173,7 +178,7 @@ mod tests {
         ];
         for (port, id, index, message) in events {
             let from = SocketAddr::from(([192, 0, 2, 1], *port));
-            let fragment = HiddenRelayHandshakeFragment {
+            let fragment = Chunk {
                 msg_id: [*id; 8],
                 index: *index,
                 chunk: &[*index as u8],
@@ -190,7 +195,7 @@ mod tests {
     fn a_sender_gets_at_most_three_slots() {
         let now = Instant::now();
         let mut reassembly = Reassembly::default();
-        let first = |id: u8| HiddenRelayHandshakeFragment {
+        let first = |id: u8| Chunk {
             msg_id: [id; 8],
             index: 0,
             chunk: &[0],

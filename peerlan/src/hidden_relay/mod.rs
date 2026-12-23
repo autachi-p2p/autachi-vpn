@@ -10,6 +10,7 @@
 
 pub(crate) mod apps;
 mod bounded;
+mod cookie;
 mod rate;
 mod reassembly;
 pub mod server;

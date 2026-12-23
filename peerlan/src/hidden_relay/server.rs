@@ -9,6 +9,8 @@
 //!    create it, so other people's junk can't use up the rate limits.  Its
 //!    key changes every 2 minutes, so recorded datagrams stop working after
 //!    a few minutes,
+//!    - while the relay is busy, a cookie that proves the client's address
+//!      (see `cookie`); without one, the relay only answers with a cookie,
 //! 2. rate limits per sender (IPv4 address or IPv6 /64) and per IPv6 /48,
 //! 3. reassembly: a handshake arrives as several datagrams, which wait in
 //!    `Reassembly` until the last one is there,
@@ -22,15 +24,16 @@
 //! [`iroh_utils::hidden_relay::handshake`]) and answer.
 
 use super::RelayServerConfig;
+use super::cookie::Cookies;
 use super::rate::{Limit, MovingWindow, SenderLimits};
-use super::reassembly::Reassembly;
+use super::reassembly::{Chunk, Reassembly};
 use super::sessions::{Route, Sessions};
 use crate::networks::{Fingerprint, Networks};
 use anyhow::{Context, Result};
 use iroh::EndpointId;
 use iroh_utils::hidden_relay::handshake::{
     AcceptedHiddenRelayHandshake, HiddenRelayHandshake, HiddenRelayHandshakeId, MAC_LIFETIME_MS,
-    check_fragment,
+    check_fragment, cookie_reply,
 };
 use iroh_utils::hidden_relay::keys::RelaySecretKey;
 use iroh_utils::hidden_relay::session::HiddenRelaySessionId;
@@ -66,6 +69,16 @@ const DECRYPT_LIMIT: Limit = Limit {
     max: 200,
     per: Duration::from_secs(1),
 };
+/// Cookie replies across all senders.  Each one is a 41-byte packet to a
+/// possibly forged address, so this bounds what the relay sends to victims of
+/// forged addresses to about 80 KB/s.
+const COOKIE_REPLY_LIMIT: Limit = Limit {
+    max: 2000,
+    per: Duration::from_secs(1),
+};
+/// How long the relay keeps asking for cookies after it was last busy, so
+/// that it doesn't switch back and forth during an attack.
+const BUSY_TIME: Duration = Duration::from_secs(10);
 /// How often unused sessions end and expired memberships are noticed.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 /// Absorbs bursts while the relay is busy.
@@ -85,12 +98,21 @@ pub fn start(
              nobody can use the relay. It must be a seed or DNS-listed server of a closed network."
         );
     }
+    spawn(config, key, networks, Handshakes::default())
+}
+
+fn spawn(
+    config: RelayServerConfig,
+    key: RelaySecretKey,
+    networks: Arc<Networks>,
+    handshakes: Handshakes,
+) -> Result<AbortOnDropHandle<()>> {
     let sockets = Sockets::bind(config.port)
         .with_context(|| format!("hidden relay: cannot bind UDP port {}", config.port))?;
     info!("Hidden relay serves UDP port {}", config.port);
     let relay = Relay {
         sessions: Sessions::new(key.public().id()),
-        handshakes: Handshakes::default(),
+        handshakes,
         key: Arc::new(key),
         config,
         networks,
@@ -111,9 +133,30 @@ struct Handshakes {
     reassembly: Reassembly,
     senders: SenderLimits,
     decrypted: MovingWindow,
+    cookies: Cookies,
+    cookie_replies: MovingWindow,
+    /// Until when the relay asks for cookies.
+    busy_until: Option<Instant>,
     /// Accepted handshakes and when (in Unix milliseconds) they can be
     /// forgotten: their MAC is then too old anyway.
     accepted: HashMap<[u8; 32], u64>,
+}
+
+impl Handshakes {
+    /// Whether the relay asks for cookies: while it decrypts at least half
+    /// of its limit or a table is at least half full, and `BUSY_TIME` after.
+    fn is_busy(&mut self, now: Instant) -> bool {
+        if self.decrypted.count(now, DECRYPT_LIMIT) >= DECRYPT_LIMIT.max / 2
+            || self.reassembly.is_half_full()
+            || self.senders.is_half_full()
+        {
+            if self.busy_until.is_none_or(|until| until <= now) {
+                info!("Hidden relay: busy, asking for cookies");
+            }
+            self.busy_until = Some(now + BUSY_TIME);
+        }
+        self.busy_until.is_some_and(|until| now < until)
+    }
 }
 
 impl Default for Handshakes {
@@ -122,6 +165,9 @@ impl Default for Handshakes {
             reassembly: Reassembly::default(),
             senders: SenderLimits::new(SENDER_LIMIT, NETWORK_LIMIT),
             decrypted: MovingWindow::default(),
+            cookies: Cookies::new(Instant::now()),
+            cookie_replies: MovingWindow::default(),
+            busy_until: None,
             accepted: HashMap::new(),
         }
     }
@@ -151,7 +197,7 @@ impl Relay {
                             if let Some((packet, to)) = self.sessions.receive(packet, route, now) {
                                 sockets.send(&packet, to);
                             }
-                        } else if let Some((msg_id, message)) = self.handshake(packet, route, now) {
+                        } else if let Some((msg_id, message)) = self.handshake(packet, route, now, &sockets) {
                             self.verify(msg_id, message, route, verified_tx.clone());
                         }
                     });
@@ -170,14 +216,33 @@ impl Relay {
         datagram: &[u8],
         route: Route,
         now: Instant,
+        sockets: &Sockets,
     ) -> Option<(HiddenRelayHandshakeId, HiddenRelayHandshake)> {
         let fragment = check_fragment(self.key.public(), datagram, unix_ms())?;
         let handshakes = &mut self.handshakes;
+        let proven = fragment.has_cookie_mac()
+            && handshakes
+                .cookies
+                .is_valid(route.client, now, |cookie| fragment.has_cookie(cookie));
+        if !proven && handshakes.is_busy(now) {
+            // One reply per handshake, not per datagram.
+            if fragment.index == 0 && handshakes.cookie_replies.allow(now, COOKIE_REPLY_LIMIT) {
+                let cookie = handshakes.cookies.cookie(route.client, now);
+                let reply = cookie_reply(self.key.public(), &fragment.msg_id, &cookie);
+                sockets.send(&reply, route);
+            }
+            return None;
+        }
         if !handshakes.senders.allow(route.client.ip(), now) {
             return None;
         }
         let msg_id = fragment.msg_id;
-        let message = handshakes.reassembly.add(route.client, fragment, now)?;
+        let chunk = Chunk {
+            msg_id: fragment.msg_id,
+            index: fragment.index,
+            chunk: fragment.chunk,
+        };
+        let message = handshakes.reassembly.add(route.client, chunk, now)?;
         let message = HiddenRelayHandshake::parse(&message)?;
         if handshakes.accepted.contains_key(&message.replay_id())
             || !handshakes.decrypted.allow(now, DECRYPT_LIMIT)
@@ -662,5 +727,36 @@ mod tests {
         let mut buf = [0; 100];
         let answer = tokio::time::timeout(Duration::from_millis(300), socket.recv(&mut buf));
         assert!(answer.await.is_err());
+    }
+
+    /// While busy, the relay only takes handshakes with a cookie, so members
+    /// only get in if they answer the cookie reply.
+    #[tokio::test]
+    async fn members_connect_through_a_busy_relay() {
+        let keys: Vec<_> = (0..3).map(|_| SecretKey::generate()).collect();
+        let dir = tempfile::TempDir::new().unwrap();
+        let networks = network(dir.path(), &[keys[0].public(), keys[1].public()]).await;
+        let port = std::net::UdpSocket::bind("127.0.0.1:0")
+            .and_then(|socket| socket.local_addr())
+            .unwrap()
+            .port();
+        let key = RelaySecretKey::generate();
+        let public = Arc::new(key.public().clone());
+        let config = RelayServerConfig {
+            port,
+            networks: NetworkSelection::All,
+        };
+        let handshakes = Handshakes {
+            busy_until: Some(Instant::now() + Duration::from_secs(3600)),
+            ..Handshakes::default()
+        };
+        let _relay = spawn(config, key, networks, handshakes).unwrap();
+
+        let relay = HiddenRelay::new(public, vec![format!("127.0.0.1:{port}")]);
+        let a = node(&keys[0], &relay).await;
+        let b = node(&keys[1], &relay).await;
+        let stranger = node(&keys[2], &relay).await;
+        connect(&a, &b).await.expect("members connect");
+        assert!(connect(&stranger, &b).await.is_none());
     }
 }

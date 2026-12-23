@@ -179,15 +179,17 @@ enum NetworkCommand {
         /// Root key ID (hex) or network name
         #[arg(value_name = "ROOT_OR_NETWORK_NAME")]
         selector: String,
-        /// Output file
-        #[arg(long, default_value = "network.yaml", value_name = "FILE")]
+        /// Output file, e.g. network.yaml (overwritten if it exists)
+        #[arg(long, value_name = "FILE")]
         out: PathBuf,
     },
 
     /// Import a network YAML or a signed invite
     Import {
-        /// network.yaml or invite file
-        input: PathBuf,
+        /// The invite itself (it starts with `eyJ`), `-` to read the invite or
+        /// YAML from stdin, or a file (network.yaml or an invite file)
+        #[arg(value_name = "INVITE|-|FILE")]
+        input: String,
         /// Combined signing key file (defaults to the state file for the YAML network name)
         #[arg(long)]
         signing: Option<PathBuf>,

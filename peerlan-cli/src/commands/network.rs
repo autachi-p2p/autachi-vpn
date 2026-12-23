@@ -5,7 +5,7 @@ use peerlan::networks::{
     Fingerprint, GrantPolicy, GrantSecretKey, Invite, NetworkConfig, RootGrant, RootKeyFile,
     SigningGrant, SigningKeyFile, SyncOutcome, ZoneInfo, format_time,
 };
-use std::io::{self, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use time::Duration as TimeDuration;
 use time::OffsetDateTime;
@@ -25,7 +25,11 @@ pub async fn create(config_dir: &Path, config: PathBuf, offline: bool) -> Result
     let config_data = NetworkConfig::from_yaml(&text)?;
     println!("Creating network {}", config_data.domain);
     generate_root(config_dir, config, 0, None, offline, false).await?;
-    import_network_yaml(config_dir, &text, None, true).await?;
+    let prompt = Prompt {
+        assume_yes: true,
+        stdin_taken: false,
+    };
+    import_network_yaml(config_dir, &text, None, prompt).await?;
     Ok(())
 }
 
@@ -261,7 +265,7 @@ async fn root_is_known(config_dir: &Path, root: Fingerprint) -> Result<bool> {
 
 /// Prints a new root's full-takeover warning and asks for confirmation unless
 /// `yes`.
-async fn confirm_new_root(config_dir: &Path, root: &RootGrant, yes: bool) -> Result<()> {
+async fn confirm_new_root(config_dir: &Path, root: &RootGrant, prompt: Prompt) -> Result<()> {
     if root_is_known(config_dir, root.kid).await? {
         return Ok(());
     }
@@ -290,44 +294,105 @@ async fn confirm_new_root(config_dir: &Path, root: &RootGrant, yes: bool) -> Res
     println!("root owner controls them. Only continue if you trust that owner for");
     println!("this domain. Avoiding TLD overlap or an excessively broad takeover is");
     println!("the root owner's responsibility.");
-    if yes {
+    if prompt.assume_yes {
         println!("Accepted (--yes).");
         return Ok(());
     }
 
     print!("Trust this root and take over this domain? [y/N] ");
     io::stdout().flush()?;
-    let mut answer = String::new();
-    if io::stdin().read_line(&mut answer)? == 0 {
-        bail!("import cancelled");
-    }
+    let answer = prompt.read_answer()?;
     match answer.trim().to_ascii_lowercase().as_str() {
         "y" | "yes" => Ok(()),
         _ => bail!("import cancelled"),
     }
 }
 
+/// Where `network import` reads its input from.
+enum ImportSource {
+    /// The invite given on the command line.
+    Argument,
+    Stdin,
+    File,
+}
+
+impl ImportSource {
+    /// `-` is stdin, invite text (it starts with `eyJ`) is used as is, and
+    /// anything else is a file.
+    fn read(input: &str) -> Result<(Self, String)> {
+        if input == "-" {
+            let mut text = String::new();
+            io::stdin()
+                .read_to_string(&mut text)
+                .context("failed to read stdin")?;
+            Ok((Self::Stdin, text))
+        } else if Invite::split(input).is_some() {
+            Ok((Self::Argument, input.to_string()))
+        } else {
+            Ok((Self::File, read(Path::new(input))?))
+        }
+    }
+}
+
 pub async fn import(
     config_dir: &Path,
-    input: PathBuf,
+    input: String,
     signing: Option<PathBuf>,
     assume_yes: bool,
 ) -> Result<()> {
-    let text = read(&input)?;
+    let (source, text) = ImportSource::read(&input)?;
+    let prompt = Prompt {
+        assume_yes,
+        stdin_taken: matches!(source, ImportSource::Stdin),
+    };
     if let Some((dns, members)) = Invite::split(&text) {
         if signing.is_some() {
             bail!("--signing is only used when importing network.yaml");
         }
         let invite = Invite::from_parts(dns, members)?;
-        return import_invite(config_dir, invite, assume_yes).await;
+        return import_invite(config_dir, invite, prompt).await;
     }
-    import_network_yaml(config_dir, &text, signing, assume_yes).await
+    import_network_yaml(config_dir, &text, signing, prompt).await
+}
+
+/// How to ask whether to trust a new root.
+#[derive(Clone, Copy)]
+struct Prompt {
+    /// `--yes`: don't ask.
+    assume_yes: bool,
+    /// The input came from stdin, so the answer has to come from the
+    /// terminal.
+    stdin_taken: bool,
+}
+
+impl Prompt {
+    /// Reads one line of the user's answer.
+    fn read_answer(self) -> Result<String> {
+        let mut answer = String::new();
+        if self.stdin_taken {
+            let terminal = open_terminal()
+                .context("the input came from stdin and there is no terminal to ask; pass --yes")?;
+            io::BufReader::new(terminal).read_line(&mut answer)?;
+        } else {
+            io::stdin().read_line(&mut answer)?;
+        }
+        Ok(answer)
+    }
+}
+
+/// The controlling terminal, for questions while stdin carries data.
+fn open_terminal() -> io::Result<std::fs::File> {
+    #[cfg(windows)]
+    let path = "CONIN$";
+    #[cfg(not(windows))]
+    let path = "/dev/tty";
+    std::fs::File::open(path)
 }
 
 /// Confirms a new root with the user, then lets the daemon import the
 /// invite.
-async fn import_invite(config_dir: &Path, invite: Invite, assume_yes: bool) -> Result<()> {
-    confirm_new_root(config_dir, invite.root(), assume_yes).await?;
+async fn import_invite(config_dir: &Path, invite: Invite, prompt: Prompt) -> Result<()> {
+    confirm_new_root(config_dir, invite.root(), prompt).await?;
     let response = super::request(
         config_dir,
         ControlRequest::ImportBundle {
@@ -344,7 +409,7 @@ async fn import_network_yaml(
     config_dir: &Path,
     yaml: &str,
     signing: Option<PathBuf>,
-    assume_yes: bool,
+    prompt: Prompt,
 ) -> Result<()> {
     let config = NetworkConfig::from_yaml(yaml)?;
     if let Some(signing_path) = signing {
@@ -352,7 +417,7 @@ async fn import_network_yaml(
         let signing = signing_file.parse_and_verify()?;
         let signing_key = signing_file.secret_key()?;
         config.verify(&signing)?;
-        confirm_new_root(config_dir, &signing.root, assume_yes).await?;
+        confirm_new_root(config_dir, &signing.root, prompt).await?;
         let now = OffsetDateTime::now_utc();
         let (entries, members) = config.sign(&signing, &signing_key, now)?;
         let response = super::request(
@@ -381,7 +446,7 @@ async fn import_network_yaml(
         )
     })?;
     let signing = SigningGrant::parse_embedded(&grant)?;
-    confirm_new_root(config_dir, &signing.root, assume_yes).await?;
+    confirm_new_root(config_dir, &signing.root, prompt).await?;
     let response = super::request(
         config_dir,
         ControlRequest::ImportNetworkYaml {

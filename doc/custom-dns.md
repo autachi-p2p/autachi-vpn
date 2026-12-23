@@ -315,8 +315,23 @@ peerlan network import client.jws
 peerlan network import server.invite
 ```
 
+Instead of a file, the invite can be passed directly or through stdin, e.g.
+when it was sent as text:
+
+```bash
+peerlan network import 'eyJhbGciOi...'
+ssh seed 'peerlan network invite mymesh.peerlan' | peerlan network import -
+```
+
+An argument that starts with `eyJ` is the invite itself, `-` reads the invite
+(or a network YAML) from stdin, and anything else is a file. A one-line
+invite works directly; a two-line full invite needs quoting with its line
+break, so a file or stdin is easier there.
+
 The first trust of a new root prints the full-takeover warning and prompts.
-`-y` / `--yes` skips the prompt but still prints the warning. A full invite is
+`-y` / `--yes` skips the prompt but still prints the warning. With the input
+on stdin, the prompt reads the answer from the terminal; without one (e.g.
+in a script), pass `--yes`. A full invite is
 rejected for ordinary clients even if the file leaks. A full network name can
 belong to only one trusted root; importing a second root with the same name is
 rejected. Different names may share a DNS domain.

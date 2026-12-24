@@ -11,6 +11,14 @@ OUT_DIR="$APP_IOS/Frameworks"
 XCFRAMEWORK="$OUT_DIR/PeerLanMobile.xcframework"
 BINDINGS_DIR="$APP_IOS/Sources/PeerLanMobile"
 
+# Make cargo work in Xcode build phases:
+# - Xcode doesn't inherit the shell's PATH, so ~/.cargo/bin is missing.
+# - Xcode's PATH starts with the toolchain's own clang, which has no default
+#   SDK, unlike the /usr/bin one. The host build below needs that default.
+# - SDKROOT points at the iOS SDK, which is also wrong for the host build.
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:/usr/bin:$PATH"
+unset SDKROOT
+
 # Kotlin/Native's Swift export and the app both target iOS 18+; the Rust core
 # also needs a modern deployment target (aws-lc's ___chkstk_darwin is not
 # available on the default iOS 10 min).

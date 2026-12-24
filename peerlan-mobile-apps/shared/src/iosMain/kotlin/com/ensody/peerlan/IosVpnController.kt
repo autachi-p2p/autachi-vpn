@@ -20,12 +20,16 @@ import platform.Foundation.NSFileManager
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSUserDefaults
+import platform.NetworkExtension.NEOnDemandRuleConnect
 import platform.NetworkExtension.NETunnelProviderManager
 import platform.NetworkExtension.NETunnelProviderProtocol
 import platform.NetworkExtension.NETunnelProviderSession
+import platform.NetworkExtension.NEVPNConfigurationChangeNotification
 import platform.NetworkExtension.NEVPNConnection
 import platform.NetworkExtension.NEVPNStatusConnected
+import platform.NetworkExtension.NEVPNStatusConnecting
 import platform.NetworkExtension.NEVPNStatusDidChangeNotification
+import platform.NetworkExtension.NEVPNStatusReasserting
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -91,6 +95,8 @@ internal object IosVpnController : VpnController {
 
     private val _isRunning = MutableStateFlow(false)
     override val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+    private val _isStarting = MutableStateFlow(false)
+    override val isStarting: StateFlow<Boolean> = _isStarting.asStateFlow()
 
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 16)
     override val errors: SharedFlow<String> = _errors.asSharedFlow()
@@ -129,15 +135,31 @@ internal object IosVpnController : VpnController {
                 scope.launch { refreshStatus() }
             }
         }
+        // Connect On Demand can also be switched in the iOS Settings.
+        NSNotificationCenter.defaultCenter.addObserverForName(
+            name = NEVPNConfigurationChangeNotification,
+            `object` = null,
+            queue = NSOperationQueue.mainQueue,
+        ) { _ ->
+            scope.launch {
+                currentManager = loadAllManagers().firstOrNull()
+                refreshStatus()
+            }
+        }
         scope.launch { refreshStatus() }
     }
 
-    /** Reads the tunnel state from the loaded manager into [isRunning]. */
+    /** Reads the tunnel state from the loaded manager into [isRunning] and [isStarting]. */
     private suspend fun refreshStatus() {
-        val manager = currentManager ?: loadAllManagers().firstOrNull() ?: return
+        val manager = currentManager ?: loadAllManagers().firstOrNull()
         currentManager = manager
-        _isRunning.value = (manager.connection as? NETunnelProviderSession)
-            ?.status == NEVPNStatusConnected
+        val status = (manager?.connection as? NETunnelProviderSession)?.status
+        val running = status == NEVPNStatusConnected
+        // Between two attempts of Connect On Demand the status is disconnected.
+        val retrying = manager != null && manager.enabled && manager.onDemandEnabled
+        _isRunning.value = running
+        _isStarting.value = !running &&
+            (retrying || status == NEVPNStatusConnecting || status == NEVPNStatusReasserting)
     }
 
     override fun nodeId(): String {
@@ -257,7 +279,16 @@ internal object IosVpnController : VpnController {
             )
             manager.localizedDescription = "PeerLAN"
             manager.enabled = true
-            saveManager(manager)
+            // iOS apps can't start at boot. With this rule, iOS itself brings
+            // the tunnel up after a reboot or an unexpected stop.
+            manager.onDemandRules = listOf(NEOnDemandRuleConnect())
+            manager.onDemandEnabled = true
+            if (!saveManager(manager)) {
+                // E.g. the user didn't allow it. Drop the unsaved changes.
+                currentManager = null
+                refreshStatus()
+                return@withContext
+            }
             startTunnel(manager)
         } catch (t: Throwable) {
             reportError(t.message ?: t.toString())
@@ -265,8 +296,13 @@ internal object IosVpnController : VpnController {
     }
 
     override suspend fun stop() = withContext(Dispatchers.Main) {
-        val manager = currentManager ?: loadAllManagers().firstOrNull() ?: return@withContext
+        // Loaded again because the user may have changed it in the iOS Settings,
+        // and iOS refuses to save an outdated configuration.
+        val manager = loadAllManagers().firstOrNull() ?: return@withContext
         currentManager = manager
+        // Otherwise iOS would reconnect right away.
+        manager.onDemandEnabled = false
+        saveManager(manager)
         (manager.connection as? NETunnelProviderSession)?.stopVPNTunnel()
     }
 
@@ -279,7 +315,7 @@ internal object IosVpnController : VpnController {
         _endpointConfig.value = endpointConfig
         _firewallConfig.value = firewallConfig
         _routesConfig.value = routesConfig
-        if (_isRunning.value) {
+        if (_isRunning.value || _isStarting.value) {
             // Restart the tunnel so the new config takes effect; the
             // extension reads the config from the providerConfiguration on
             // each start.
@@ -311,13 +347,14 @@ internal object IosVpnController : VpnController {
             }
         }
 
-    private suspend fun saveManager(manager: NETunnelProviderManager) =
+    /** Returns whether saving succeeded; failures are already reported. */
+    private suspend fun saveManager(manager: NETunnelProviderManager): Boolean =
         suspendCancellableCoroutine { cont ->
             manager.saveToPreferencesWithCompletionHandler { error ->
                 if (error != null) {
                     reportError("VPN configuration could not be saved: $error")
                 }
-                cont.resume(Unit)
+                cont.resume(error == null)
             }
         }
 

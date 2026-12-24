@@ -24,6 +24,12 @@ targets:
       properties:
         CFBundleDisplayName: PeerLAN
         UILaunchScreen: {}
+        # App Store Connect rejects iPad apps that don't support all of them.
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         CADisableMinimumFrameDurationOnPhone: true
         # Invites are `.peerlan` files: tapping one in Mail, Files, WhatsApp,
         # Signal, ... opens the app (see VpnApp.swift).
@@ -38,13 +44,18 @@ targets:
             CFBundleTypeRole: Viewer
             LSHandlerRank: Owner
             LSItemContentTypes: [com.ensody.peerlan.invite]
+          # Signal appends `.bin` to the file name, which iOS takes for a
+          # MacBinary archive. The app checks the content.
+          - CFBundleTypeName: Binary File
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.apple.macbinary-archive]
         LSSupportsOpeningDocumentsInPlace: false
     entitlements:
       path: PeerLAN/PeerLAN.entitlements
       properties:
         com.apple.developer.networking.networkextension:
           - packet-tunnel-provider
-        com.apple.developer.networking.vpn.api.personal-vpn: true
         com.apple.security.application-groups:
           - group.com.ensody.peerlan
     dependencies:
@@ -104,6 +115,7 @@ targets:
     info:
       path: PacketTunnel/Info.plist
       properties:
+        CFBundleDisplayName: PeerLAN
         NSExtension:
           NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).VpnPacketTunnelProvider"
@@ -112,7 +124,6 @@ targets:
       properties:
         com.apple.developer.networking.networkextension:
           - packet-tunnel-provider
-        com.apple.developer.networking.vpn.api.personal-vpn: true
         com.apple.security.application-groups:
           - group.com.ensody.peerlan
     dependencies: []
@@ -151,3 +162,14 @@ targets:
           - "Foundation"
           - "-liconv"
           - "-lresolv"
+
+schemes:
+  PeerLAN:
+    build:
+      targets:
+        PeerLAN: all
+        PeerLanPacketTunnel: all
+    run:
+      config: Debug
+    archive:
+      config: Release

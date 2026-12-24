@@ -1,5 +1,6 @@
 package com.ensody.peerlan
 
+import androidx.compose.ui.uikit.OnFocusBehavior
 import androidx.compose.ui.window.ComposeUIViewController
 import platform.UIKit.UIViewController
 
@@ -11,5 +12,11 @@ import platform.UIKit.UIViewController
  */
 public fun MainViewController(): UIViewController {
     VpnControllerProvider.register(IosVpnController)
-    return ComposeUIViewController { MainUi() }
+    return ComposeUIViewController(
+        // MainUi makes room for the keyboard itself (imePadding). By default,
+        // the whole view would additionally be moved up.
+        configure = { onFocusBehavior = OnFocusBehavior.DoNothing },
+    ) {
+        MainUi()
+    }
 }

@@ -27,6 +27,9 @@ public class VpnViewModel(
     /** Whether the tunnel is up. */
     public val isRunning: StateFlow<Boolean> = service.isRunning
 
+    /** Whether the tunnel isn't up yet, but the system keeps trying. */
+    public val isStarting: StateFlow<Boolean> = service.isStarting
+
     /** This node's stable identity, for display. */
     public val nodeId: String = service.nodeId()
 

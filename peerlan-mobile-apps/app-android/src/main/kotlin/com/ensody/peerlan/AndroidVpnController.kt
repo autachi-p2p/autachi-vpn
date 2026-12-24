@@ -27,6 +27,9 @@ object AndroidVpnController : VpnController {
     private val _isRunning = MutableStateFlow(false)
     override val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
+    // Android doesn't retry by itself; a failed start is final.
+    override val isStarting: StateFlow<Boolean> = MutableStateFlow(false)
+
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 16)
     override val errors: SharedFlow<String> = _errors.asSharedFlow()
 

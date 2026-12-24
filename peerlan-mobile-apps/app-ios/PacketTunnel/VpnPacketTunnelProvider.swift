@@ -193,7 +193,9 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
         fullDnsProxy: Bool,
         matchDomains: [String]
     ) -> NEPacketTunnelNetworkSettings {
-        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "vpn")
+        // PeerLAN has no single remote endpoint, but iOS rejects the settings
+        // unless this is an IP address.
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
         settings.mtu = NSNumber(value: mtu)
 
         // Route only PeerLAN's 0200::/8 plus the accepted router ranges into the
@@ -230,11 +232,11 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
         // the core resolves everything itself, so the magic resolver becomes a
         // full forwarding proxy for all queries (strict-mode DNS).
         if fullDnsProxy {
-            // Empty match domains make the tunnel resolver the default for
-            // every query; the core forwards queries outside trusted roots to
+            // The empty string matches every domain, so all queries go to the
+            // tunnel resolver; the core forwards those outside trusted roots to
             // the configured DoH/DoT upstreams.
             let dns = NEDNSSettings(servers: ["0200::53"])
-            dns.matchDomains = []
+            dns.matchDomains = [""]
             settings.dnsSettings = dns
         } else if !matchDomains.isEmpty {
             // Split DNS: only the trusted root domains use the tunnel

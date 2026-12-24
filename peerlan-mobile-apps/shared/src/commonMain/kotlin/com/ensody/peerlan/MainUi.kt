@@ -1,11 +1,14 @@
 package com.ensody.peerlan
 
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -30,6 +33,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -42,7 +47,11 @@ public fun MainUi() {
         val errorDisplay = remember { SnackbarErrorDisplay(snackbarHostState, scope) }
         CompositionLocalProvider(LocalErrorDisplay provides errorDisplay) {
             Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
-                VpnScreen(snackbarHostState, Modifier.padding(padding))
+                // imePadding shrinks the scroll area to what the keyboard leaves visible.
+                VpnScreen(
+                    snackbarHostState,
+                    Modifier.padding(padding).consumeWindowInsets(padding).imePadding(),
+                )
             }
         }
     }
@@ -55,6 +64,7 @@ private fun VpnScreen(snackbarHostState: SnackbarHostState, modifier: Modifier =
     }
     val errorDisplay = LocalErrorDisplay.current
     val isRunning by viewModel.isRunning.collectAsStateWithLifecycle()
+    val isStarting by viewModel.isStarting.collectAsStateWithLifecycle()
     val endpointDraft by viewModel.endpointDraft.collectAsStateWithLifecycle()
     val firewallDraft by viewModel.firewallDraft.collectAsStateWithLifecycle()
     val routesDraft by viewModel.routesDraft.collectAsStateWithLifecycle()
@@ -87,13 +97,25 @@ private fun VpnScreen(snackbarHostState: SnackbarHostState, modifier: Modifier =
         }
     }
 
+    val focusManager = LocalFocusManager.current
     Column(
-        modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        modifier = modifier
+            .fillMaxSize()
+            // Tapping outside of a text field closes the keyboard.
+            .pointerInput(focusManager) { detectTapGestures { focusManager.clearFocus() } }
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text("PeerLAN", style = MaterialTheme.typography.headlineMedium)
-        Text(if (isRunning) "Tunnel active" else "Tunnel stopped")
+        Text(
+            when {
+                isRunning -> "Tunnel active"
+                isStarting -> "Tunnel connecting…"
+                else -> "Tunnel stopped"
+            },
+        )
         Text(
             "Connections: ${connectionStats.active} active, ${connectionStats.dialing} dialing",
             style = MaterialTheme.typography.bodySmall,
@@ -114,8 +136,9 @@ private fun VpnScreen(snackbarHostState: SnackbarHostState, modifier: Modifier =
                 }
             }
         }
-        Button(onClick = { if (isRunning) viewModel.stop() else viewModel.start() }) {
-            Text(if (isRunning) "Stop" else "Start")
+        val canStop = isRunning || isStarting
+        Button(onClick = { if (canStop) viewModel.stop() else viewModel.start() }) {
+            Text(if (canStop) "Stop" else "Start")
         }
 
         privateDnsWarning?.let { warning ->

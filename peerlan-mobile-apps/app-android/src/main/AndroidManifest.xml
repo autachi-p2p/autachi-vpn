@@ -22,7 +22,8 @@
       android:name="com.ensody.peerlan.MainActivity"
       android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
       android:exported="true"
-      android:launchMode="singleInstance">
+      android:launchMode="singleInstance"
+      android:windowSoftInputMode="adjustResize">
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />
         <category android:name="android.intent.category.DEFAULT" />

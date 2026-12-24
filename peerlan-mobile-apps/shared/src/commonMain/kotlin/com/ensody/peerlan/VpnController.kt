@@ -45,6 +45,12 @@ public interface VpnController {
     /** Whether the tunnel is currently up. */
     public val isRunning: StateFlow<Boolean>
 
+    /**
+     * Whether the system is bringing the tunnel up or will retry by itself
+     * (iOS Connect On Demand).  [stop] ends that, too.
+     */
+    public val isStarting: StateFlow<Boolean>
+
     /** One-time failure events (e.g. VPN slot taken, consent denied). */
     public val errors: SharedFlow<String>
 
@@ -105,7 +111,7 @@ public interface VpnController {
     /** Tear the tunnel down. */
     public suspend fun stop()
 
-    /** Persist the three documents; restarts the tunnel when it is running. */
+    /** Persist the three documents; restarts the tunnel when it is running or starting. */
     public suspend fun saveConfig(
         endpointConfig: String,
         firewallConfig: String,

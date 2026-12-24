@@ -129,6 +129,21 @@ struct RunningNode {
     networks: Arc<peerlan::networks::Networks>,
 }
 
+/// What an invite would join, shown before the user agrees to trust it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteInfo {
+    /// The root fingerprint (hex).
+    pub root: String,
+    /// The full network name, e.g. `mymesh.peerlan@10-dev`.
+    pub name: String,
+    /// The DNS domain the network takes over, with all its subdomains.
+    pub domain: String,
+    /// Whether this device already trusts the root, so importing only
+    /// updates the network.
+    pub trusted: bool,
+}
+
 /// Public information about one trusted root-signed network.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -543,6 +558,21 @@ impl Node {
             .import_invite(invite, replace, local_id)
             .network()?
             .into())
+    }
+
+    /// Verifies an invite without importing it and tells what it would join,
+    /// so the app can ask before trusting a new root.
+    pub fn dns_inspect_invite(&self, bundle: String) -> Result<InviteInfo, VpnError> {
+        let invite = peerlan::networks::Invite::parse(&bundle).bad_config()?;
+        let root = invite.root();
+        let fingerprint = root.kid.to_hex();
+        let trusted = self.dns_list()?.iter().any(|zone| zone.root == fingerprint);
+        Ok(InviteInfo {
+            root: fingerprint,
+            name: root.scope.name.clone(),
+            domain: root.scope.domain.clone(),
+            trusted,
+        })
     }
 
     /// Export a self-contained DNS entries JWS.

@@ -28,6 +28,39 @@
         <category android:name="android.intent.category.DEFAULT" />
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
+      <!-- Invite files (`.peerlan`) opened from a file manager or browser
+           download, where the name is part of the URI. -->
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="content" />
+        <data android:scheme="file" />
+        <data android:host="*" />
+        <data android:mimeType="*/*" />
+        <data android:pathPattern=".*\\.peerlan" />
+        <data android:pathPattern=".*\\..*\\.peerlan" />
+        <data android:pathPattern=".*\\..*\\..*\\.peerlan" />
+        <data android:pathPattern=".*\\..*\\..*\\..*\\.peerlan" />
+      </intent-filter>
+      <!-- Mail and messenger apps (Gmail, WhatsApp, Signal, ...) open
+           attachments through content URIs without the file name, typed by
+           extension; Android doesn't know `.peerlan`, so they arrive as
+           generic binary data. The app checks the content and rejects
+           anything that isn't an invite. -->
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:scheme="content" />
+        <data android:mimeType="application/octet-stream" />
+      </intent-filter>
+      <!-- "Share" an invite file or the invite text from a chat to PeerLAN. -->
+      <intent-filter>
+        <action android:name="android.intent.action.SEND" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="application/octet-stream" />
+        <data android:mimeType="text/plain" />
+      </intent-filter>
     </activity>
 
     <service

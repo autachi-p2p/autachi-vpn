@@ -186,7 +186,6 @@ fun KotlinMultiplatformExtension.allTvos() {
 }
 
 fun KotlinMultiplatformExtension.allWatchos(onlyComposeSupport: Boolean) {
-    watchosArm32()
     watchosArm64()
     watchosSimulatorArm64()
     if (!onlyComposeSupport) {

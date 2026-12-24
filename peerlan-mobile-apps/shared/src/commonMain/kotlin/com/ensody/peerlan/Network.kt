@@ -36,6 +36,19 @@ public data class NetworkInfo(
     public val recordCount: Int,
 )
 
+/** What an invite would join, shown before the user agrees to trust it. */
+@Serializable
+public data class InviteInfo(
+    /** The root fingerprint (hex). */
+    public val root: String,
+    /** The full network name, e.g. `mymesh.peerlan@10-dev`. */
+    public val name: String,
+    /** The DNS domain the network takes over, with all its subdomains. */
+    public val domain: String,
+    /** Whether this device already trusts the root (the import only updates it). */
+    public val trusted: Boolean,
+)
+
 /** Result of a manual network refresh. */
 @Serializable
 public data class NetworkRefreshResult(
@@ -55,6 +68,7 @@ internal data class NetworkResponse(
     val zones: List<NetworkInfo> = emptyList(),
     val zone: NetworkInfo? = null,
     val sync: NetworkRefreshResult? = null,
+    val invite: InviteInfo? = null,
 )
 
 @Serializable
@@ -79,6 +93,9 @@ internal fun NetworkResponse.networkList(): List<NetworkInfo> = requireOk().zone
 
 internal fun NetworkResponse.network(): NetworkInfo =
     requireOk().zone ?: throw VpnNetworkException("network response is missing the zone")
+
+internal fun NetworkResponse.inviteInfo(): InviteInfo =
+    requireOk().invite ?: throw VpnNetworkException("network response is missing the invite")
 
 internal fun NetworkResponse.networkSync(): NetworkRefreshResult =
     requireOk().sync

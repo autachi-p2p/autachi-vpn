@@ -194,6 +194,13 @@ peerlan route dump --out ./routes-current.yaml
 peerlan firewall load --empty   # clear all exposed ports
 ```
 
+`-` reads the YAML from stdin, e.g. into a node running in a container
+(`podman exec` needs `-i` to pass stdin on):
+
+```bash
+podman exec -i peerlan peerlan firewall load - < firewall.yaml
+```
+
 `firewall.yaml` keeps the familiar rule shape:
 
 ```yaml
@@ -250,22 +257,25 @@ foreground instead. After changing `config.yaml`, restart the service:
 ### 6. Import an invite
 
 Any member exports the network's invite (the signed DNS bundle) with
-`peerlan network invite <network> --out network.invite`; the new node's
+`peerlan network invite <network> --out network.peerlan`; the new node's
 EndpointID must already be a member. A seed or DNS-listed server can also get
 a full invite (DNS and members) with `--to <endpoint-id>`, see
 [Invites](doc/custom-dns.md#invites).
 
 ```bash
-peerlan network import ./server.invite
-peerlan network import ./network.invite
+peerlan network import ./server.peerlan
+peerlan network import ./network.peerlan
 ```
 
 The first import of a root prints its network name, its DNS domain, the open
 flag and validity, and asks for confirmation. `-y` skips the prompt but still
 prints the warning.
 
-The mobile apps have the same flow in the **Networks** section via **Join
-network**: join from the clipboard or from an invite file. Joined networks show their name and can be refreshed or
+On a phone, tap the `.peerlan` file, e.g. in an email or a WhatsApp or Signal
+chat, and open it with PeerLAN; on Android, sharing the file or the invite's
+text to PeerLAN works too. **Join network** in the **Networks** section takes it
+from the clipboard or a file. The app shows the network's name and DNS domain
+and asks before it trusts a new network. Joined networks can be refreshed or
 removed. The node's own EndpointID is shown with a **Copy** button for adding
 it as a member.
 

@@ -65,14 +65,20 @@ private fun VpnScreen(snackbarHostState: SnackbarHostState, modifier: Modifier =
     val privateDnsWarning by viewModel.privateDnsWarning.collectAsStateWithLifecycle()
     val connectionStats by viewModel.connectionStats.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
+    val inviteToConfirm by viewModel.inviteToConfirm.collectAsStateWithLifecycle()
+    val openedInvite by IncomingInvites.pending.collectAsStateWithLifecycle()
     val clipboard = rememberClipboard()
     val pickInviteFile = rememberInviteFilePicker(
         onError = { errorDisplay.showError(ErrorManager.mapError(it)) },
-        onPicked = { viewModel.importInvite(it) },
+        onPicked = { viewModel.reviewInvite(it) },
     )
     var showJoinDialog by remember { mutableStateOf(false) }
     val closeJoinDialog = { showJoinDialog = false }
     var networkToRemove by remember { mutableStateOf<NetworkInfo?>(null) }
+
+    LaunchedEffect(openedInvite) {
+        IncomingInvites.take()?.let { viewModel.reviewInvite(it) }
+    }
 
     LaunchedEffect(message) {
         message?.let {
@@ -158,7 +164,7 @@ private fun VpnScreen(snackbarHostState: SnackbarHostState, modifier: Modifier =
             title = { Text("Join network") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Import a one- or two-line invite:")
+                    Text("Import an invite (a .peerlan file or its text):")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
@@ -169,7 +175,7 @@ private fun VpnScreen(snackbarHostState: SnackbarHostState, modifier: Modifier =
                                         "Clipboard is empty or access was denied",
                                     )
                                 } else {
-                                    viewModel.importInvite(invite)
+                                    viewModel.reviewInvite(invite)
                                 }
                             },
                         ) {
@@ -188,6 +194,37 @@ private fun VpnScreen(snackbarHostState: SnackbarHostState, modifier: Modifier =
             },
             confirmButton = {
                 TextButton(onClick = closeJoinDialog) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    inviteToConfirm?.let { pending ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissInvite,
+            title = { Text("Join ${pending.info.name}?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("This network takes over the DNS domain ${pending.info.domain} and all its subdomains.")
+                    Text(
+                        "Names under it will only be resolved by this network's owner, not by the " +
+                            "Internet's DNS. Only join if you trust whoever sent you this invite " +
+                            "with that domain.",
+                    )
+                    Text(
+                        "Root ID: ${pending.info.root}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmInvite) {
+                    Text("Join")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissInvite) {
                     Text("Cancel")
                 }
             },

@@ -40,9 +40,9 @@ echo "==> Building peerlan-mobile for iOS device + simulator"
 # `cargo rustc --crate-type staticlib` overrides the crate-type from
 # Cargo.toml, which cannot list staticlib globally (Android needs the cdylib).
 cargo rustc -p peerlan-mobile --lib --target aarch64-apple-ios --release \
-    -- --crate-type staticlib
+    --crate-type staticlib
 cargo rustc -p peerlan-mobile --lib --target aarch64-apple-ios-sim --release \
-    -- --crate-type staticlib
+    --crate-type staticlib
 
 echo "==> Generating UniFFI Swift bindings"
 cargo build --release -p peerlan-mobile # host build, input for library-mode bindgen
@@ -89,9 +89,8 @@ EOF
 echo "==> Assembling PeerLanMobile.xcframework"
 DEVICE_FW="$OUT_DIR/build/ios-arm64/peerlan_mobileFFI.framework"
 SIM_FW="$OUT_DIR/build/ios-arm64-simulator/peerlan_mobileFFI.framework"
-# `cargo rustc` places the staticlib in the target's `deps/` directory.
-scaffold_framework "target/aarch64-apple-ios/release/deps/libpeerlan_mobile.a" "$DEVICE_FW"
-scaffold_framework "target/aarch64-apple-ios-sim/release/deps/libpeerlan_mobile.a" "$SIM_FW"
+scaffold_framework "target/aarch64-apple-ios/release/libpeerlan_mobile.a" "$DEVICE_FW"
+scaffold_framework "target/aarch64-apple-ios-sim/release/libpeerlan_mobile.a" "$SIM_FW"
 
 rm -rf "$XCFRAMEWORK"
 xcodebuild -create-xcframework \

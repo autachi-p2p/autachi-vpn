@@ -363,7 +363,11 @@ class VpnTunnelService : VpnService() {
     private fun unregisterScreenOnReceiver() {
         val receiver = screenOnReceiver ?: return
         screenOnReceiver = null
-        runCatching { unregisterReceiver(receiver) }
+        try {
+            unregisterReceiver(receiver)
+        } catch (_: IllegalArgumentException) {
+            // It wasn't registered.
+        }
     }
 
     /** Whether the system always-on VPN feature is enabled for this app. */

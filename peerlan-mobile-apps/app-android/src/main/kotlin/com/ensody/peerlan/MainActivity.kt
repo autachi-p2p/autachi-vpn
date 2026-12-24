@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -12,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
     private val statusBarStyle: SystemBarStyle
@@ -43,6 +45,65 @@ class MainActivity : AppCompatActivity() {
         setContent {
             MainUi()
         }
+        if (savedInstanceState == null) {
+            handleInvite(intent)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleInvite(intent)
+    }
+
+    /**
+     * Hands an opened or shared invite (a `.peerlan` file or its text) to the
+     * UI, which asks before importing it.
+     */
+    private fun handleInvite(intent: Intent) {
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+        val uri = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> intent.streamUri()
+            else -> null
+        }
+        when {
+            uri != null -> thread(name = "read-invite") {
+                try {
+                    IncomingInvites.open(readInvite(uri))
+                } catch (e: Exception) {
+                    AndroidVpnController.reportError("Could not read the invite: ${e.message}")
+                }
+            }
+            intent.action == Intent.ACTION_SEND && !text.isNullOrBlank() -> IncomingInvites.open(text)
+        }
+    }
+
+    private fun Intent.streamUri(): Uri? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+
+    /** Reads the invite, refusing files far larger than any invite. */
+    private fun readInvite(uri: Uri): String {
+        val bytes = contentResolver.openInputStream(uri)?.use { input ->
+            input.readNBytesCompat(MAX_INVITE_BYTES + 1)
+        } ?: error("cannot open the file")
+        if (bytes.size > MAX_INVITE_BYTES) error("the file is too large to be an invite")
+        return bytes.decodeToString()
+    }
+
+    private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (out.size() < limit) {
+            val read = read(buffer, 0, minOf(buffer.size, limit - out.size()))
+            if (read < 0) break
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
     }
 
     override fun onDestroy() {
@@ -60,3 +121,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 }
+
+/** A full invite with many members and relays stays well below this. */
+private const val MAX_INVITE_BYTES = 1024 * 1024

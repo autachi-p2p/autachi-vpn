@@ -25,6 +25,20 @@ targets:
         CFBundleDisplayName: PeerLAN
         UILaunchScreen: {}
         CADisableMinimumFrameDurationOnPhone: true
+        # Invites are `.peerlan` files: tapping one in Mail, Files, WhatsApp,
+        # Signal, ... opens the app (see VpnApp.swift).
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.ensody.peerlan.invite
+            UTTypeDescription: PeerLAN Invite
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [peerlan]
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: PeerLAN Invite
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Owner
+            LSItemContentTypes: [com.ensody.peerlan.invite]
+        LSSupportsOpeningDocumentsInPlace: false
     entitlements:
       path: PeerLAN/PeerLAN.entitlements
       properties:

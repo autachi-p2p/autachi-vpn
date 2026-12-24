@@ -89,6 +89,16 @@ class VpnRunnerImpl(configDir: String) : VpnRunner {
         }
     }
 
+    override suspend fun inspectInvite(invite: String): InviteInfo = withContext(dispatchers.io) {
+        try {
+            node.dnsInspectInvite(invite).let {
+                InviteInfo(root = it.root, name = it.name, domain = it.domain, trusted = it.trusted)
+            }
+        } catch (e: VpnException) {
+            throw e.toNetworkException()
+        }
+    }
+
     override suspend fun importInvite(invite: String): NetworkInfo = withContext(dispatchers.io) {
         try {
             node.dnsImportBundle(invite, null).toCommon()

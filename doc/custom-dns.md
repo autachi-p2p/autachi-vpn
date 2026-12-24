@@ -288,7 +288,7 @@ bundle: the signed DNS snapshot, which carries everything a new member needs
 export it:
 
 ```bash
-peerlan network invite <root-key-id-or-network-name> --out network.jws
+peerlan network invite <root-key-id-or-network-name> --out network.peerlan
 ```
 
 The new member's EndpointID must already be in the members list (or the
@@ -298,7 +298,7 @@ When the target is offline from the seeds or needs a full state re-sync, a
 node with full state can export an invite for one target endpoint instead:
 
 ```bash
-peerlan network invite <root-key-id-or-network-name> --to <endpoint-id> --out server.invite
+peerlan network invite <root-key-id-or-network-name> --to <endpoint-id> --out server.peerlan
 ```
 
 - A seed or DNS-listed server gets a full two-line invite: DNS JWS, then
@@ -311,8 +311,8 @@ peerlan network invite <root-key-id-or-network-name> --to <endpoint-id> --out se
 Import a client or full invite:
 
 ```bash
-peerlan network import client.jws
-peerlan network import server.invite
+peerlan network import client.peerlan
+peerlan network import server.peerlan
 ```
 
 Instead of a file, the invite can be passed directly or through stdin, e.g.

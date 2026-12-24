@@ -123,6 +123,9 @@ public interface VpnRunner {
     /** All joined networks. */
     public suspend fun listNetworks(): List<NetworkInfo>
 
+    /** Verify an invite without importing it and tell what it would join. */
+    public suspend fun inspectInvite(invite: String): InviteInfo
+
     /** Import a one- or two-line invite and return the joined network. */
     public suspend fun importInvite(invite: String): NetworkInfo
 

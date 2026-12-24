@@ -39,6 +39,10 @@ setupBuildLogic {
             implementation(libs.androidx.activity.compose)
         }
 
+        // Deprecated in favor of `export { swift { } }`, but with that one
+        // Kotlin 2.5.0 generates Swift code for androidx.lifecycle that
+        // doesn't compile.
+        @Suppress("DEPRECATION")
         swiftExport {
             moduleName = "Shared"
 

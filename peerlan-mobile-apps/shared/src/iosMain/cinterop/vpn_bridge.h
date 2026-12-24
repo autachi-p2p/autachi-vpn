@@ -23,6 +23,10 @@ const char *vpn_bridge_dns_list(const char *config_dir);
 // error envelope.
 const char *vpn_bridge_dns_import(const char *config_dir, const char *bundle);
 
+// Verifies an invite without importing it and returns what it would join as
+// JSON, or an error envelope.
+const char *vpn_bridge_dns_inspect_invite(const char *config_dir, const char *bundle);
+
 // Removes a joined network by root fingerprint and returns a JSON result, or
 // an error envelope.
 const char *vpn_bridge_dns_remove(const char *config_dir, const char *root);

@@ -164,6 +164,11 @@ internal object IosVpnController : VpnController {
         return response.networkList()
     }
 
+    // Only reads the trusted networks, so the bridge works while the tunnel runs.
+    override suspend fun inspectInvite(invite: String): InviteInfo =
+        bridgeRequest { dir -> peerlanBridge.vpn_bridge_dns_inspect_invite(dir, invite) }
+            .inviteInfo()
+
     override suspend fun importInvite(invite: String): NetworkInfo {
         val response = if (isTunnelConnected()) {
             providerRequest(networkRequest("import", invite = invite))

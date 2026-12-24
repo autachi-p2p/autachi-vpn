@@ -165,8 +165,46 @@ public class VpnViewModel(
         _routesDraft.value = service.routesConfig.value
     }
 
+    private val _inviteToConfirm = MutableStateFlow<PendingInvite?>(null)
+
+    /** An invite for a network this device doesn't trust yet, waiting for the user's OK. */
+    public val inviteToConfirm: StateFlow<PendingInvite?> = _inviteToConfirm
+
+    /**
+     * Checks an invite from the clipboard, a picked file or an opened
+     * `.peerlan` attachment.  A network this device already trusts is updated
+     * right away; a new one waits in [inviteToConfirm], because trusting it
+     * hands it a whole DNS domain.
+     */
+    public fun reviewInvite(invite: String) {
+        launch {
+            // Any file can end up here; every invite is a JWS, i.e. starts like this.
+            if (!invite.trimStart().startsWith("eyJ")) {
+                throw VpnNetworkException("This isn't a PeerLAN invite")
+            }
+            val info = service.inspectInvite(invite)
+            if (info.trusted) {
+                importInvite(invite)
+            } else {
+                _inviteToConfirm.value = PendingInvite(invite, info)
+            }
+        }
+    }
+
+    /** The user trusts the network in [inviteToConfirm]: import it. */
+    public fun confirmInvite() {
+        val pending = _inviteToConfirm.value ?: return
+        _inviteToConfirm.value = null
+        importInvite(pending.invite)
+    }
+
+    /** The user declined the network in [inviteToConfirm]. */
+    public fun dismissInvite() {
+        _inviteToConfirm.value = null
+    }
+
     /** Import a one- or two-line invite and refresh the network list. */
-    public fun importInvite(invite: String) {
+    private fun importInvite(invite: String) {
         launch {
             if (importing.value) return@launch
             importing.value = true
@@ -222,3 +260,6 @@ public class VpnViewModel(
         networks.value = service.listNetworks()
     }
 }
+
+/** An invite waiting for the user to trust its network. */
+public data class PendingInvite(val invite: String, val info: InviteInfo)

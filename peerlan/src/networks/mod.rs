@@ -345,8 +345,8 @@ impl Networks {
         })
     }
 
-    /// Whether any trusted network authorizes `endpoint` (closed members or
-    /// an open network).
+    /// Whether any trusted network authorizes `endpoint` (a member or
+    /// DNS-listed server of a closed network, or anyone in an open one).
     pub fn is_authorized_peer(&self, endpoint: EndpointId) -> bool {
         self.zones
             .read()
@@ -534,7 +534,7 @@ impl Networks {
             bail!("invite export requires a full-state seed/server");
         }
         if !state.is_open() && !state.effective_member_ids().contains(&target) {
-            bail!("target {target} is not an effective member or seed");
+            bail!("target {target} is neither a member nor a seed");
         }
         let dns = &state.entries.jws;
         match &state.members {

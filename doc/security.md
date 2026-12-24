@@ -59,8 +59,8 @@ their secret keys, so the sender of every received packet is known.
 - Each connection uses ephemeral key exchange. A later theft of a node key
   lets the thief impersonate that node, but does not decrypt recorded past
   traffic.
-- Inbound application connections are accepted only from effective members of
-  a trusted closed network, or from anyone while a trusted open network
+- Inbound application connections are accepted only from members and
+  DNS-listed servers of a trusted closed network, not from mere seeds, or from anyone while a trusted open network
   exists. Access is recomputed when snapshots or trust change; see
   [Connection management](networking.md#connection-management).
 - The firewall then grants only the ports of matching rules; tracked outbound

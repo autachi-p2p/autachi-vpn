@@ -125,7 +125,8 @@ members:
 ```
 
 At least one seed is required. Every seed and member needs a description.
-Seeds are implicit members. `type` defaults to `AAAA` and `ttl` to 60, so
+Seeds only distribute the members and DNS state. To let a seed use exposed
+ports or routers, also list it under `members` or `dns`. `type` defaults to `AAAA` and `ttl` to 60, so
 most DNS records only need `name` and `value`; both also take a list.
 
 The `domain` field is the full network name. Append `@`-separated identifiers

@@ -56,8 +56,11 @@ firewall:
 - Rule ports are the union of every matching rule.
 - `networks: all` matches any trusted network the peer belongs to. A trusted
   open network matches every peer.
-- A node that lacks a network's members snapshot cannot validate peers for
-  that network; those ports stay closed inbound and a warning is logged.
+- In a closed network, rules match its members and DNS-listed servers. Seeds
+  only distribute snapshots: a seed that is neither a member nor DNS-listed
+  gets no access.
+- A node that lacks a closed network's members snapshot only knows its
+  DNS-listed servers. Those get access, members don't, and a warning is logged.
 - Loading a new document applies immediately: peer permissions are recomputed,
   listener changes are reconciled, and first-rule reachability is enabled or
   disabled dynamically.
@@ -102,7 +105,7 @@ routed_networks: all
 
 - `routed_networks` accepts `all`, one root key ID or network name, or a list
   of them.
-- Only peers that are effective members of a selected network may use the
+- Only members and DNS-listed servers of a selected network may use the
   router.
 - A router must be a seed or DNS-listed server. A client-only network logs a
   warning.
@@ -207,10 +210,10 @@ allows any candidate path whose transport type the relay policy permits.
 
 Inbound access is checked when the connection is accepted:
 
-- A peer must be an effective member of at least one trusted closed network,
-  or any trusted open network exists.
-- A DNS-only client cannot validate closed-network members; inbound app
-  connections stay closed on that node.
+- A peer must be a member or DNS-listed server of at least one trusted closed
+  network, or any trusted open network exists. Being a seed is not enough.
+- A DNS-only client cannot validate closed-network members; it only accepts
+  inbound app connections from DNS-listed servers.
 - When the members list or trust changes, cached permissions are recomputed
   within the next protocol event. A peer that loses its last authorized network
   is disconnected.
@@ -230,7 +233,7 @@ connection over `peerlan/network-sync/2` for all its networks. See
 - QUIC/iroh authenticates EndpointIDs; packet source addresses are checked
   against the authenticated identity or an accepted router range.
 - Inbound application connections are accepted only for trusted members
-  (closed networks) or when an open network is trusted.
+  and DNS-listed servers (closed networks) or when an open network is trusted.
 - IPv6 extension headers are parsed before the firewall decision; a first
   fragment's verdict admits later fragments only while it is live, unparseable
   packets are dropped, and only ICMPv6 bypasses the port check.

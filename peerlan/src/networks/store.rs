@@ -52,8 +52,9 @@ impl ZoneState {
         self.members.is_some()
     }
 
-    /// Whether this node can decide which peers the network authorizes:
-    /// open networks accept everyone, closed ones need the members list.
+    /// Whether this node can decide about every peer: open networks accept
+    /// everyone, closed ones need the members list. Without it, only
+    /// DNS-listed servers are authorized.
     pub fn can_authorize_peers(&self) -> bool {
         self.is_open() || self.is_full_state()
     }
@@ -84,21 +85,27 @@ impl ZoneState {
         }
     }
 
-    /// Whether the peer is authorized by this network. Open networks accept
-    /// every peer. Seeds are implicit members while the signing grant is
-    /// usable; an expired members snapshot is ignored.
+    /// Whether this network grants the peer inbound access. Open networks
+    /// accept every peer, closed ones their members and DNS-listed servers.
+    /// Being a seed grants no access. An expired members snapshot is ignored.
     pub fn is_authorized_peer(&self, endpoint: EndpointId) -> bool {
         if !self.is_usable() {
             return false;
         }
         self.is_open()
-            || self.is_seed(endpoint)
+            || self.is_server(endpoint)
             || self.members.as_ref().is_some_and(|members| {
                 members.is_usable_now(&self.root)
                     && members
                         .member_ids()
                         .is_ok_and(|ids| ids.contains(&endpoint))
             })
+    }
+
+    /// Whether the peer may fetch this network's snapshots: every authorized
+    /// peer, plus the seeds, which distribute them.
+    pub fn may_sync(&self, endpoint: EndpointId) -> bool {
+        self.is_authorized_peer(endpoint) || (self.is_usable() && self.is_seed(endpoint))
     }
 
     /// The seeds and listed members of a closed network, as long as the
@@ -178,7 +185,7 @@ impl ZoneState {
         for endpoint in entries.endpoint_ids()? {
             if !allowed.contains(&endpoint) {
                 anyhow::bail!(
-                    "DNS entries reference endpoint {}, which is not an effective member",
+                    "DNS entries reference endpoint {}, which is neither a member nor a seed",
                     endpoint.to_z32()
                 );
             }

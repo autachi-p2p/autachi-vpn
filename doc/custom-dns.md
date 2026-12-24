@@ -118,7 +118,9 @@ members:
 - `domain` holds the full network name. The optional `@`-separated identifiers
   distinguish overlapping networks; DNS records stay below the DNS domain
   before the first `@`.
-- `seeds` is optional; every seed needs a description. A network needs at
+- `seeds` is optional; every seed needs a description. Seeds only distribute
+  the snapshots; to give a seed access to exposed ports or routers, also list
+  it under `members` or `dns`. A network needs at
   least one seed or DNS-listed server (an AAAA record whose value is an
   endpoint ID), because members only sync from those; a DNS snapshot without
   either is rejected. Seeds are worth having if you keep the root key apart:
@@ -411,12 +413,13 @@ Every member needs a non-empty description.
 - The whole members snapshot is signed once; descriptions are plain signed
   payload fields.
 - At most 1000 explicit members are allowed.
-- Seeds from the signing grant are implicit members and do not need a
-  members entry.
+- Seeds from the signing grant don't need a members entry to sync, but being a
+  seed grants no access: the firewall and routers only accept members and
+  DNS-listed servers.
 - A node that stops being a seed or DNS-listed server for a network drops its
   cached members snapshot.
-- For closed networks, every `AAAA` value that is an EndpointID must be in the
-  effective member set (explicit members plus seeds). Extra members
+- For closed networks, every `AAAA` value that is an EndpointID must be a
+  member or a seed. Extra members
   without DNS records are allowed.
 - Open networks still store the members list but ignore it for access.
 

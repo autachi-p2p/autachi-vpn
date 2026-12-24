@@ -66,8 +66,8 @@ servers.
 
 1. QUIC authenticates the sender's EndpointID.
 2. On a new inbound connection, the accept path evaluates the peer against the
-   trusted members snapshots and closes non-member connections (open
-   networks accept everyone).
+   trusted snapshots and closes connections from peers that are neither
+   members nor DNS-listed servers (open networks accept everyone).
 3. The datagram reader takes up to 32 datagrams per `read_many_datagrams`
    call and reassembles PeerLAN fragments into complete IP packets. Whole IP packets carry their version nibble; fragments start with
    `0x00`, so every datagram describes itself and no fragmentation mode is

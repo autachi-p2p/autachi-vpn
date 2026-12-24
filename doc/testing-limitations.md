@@ -84,8 +84,9 @@ Check:
 1. The target node has a firewall rule selecting the sender's network and
    destination port.
 2. The target has full member state for a closed network (DNS-only
-   clients cannot validate closed-network peers).
-3. The sender is an effective member (or the network is open).
+   clients only accept DNS-listed servers).
+3. The sender is a member or DNS-listed server (or the network is open); being
+   a seed is not enough.
 4. The target is reachable (it exposes at least one port or is a router).
 
 ### "I can't ping my own overlay address"

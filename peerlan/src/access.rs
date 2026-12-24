@@ -29,8 +29,8 @@ impl NetworkSelection {
         matches!(self, Self::Selectors(selectors) if selectors.is_empty())
     }
 
-    /// Whether `peer` is an effective member of at least one selected network
-    /// (or any trusted open network for [`Self::All`]).
+    /// Whether at least one selected network authorizes `peer`; see
+    /// [`ZoneState::is_authorized_peer`](crate::networks::ZoneState::is_authorized_peer).
     pub fn matches(&self, peer: EndpointId, dns: &Networks) -> bool {
         match self {
             Self::All => dns.is_authorized_peer(peer),
@@ -42,7 +42,8 @@ impl NetworkSelection {
     }
 }
 
-/// One `firewall:` entry: allow `ports` for members matching `networks`.
+/// One `firewall:` entry: allow `ports` for members and
+/// DNS-listed servers of `networks`.
 #[derive(Debug, Clone)]
 pub struct FirewallRule {
     pub ports: PortSet,
@@ -128,8 +129,8 @@ impl AccessControl {
         }
     }
 
-    /// Warns about rules that can never validate peers because the local node
-    /// lacks the corresponding member state.
+    /// Warns about rules that cannot match members because the local node
+    /// lacks the members list.
     pub fn warn_unusable_networks(&self, dns: &Networks) {
         let policy = self.policy.read().expect("access policy lock poisoned");
         let rules = policy
@@ -147,7 +148,7 @@ impl AccessControl {
                         if !zone.snapshot().can_authorize_peers() {
                             warn!(
                                 "{context} uses networks: all, but this node is client-only \
-                                 for {}; it cannot validate peers for that network",
+                                 for {}; only DNS-listed servers get access, not members",
                                 zone.fingerprint
                             );
                         }
@@ -171,7 +172,7 @@ fn warn_client_only(dns: &Networks, selector: &NetworkSelector, context: &str) {
             if !state.can_authorize_peers() {
                 warn!(
                     "{context} names {selector} (root {}), but this node is client-only there; \
-                     it cannot validate peers for that network",
+                     only DNS-listed servers get access, not members",
                     zone.fingerprint
                 );
             }
@@ -236,20 +237,33 @@ mod tests {
         SecretKey::from_bytes(&[byte; 32])
     }
 
-    async fn add_zone(
-        dns: &Arc<Networks>,
-        root_key: &GrantSecretKey,
-        signing_key: &GrantSecretKey,
+    /// The seed of every test zone, neither a member nor a server by default.
+    fn seed() -> EndpointId {
+        key(90).public()
+    }
+
+    struct TestZone<'a> {
         open: bool,
-        members: &[EndpointId],
+        members: &'a [EndpointId],
+        servers: &'a [EndpointId],
         full_state: bool,
-    ) -> Fingerprint {
+    }
+
+    async fn add_zone(dns: &Arc<Networks>, zone: TestZone<'_>) -> Fingerprint {
+        let TestZone {
+            open,
+            members,
+            servers,
+            full_state,
+        } = zone;
+        let root_key = &GrantSecretKey::generate();
+        let signing_key = &GrantSecretKey::generate();
         let kid = PublicJwk::from_public(&root_key.public())
             .thumbprint()
             .unwrap();
         let domain = format!("net{}.test", &kid.to_hex()[..16]);
         let root = RootGrant::generate(&domain, None, None, root_key).unwrap();
-        let seed = EndpointEntry::new(key(90).public(), "seed");
+        let seed = EndpointEntry::new(seed(), "seed");
         let now = OffsetDateTime::now_utc();
         let signing = SigningGrant::sign(
             &root,
@@ -261,7 +275,17 @@ mod tests {
             None,
         )
         .unwrap();
-        let entries = EntriesJws::sign("records: []\n", now, &root, &signing, signing_key).unwrap();
+        let records: String = servers
+            .iter()
+            .enumerate()
+            .map(|(i, server)| format!("  - name: s{i}.{domain}\n    value: {}\n", server.to_z32()))
+            .collect();
+        let records = if records.is_empty() {
+            "records: []\n".to_string()
+        } else {
+            format!("records:\n{records}")
+        };
+        let entries = EntriesJws::sign(&records, now, &root, &signing, signing_key).unwrap();
         let members = if full_state {
             let members: String = members
                 .iter()
@@ -321,20 +345,22 @@ mod tests {
         let peer = key(1).public();
         let first = add_zone(
             &dns,
-            &GrantSecretKey::generate(),
-            &GrantSecretKey::generate(),
-            false,
-            &[peer],
-            true,
+            TestZone {
+                open: false,
+                members: &[peer],
+                servers: &[],
+                full_state: true,
+            },
         )
         .await;
         let second = add_zone(
             &dns,
-            &GrantSecretKey::generate(),
-            &GrantSecretKey::generate(),
-            false,
-            &[peer],
-            true,
+            TestZone {
+                open: false,
+                members: &[peer],
+                servers: &[],
+                full_state: true,
+            },
         )
         .await;
         let access = AccessControl::new(
@@ -357,20 +383,22 @@ mod tests {
         let outsider = key(2).public();
         let first = add_zone(
             &dns,
-            &GrantSecretKey::generate(),
-            &GrantSecretKey::generate(),
-            false,
-            &[member],
-            true,
+            TestZone {
+                open: false,
+                members: &[member],
+                servers: &[],
+                full_state: true,
+            },
         )
         .await;
         let _second = add_zone(
             &dns,
-            &GrantSecretKey::generate(),
-            &GrantSecretKey::generate(),
-            false,
-            &[outsider],
-            true,
+            TestZone {
+                open: false,
+                members: &[outsider],
+                servers: &[],
+                full_state: true,
+            },
         )
         .await;
         let access = AccessControl::new(vec![rule("22", first)], NetworkSelection::default());
@@ -396,11 +424,12 @@ mod tests {
         let member = key(1).public();
         let root = add_zone(
             &dns,
-            &GrantSecretKey::generate(),
-            &GrantSecretKey::generate(),
-            false,
-            &[member],
-            true,
+            TestZone {
+                open: false,
+                members: &[member],
+                servers: &[],
+                full_state: true,
+            },
         )
         .await;
         let name = dns.zone(root).unwrap().snapshot().root.scope.name.clone();
@@ -428,11 +457,12 @@ mod tests {
         let peer = key(7).public();
         let root = add_zone(
             &dns,
-            &GrantSecretKey::generate(),
-            &GrantSecretKey::generate(),
-            true,
-            &[],
-            true,
+            TestZone {
+                open: true,
+                members: &[],
+                servers: &[],
+                full_state: true,
+            },
         )
         .await;
         let access = AccessControl::new(vec![rule("80", root)], NetworkSelection::default());
@@ -448,11 +478,12 @@ mod tests {
         let peer = key(10).public();
         let root = add_zone(
             &dns,
-            &GrantSecretKey::generate(),
-            &GrantSecretKey::generate(),
-            false,
-            &[],
-            false,
+            TestZone {
+                open: false,
+                members: &[],
+                servers: &[],
+                full_state: false,
+            },
         )
         .await;
         let access = AccessControl::new(vec![rule("22", root)], NetworkSelection::default());
@@ -468,20 +499,22 @@ mod tests {
         let peer = key(13).public();
         let without_peer = add_zone(
             &dns,
-            &GrantSecretKey::generate(),
-            &GrantSecretKey::generate(),
-            false,
-            &[],
-            true,
+            TestZone {
+                open: false,
+                members: &[],
+                servers: &[],
+                full_state: true,
+            },
         )
         .await;
         let with_peer = add_zone(
             &dns,
-            &GrantSecretKey::generate(),
-            &GrantSecretKey::generate(),
-            false,
-            &[peer],
-            true,
+            TestZone {
+                open: false,
+                members: &[peer],
+                servers: &[],
+                full_state: true,
+            },
         )
         .await;
 
@@ -496,5 +529,41 @@ mod tests {
             NetworkSelection::Selectors(vec![NetworkSelector::Root(with_peer)]),
         );
         assert!(access.evaluate(peer, &dns).can_route);
+    }
+
+    #[tokio::test]
+    async fn seeds_need_a_member_or_dns_entry_for_access() {
+        let seed = seed();
+        // (case, members, servers, full state, expected access)
+        type Case<'a> = (&'a str, &'a [EndpointId], &'a [EndpointId], bool, bool);
+        let cases: [Case; 5] = [
+            ("only a seed", &[], &[], true, false),
+            ("also a member", &[seed], &[], true, true),
+            ("also DNS-listed", &[], &[seed], true, true),
+            ("only a seed, no members list", &[], &[], false, false),
+            ("DNS-listed, no members list", &[], &[seed], false, true),
+        ];
+        for (case, members, servers, full_state, expected) in cases {
+            let dir = tempfile::TempDir::new().unwrap();
+            let dns = Networks::load(dir.path()).unwrap();
+            let zone = TestZone {
+                open: false,
+                members,
+                servers,
+                full_state,
+            };
+            let root = add_zone(&dns, zone).await;
+            let access = AccessControl::new(vec![rule("22", root)], NetworkSelection::All);
+            let peer_access = access.evaluate(seed, &dns);
+            assert_eq!(peer_access.authorized, expected, "authorized: {case}");
+            assert_eq!(
+                peer_access.ports.is_allowed(22, PortProtocol::Tcp),
+                expected,
+                "port: {case}"
+            );
+            assert_eq!(peer_access.can_route, expected, "router: {case}");
+            let zone = dns.zone(root).unwrap();
+            assert!(zone.read(|state| state.may_sync(seed)), "sync: {case}");
+        }
     }
 }

@@ -332,8 +332,8 @@ fn offer(networks: &Networks, zone: Fingerprint, remote: EndpointId) -> Offer {
     })
 }
 
-/// The snapshots this node serves `remote`: DNS to every authorized peer,
-/// members only to seeds and DNS-listed servers.
+/// The snapshots this node serves `remote`: DNS to every authorized peer
+/// and seed, members only to seeds and DNS-listed servers.
 fn served_versions(
     networks: &Networks,
     state: &ZoneState,
@@ -345,7 +345,7 @@ fn served_versions(
     if !networks.can_serve_sync(state, self_id) {
         return Err(SyncReject::NotServing);
     }
-    if !state.is_authorized_peer(remote) {
+    if !state.may_sync(remote) {
         return Err(SyncReject::NotAuthorized);
     }
     let members = state

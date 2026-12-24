@@ -24,7 +24,7 @@ targets:
       properties:
         CFBundleDisplayName: PeerLAN
         UILaunchScreen: {}
-        # App Store Connect rejects iPad apps that don't support all of them.
+        ITSAppUsesNonExemptEncryption: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown

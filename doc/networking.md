@@ -14,7 +14,7 @@ The mapping is deterministic and collision-resistant within the overlay. It
 is used for direct peer traffic, `AAAA` records whose value is an EndpointID,
 and source-address verification.
 
-Every trusted DNS snapshot is scanned when it changes. `AAAA` values that
+Every trusted servers snapshot is scanned when it changes. `AAAA` values that
 parse as EndpointIDs pre-populate the IPv6 ↔ EndpointID map, so an application
 can receive an overlay address from the OS DNS cache or another resolver and
 still reach the peer. Removing the last reference drops the mapping unless an
@@ -27,13 +27,13 @@ is routed into the TUN and answered in the packet path from the signed DNS
 snapshots. Which names a network takes over and how overlapping networks are
 searched is described in
 [Network names and DNS domains](custom-dns.md#network-names-and-dns-domains);
-record formats in [DNS entries](custom-dns.md#dns-entries). How the OS routes
+record formats in [Servers](custom-dns.md#servers). How the OS routes
 queries to `200::53` (split DNS per platform, strict mode with
 `dns_upstreams`) is in [DNS setup](dns-setup.md).
 
 ## Firewall
 
-The members list comes from trusted snapshots, not from the config file.
+The members (servers and clients) come from trusted snapshots, not from the config file.
 The daemon owns the firewall document under `state/firewall.yaml`; load it with
 `peerlan firewall load firewall.yaml` (or clear it with `--empty`). Entries only
 map permissions to ports:
@@ -56,11 +56,11 @@ firewall:
 - Rule ports are the union of every matching rule.
 - `networks: all` matches any trusted network the peer belongs to. A trusted
   open network matches every peer.
-- In a closed network, rules match its members and DNS-listed servers. Seeds
-  only distribute snapshots: a seed that is neither a member nor DNS-listed
-  gets no access.
-- A node that lacks a closed network's members snapshot only knows its
-  DNS-listed servers. Those get access, members don't, and a warning is logged.
+- In a closed network, rules match its members, i.e. servers and clients. Seeds
+  only distribute snapshots: a seed that is neither listed as a server nor as a
+  client gets no access.
+- A node that lacks a closed network's clients snapshot only knows its
+  servers. Those get access, clients don't, and a warning is logged.
 - Loading a new document applies immediately: peer permissions are recomputed,
   listener changes are reconciled, and first-rule reachability is enabled or
   disabled dynamically.
@@ -105,9 +105,8 @@ routed_networks: all
 
 - `routed_networks` accepts `all`, one root key ID or network name, or a list
   of them.
-- Only members and DNS-listed servers of a selected network may use the
-  router.
-- A router must be a seed or DNS-listed server. A client-only network logs a
+- Only members of a selected network may use the router.
+- A router must be a seed or server. A client-only network logs a
   warning.
 - A router registers the data ALPN even without exposed app ports, so clients
   can dial it.
@@ -210,21 +209,21 @@ allows any candidate path whose transport type the relay policy permits.
 
 Inbound access is checked when the connection is accepted:
 
-- A peer must be a member or DNS-listed server of at least one trusted closed
+- A peer must be a member (server or client) of at least one trusted closed
   network, or any trusted open network exists. Being a seed is not enough.
-- A DNS-only client cannot validate closed-network members; it only accepts
-  inbound app connections from DNS-listed servers.
-- When the members list or trust changes, cached permissions are recomputed
+- A client-only node does not know the other clients of a closed network; it
+  only accepts inbound app connections from servers.
+- When the clients list or trust changes, cached permissions are recomputed
   within the next protocol event. A peer that loses its last authorized network
   is disconnected.
-- The peer does not send a network list or member proof. QUIC authenticates
-  its EndpointID and the local node checks its own trusted member list.
+- The peer does not send a network list or membership proof. QUIC authenticates
+  its EndpointID and the local node checks its own trusted snapshots.
 
 ## Sync
 
 Each network's nodes push snapshot summaries to each other and pull only
-snapshots that are newer than their own. Seeds and DNS-listed servers select
-up to three peers per network, ordinary clients one; each peer pair shares one
+snapshots that are newer than their own. Seeds and servers select
+up to three peers per network, clients one; each peer pair shares one
 connection over `peerlan/network-sync/2` for all its networks. See
 [Network sync](sync.md) for peer selection, the protocol and mobile behavior.
 
@@ -233,13 +232,13 @@ connection over `peerlan/network-sync/2` for all its networks. See
 - QUIC/iroh authenticates EndpointIDs; packet source addresses are checked
   against the authenticated identity or an accepted router range.
 - Inbound application connections are accepted only for trusted members
-  and DNS-listed servers (closed networks) or when an open network is trusted.
+  (closed networks) or when an open network is trusted.
 - IPv6 extension headers are parsed before the firewall decision; a first
   fragment's verdict admits later fragments only while it is live, unparseable
   packets are dropped, and only ICMPv6 bypasses the port check.
 - TUN MTUs are exchanged only over authenticated QUIC connections. Synthetic
   ICMPv6 Packet Too Big messages never advertise an MTU below 1280.
-- The members snapshot is signed as a whole and versioned; equal versions
+- The clients snapshot is signed as a whole and versioned; equal versions
   with different bytes are rejected.
 - Removing a member takes effect with the next snapshot. Cached permissions
   are recomputed and connections to peers that lose their last authorized

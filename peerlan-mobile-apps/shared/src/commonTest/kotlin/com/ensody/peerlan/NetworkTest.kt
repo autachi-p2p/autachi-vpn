@@ -43,7 +43,7 @@ class NetworkTest {
     }
 
     @Test
-    fun dnsOnlyNetworkShowsSeedsAndUnknownMembers() {
+    fun clientOnlyNetworkShowsSeedsAndUnknownMembers() {
         val network = NetworkInfo(
             root = "abc123",
             domain = "mymesh.peerlan",
@@ -57,7 +57,7 @@ class NetworkTest {
         )
 
         assertEquals(
-            "Closed · DNS-only · 4 seeds · members unknown · 5 records",
+            "Closed · client-only · 4 seeds · members unknown · 5 records",
             networkDetails(network),
         )
     }

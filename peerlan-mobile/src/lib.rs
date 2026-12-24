@@ -155,10 +155,10 @@ pub struct DnsZoneInfo {
     pub signing_kid: Option<String>,
     pub signing_created_at: Option<String>,
     pub signing_valid_until: Option<String>,
-    pub entries_version: Option<String>,
+    pub servers_version: Option<String>,
     pub open: bool,
     pub full_state: bool,
-    pub members_version: Option<String>,
+    pub clients_version: Option<String>,
     pub member_count: u32,
     pub seed_count: u32,
     pub usable: bool,
@@ -176,10 +176,10 @@ impl From<peerlan::networks::ZoneInfo> for DnsZoneInfo {
             signing_kid: info.signing_kid,
             signing_created_at: info.signing_created_at,
             signing_valid_until: info.signing_valid_until,
-            entries_version: info.entries_version,
+            servers_version: info.servers_version,
             open: info.open,
             full_state: info.full_state,
-            members_version: info.members_version,
+            clients_version: info.clients_version,
             member_count: info.member_count as u32,
             seed_count: info.seeds.len() as u32,
             usable: info.usable,
@@ -210,11 +210,11 @@ impl From<peerlan::networks::SyncOutcome> for NetworkSyncResult {
     }
 }
 
-/// Unsigned members and DNS YAML for editing.
+/// Unsigned clients and servers YAML for editing.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct DnsEntriesExport {
-    pub members: String,
-    pub dns: String,
+pub struct SnapshotYamlExport {
+    pub clients: String,
+    pub servers: String,
 }
 
 /// Live connection stats for the UI: established connections and in-progress
@@ -296,7 +296,7 @@ impl Node {
             .unwrap_or_default()
     }
 
-    /// The running node's DNS store, or a file-backed store when the node is
+    /// The running node's network store, or a file-backed store when the node is
     /// not running.  The state lock is released before any await/block_on.
     fn dns_store(&self) -> Result<Arc<peerlan::networks::Networks>, VpnError> {
         let running = self
@@ -539,8 +539,8 @@ impl Node {
         Ok(dns.zone_infos().into_iter().map(Into::into).collect())
     }
 
-    /// Import a one-line DNS-only invite or a two-line full invite (DNS JWS,
-    /// then members JWS). Works before, during and after `start`.
+    /// Import a one-line client invite or a two-line full invite (servers JWS,
+    /// then clients JWS). Works before, during and after `start`.
     pub fn dns_import_bundle(
         &self,
         bundle: String,
@@ -575,16 +575,16 @@ impl Node {
         })
     }
 
-    /// Export a self-contained DNS entries JWS.
+    /// Export a self-contained servers JWS.
     pub fn dns_export_bundle(&self, root: String) -> Result<String, VpnError> {
         let dns = self.dns_store()?;
         let root = peerlan::networks::Fingerprint::from_hex(&root).bad_config()?;
         dns.export_bundle(root).network()
     }
 
-    /// Export a signed invite. Without `target` it is the DNS bundle; for a
-    /// target that is a seed or DNS-listed server it is the full two-line
-    /// invite (DNS and members), for other members DNS only.
+    /// Export a signed invite. Without `target` it is the client invite; for a
+    /// target that is a seed or server it is the full two-line
+    /// invite (servers and clients), for clients the client invite.
     pub fn dns_export_invite(
         &self,
         root: String,
@@ -599,13 +599,13 @@ impl Node {
         dns.export_invite(root, target).network()
     }
 
-    /// Export unsigned members and DNS YAML for editing.
-    pub fn dns_export_entries(&self, root: String) -> Result<DnsEntriesExport, VpnError> {
+    /// Export unsigned clients and servers YAML for editing.
+    pub fn dns_export_yaml(&self, root: String) -> Result<SnapshotYamlExport, VpnError> {
         let dns = self.dns_store()?;
         let root = peerlan::networks::Fingerprint::from_hex(&root).bad_config()?;
-        Ok(DnsEntriesExport {
-            members: dns.export_members_yaml(root).network()?,
-            dns: dns.export_entries_yaml(root).network()?,
+        Ok(SnapshotYamlExport {
+            clients: dns.export_clients_yaml(root).network()?,
+            servers: dns.export_servers_yaml(root).network()?,
         })
     }
 

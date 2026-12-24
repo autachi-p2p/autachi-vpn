@@ -17,7 +17,7 @@
 //!         key: <output of `peerlan relay-key` on the relay>
 //! ```
 
-use super::entries::normalize_dns_name;
+use super::servers::normalize_dns_name;
 use super::{NetworkSelector, Networks, ZoneState};
 use crate::one_or_many::OneOrMany;
 use anyhow::{Context, Result, bail};
@@ -160,16 +160,16 @@ fn relay_config(url: RelayUrl) -> RelayConfig {
 }
 
 impl ZoneState {
-    /// Whether the network's relays may be used to reach `peer`: a seed, a
-    /// DNS-listed server or a listed member.
+    /// Whether the network's relays may be used to reach `peer`: a seed or
+    /// a member.
     fn lists_peer(&self, peer: EndpointId) -> bool {
-        self.is_seed(peer) || self.is_server(peer) || self.effective_member_ids().contains(&peer)
+        self.is_seed(peer) || self.member_ids().contains(&peer)
     }
 
     /// The relay sets of a usable network.
     fn relay_specs(&self) -> Vec<Arc<RelaySetSpec>> {
         if self.is_usable() {
-            self.entries.signing.policy.relays.specs()
+            self.servers.signing.policy.relays.specs()
         } else {
             Vec::new()
         }

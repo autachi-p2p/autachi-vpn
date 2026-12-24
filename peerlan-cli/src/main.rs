@@ -82,7 +82,7 @@ enum Command {
         command: OperatorCommand,
     },
 
-    /// Root-signed networks (roots, members, DNS and sync)
+    /// Root-signed networks (roots, servers, clients and sync)
     Network {
         #[command(subcommand)]
         command: NetworkCommand,
@@ -160,13 +160,13 @@ enum NetworkCommand {
         command: NetworkKeyCommand,
     },
 
-    /// Export a signed invite: the DNS bundle, or with --to a target's invite
+    /// Export a signed invite: the client invite, or with --to a target's invite
     Invite {
         /// Root key ID (hex) or network name
         #[arg(value_name = "ROOT_OR_NETWORK_NAME")]
         selector: String,
-        /// Target EndpointID: seeds and DNS-listed servers also get the
-        /// members snapshot (e.g. when they are offline or need a full
+        /// Target EndpointID: seeds and servers also get the
+        /// clients snapshot (e.g. when they are offline or need a full
         /// re-sync); requires full state
         #[arg(long)]
         to: Option<String>,

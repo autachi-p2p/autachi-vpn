@@ -210,7 +210,7 @@ impl Registry {
         ip
     }
 
-    /// Drop mappings that came from DNS snapshots and are no longer present,
+    /// Drop mappings that came from servers snapshots and are no longer present,
     /// except for peers with current access through another source.
     pub fn retain_endpoint_mappings(&self, endpoints: &BTreeSet<EndpointId>) {
         let stale: Vec<EndpointId> = self
@@ -280,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn dns_only_mappings_are_pruned() {
+    fn snapshot_mappings_are_pruned() {
         let endpoint = key(3);
         let registry = Registry::new();
         registry.register_endpoint(endpoint);

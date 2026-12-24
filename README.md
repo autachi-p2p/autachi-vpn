@@ -13,21 +13,24 @@ virtual networks for access-rights management. Connect to other computers as if 
   Only an Iroh relay must exist.
   You can use the n0 provided default relay or self-host your own.
   PeerLAN can even serve a [hidden relay](doc/hidden-relay.md), which only responds to your network's members and is invisible to everyone else.
-  Apart from that, member management and DNS entry management is decentralized and synchronized directly between the peers.
-  Updates can be triggered from any seed or server member.
+  Apart from that, the management of servers and clients is decentralized and synchronized directly between the peers.
+  Updates can be triggered from any seed or server.
   There is no central coordinator and everything is designed to be redundant.
   Note: Within your LAN, mDNS is used, so discovery and state update works even without Internet access (though limited to your LAN of course).
-- **Minimal power consumption** — the mobile app only opens connections on demand and stays completely offline otherwise, except when it serves a network as a DNS-listed server.
+- **Minimal power consumption** — the mobile app only opens connections on demand and stays completely offline otherwise, except when it serves a network as a server.
   Even the Iroh relay connection is closed, so there is no battery drain in the background.
 - **Virtual networks** — the VPN is split into virtual networks.
   Peers must be members of the same network in order to allow communication.
-  A signing grant (certificate and private key) is required in order to edit/sign the members list.
+  A member is either a server or a client:
+  - Servers are listed with a DNS name (e.g. phone.mymesh.peerlan) and can be reached by other members.
+  - Clients have no DNS name. They only connect to servers, can't be connected to and are invisible to other clients.
+  - Seeds only distribute the network's state. They aren't members unless they're also listed as a server or client.
+
+  A signing grant (certificate and private key) is required in order to edit/sign the servers and clients.
 - **DNS** — each network defines which domain belongs to it (e.g. mymesh.peerlan).
-  You manage all DNS entries for that domain (e.g. phone.mymesh.peerlan points to your phone) via the signing grant.
+  You manage all DNS records for that domain (e.g. phone.mymesh.peerlan points to your phone) via the signing grant.
   The network name may carry `@`-separated identifiers (e.g. mymesh.peerlan@10-dev) so overlapping networks can share a domain.
-  Only members which have a DNS name (usually an AAAA record) are reachable by other members.
-  Members without a DNS entry can't be connected to and they also don't get any information about the members list.
-  Such client-only members only know about the reachable servers in the VPN, but they're invisible to other client-only members.
+  Clients don't get any information about the clients list. They only know the network's servers and seeds.
 - **Firewall rules** — expose no ports, all ports, or specific
   ports/ranges/protocols to members of selected networks. Outbound
   connections are tracked, so replies are allowed without exposing anything.
@@ -108,7 +111,7 @@ reads `DIR/config/config.yaml` and writes `DIR/state/`.
 ### 2. Create the root-signed network
 
 Create `network.yaml` with the network name (its DNS domain plus optional
-`@`-separated identifiers), seeds, DNS entries and members:
+`@`-separated identifiers), seeds, servers and clients:
 
 ```yaml
 domain: mymesh.peerlan
@@ -116,18 +119,18 @@ open: false
 seeds:
   - endpoint: <seed-endpoint-id-z32>
     description: Seed server
-dns:
+servers:
   - name: server.mymesh.peerlan
     value: <seed-endpoint-id-z32>
-members:
-  - endpoint: <member-endpoint-id-z32>
+clients:
+  - endpoint: <client-endpoint-id-z32>
     description: Alice's laptop
 ```
 
-At least one seed is required. Every seed and member needs a description.
-Seeds only distribute the members and DNS state. To let a seed use exposed
-ports or routers, also list it under `members` or `dns`. `type` defaults to `AAAA` and `ttl` to 60, so
-most DNS records only need `name` and `value`; both also take a list.
+At least one seed or server is required. Every seed and client needs a description.
+Seeds only distribute the servers and clients. To let a seed use exposed
+ports or routers, also list it under `servers` or `clients`. `type` defaults to `AAAA` and `ttl` to 60, so
+most server entries only need `name` and `value`; both also take a list.
 
 The `domain` field is the full network name. Append `@`-separated identifiers
 to run multiple overlapping networks on the same DNS domain, e.g.
@@ -147,7 +150,7 @@ back up `root.json`. Keeping the root offline, running the steps individually
 and importing existing keys are described in
 [Commands](doc/custom-dns.md#commands).
 
-### 3. Publish the initial members and DNS state
+### 3. Publish the initial servers and clients
 
 Sign and import the contents of `network.yaml` (with `network create` this
 already happened):
@@ -257,10 +260,11 @@ foreground instead. After changing `config.yaml`, restart the service:
 
 ### 6. Import an invite
 
-Any member exports the network's invite (the signed DNS bundle) with
+Any node of the network exports the client invite (the signed servers
+snapshot) with
 `peerlan network invite <network> --out network.peerlan`; the new node's
-EndpointID must already be a member. A seed or DNS-listed server can also get
-a full invite (DNS and members) with `--to <endpoint-id>`, see
+EndpointID must already be listed in the network. A seed or server can also get
+a full invite (servers and clients) with `--to <endpoint-id>`, see
 [Invites](doc/custom-dns.md#invites).
 
 ```bash
@@ -278,9 +282,9 @@ text to PeerLAN works too. **Join network** in the **Networks** section takes it
 from the clipboard or a file. The app shows the network's name and DNS domain
 and asks before it trusts a new network. Joined networks can be refreshed or
 removed. The node's own EndpointID is shown with a **Copy** button for adding
-it as a member.
+it to the network.
 
-A seed or DNS-listed server can also export and re-sign editable state; see
+A seed or server can also export and re-sign editable state; see
 [Exporting](doc/custom-dns.md#exporting).
 
 ### 7. Connect
@@ -291,7 +295,7 @@ On machine A, run any service that listens on IPv6, for example:
 python3 -m http.server --bind :: 8080
 ```
 
-From machine B, resolve a name from the signed DNS snapshot and connect:
+From machine B, resolve a name from the signed servers snapshot and connect:
 
 ```bash
 curl -6 "http://server.mymesh.peerlan:8080/"
@@ -326,7 +330,7 @@ trusted-network list as `peerlan network list`.
   router role (subnet routing), loopback proxy and connection management.
 - [Root-signed networks](doc/custom-dns.md) — trust chain, network names,
   `network.yaml`, the `peerlan network` commands and invites.
-- [Network sync](doc/sync.md) — how members and DNS snapshots reach every
+- [Network sync](doc/sync.md) — how servers and clients snapshots reach every
   node.
 - [DNS setup and troubleshooting](doc/dns-setup.md) — split DNS per platform,
   strict mode (`dns_upstreams`), manual Linux setup and cleanup.

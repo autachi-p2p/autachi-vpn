@@ -1,6 +1,6 @@
 //! Firewall, router and inbound-access rules for root-signed networks.
 //!
-//! Members comes exclusively from trusted network snapshots. The firewall
+//! Members (clients and servers) come exclusively from trusted network snapshots. The firewall
 //! entries only map a peer's matching networks to exposed ports.
 
 use crate::networks::{NetworkSelector, Networks};
@@ -42,8 +42,8 @@ impl NetworkSelection {
     }
 }
 
-/// One `firewall:` entry: allow `ports` for members and
-/// DNS-listed servers of `networks`.
+/// One `firewall:` entry: allow `ports` for members of
+/// `networks`.
 #[derive(Debug, Clone)]
 pub struct FirewallRule {
     pub ports: PortSet,
@@ -129,8 +129,8 @@ impl AccessControl {
         }
     }
 
-    /// Warns about rules that cannot match members because the local node
-    /// lacks the members list.
+    /// Warns about rules that cannot match clients because the local node
+    /// lacks the clients list.
     pub fn warn_unusable_networks(&self, dns: &Networks) {
         let policy = self.policy.read().expect("access policy lock poisoned");
         let rules = policy
@@ -148,7 +148,7 @@ impl AccessControl {
                         if !zone.snapshot().can_authorize_peers() {
                             warn!(
                                 "{context} uses networks: all, but this node is client-only \
-                                 for {}; only DNS-listed servers get access, not members",
+                                 for {}; only servers get access, not clients",
                                 zone.fingerprint
                             );
                         }
@@ -172,7 +172,7 @@ fn warn_client_only(dns: &Networks, selector: &NetworkSelector, context: &str) {
             if !state.can_authorize_peers() {
                 warn!(
                     "{context} names {selector} (root {}), but this node is client-only there; \
-                     only DNS-listed servers get access, not members",
+                     only servers get access, not clients",
                     zone.fingerprint
                 );
             }
@@ -225,8 +225,8 @@ pub fn collect_localhost_ports(rules: &[FirewallRule]) -> Result<LocalhostPorts,
 mod tests {
     use super::*;
     use crate::networks::{
-        EndpointEntry, EntriesJws, Fingerprint, GrantPolicy, GrantSecretKey, MembersJws,
-        NetworkRelays, PublicJwk, RootGrant, SigningGrant,
+        ClientsJws, EndpointEntry, Fingerprint, GrantPolicy, GrantSecretKey, NetworkRelays,
+        PublicJwk, RootGrant, ServersJws, SigningGrant,
     };
     use crate::ports::{PortProtocol, PortRange};
     use iroh::SecretKey;
@@ -237,14 +237,14 @@ mod tests {
         SecretKey::from_bytes(&[byte; 32])
     }
 
-    /// The seed of every test zone, neither a member nor a server by default.
+    /// The seed of every test zone, not a member by default.
     fn seed() -> EndpointId {
         key(90).public()
     }
 
     struct TestZone<'a> {
         open: bool,
-        members: &'a [EndpointId],
+        clients: &'a [EndpointId],
         servers: &'a [EndpointId],
         full_state: bool,
     }
@@ -252,7 +252,7 @@ mod tests {
     async fn add_zone(dns: &Arc<Networks>, zone: TestZone<'_>) -> Fingerprint {
         let TestZone {
             open,
-            members,
+            clients,
             servers,
             full_state,
         } = zone;
@@ -285,19 +285,19 @@ mod tests {
         } else {
             format!("records:\n{records}")
         };
-        let entries = EntriesJws::sign(&records, now, &root, &signing, signing_key).unwrap();
-        let members = if full_state {
-            let members: String = members
+        let entries = ServersJws::sign(&records, now, &root, &signing, signing_key).unwrap();
+        let clients = if full_state {
+            let clients: String = clients
                 .iter()
                 .map(|endpoint| {
                     format!(
-                        "  - endpoint: {}\n    description: member\n",
+                        "  - endpoint: {}\n    description: client\n",
                         endpoint.to_z32()
                     )
                 })
                 .collect();
             Some(
-                MembersJws::sign(&format!("members:\n{members}"), now, &signing, signing_key)
+                ClientsJws::sign(&format!("clients:\n{clients}"), now, &signing, signing_key)
                     .unwrap(),
             )
         } else {
@@ -305,7 +305,7 @@ mod tests {
         };
         dns.import_bundle(
             &entries.jws,
-            members.as_ref().map(|members| members.jws.as_str()),
+            clients.as_ref().map(|clients| clients.jws.as_str()),
             None,
             None,
         )
@@ -347,7 +347,7 @@ mod tests {
             &dns,
             TestZone {
                 open: false,
-                members: &[peer],
+                clients: &[peer],
                 servers: &[],
                 full_state: true,
             },
@@ -357,7 +357,7 @@ mod tests {
             &dns,
             TestZone {
                 open: false,
-                members: &[peer],
+                clients: &[peer],
                 servers: &[],
                 full_state: true,
             },
@@ -385,7 +385,7 @@ mod tests {
             &dns,
             TestZone {
                 open: false,
-                members: &[member],
+                clients: &[member],
                 servers: &[],
                 full_state: true,
             },
@@ -395,7 +395,7 @@ mod tests {
             &dns,
             TestZone {
                 open: false,
-                members: &[outsider],
+                clients: &[outsider],
                 servers: &[],
                 full_state: true,
             },
@@ -426,7 +426,7 @@ mod tests {
             &dns,
             TestZone {
                 open: false,
-                members: &[member],
+                clients: &[member],
                 servers: &[],
                 full_state: true,
             },
@@ -459,7 +459,7 @@ mod tests {
             &dns,
             TestZone {
                 open: true,
-                members: &[],
+                clients: &[],
                 servers: &[],
                 full_state: true,
             },
@@ -480,7 +480,7 @@ mod tests {
             &dns,
             TestZone {
                 open: false,
-                members: &[],
+                clients: &[],
                 servers: &[],
                 full_state: false,
             },
@@ -493,7 +493,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn routing_requires_a_selected_network_members() {
+    async fn routing_requires_a_member_of_a_selected_network() {
         let dir = tempfile::TempDir::new().unwrap();
         let dns = Networks::load(dir.path()).unwrap();
         let peer = key(13).public();
@@ -501,7 +501,7 @@ mod tests {
             &dns,
             TestZone {
                 open: false,
-                members: &[],
+                clients: &[],
                 servers: &[],
                 full_state: true,
             },
@@ -511,7 +511,7 @@ mod tests {
             &dns,
             TestZone {
                 open: false,
-                members: &[peer],
+                clients: &[peer],
                 servers: &[],
                 full_state: true,
             },
@@ -532,23 +532,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn seeds_need_a_member_or_dns_entry_for_access() {
+    async fn seeds_need_a_client_or_server_entry_for_access() {
         let seed = seed();
-        // (case, members, servers, full state, expected access)
+        // (case, clients, servers, full state, expected access)
         type Case<'a> = (&'a str, &'a [EndpointId], &'a [EndpointId], bool, bool);
         let cases: [Case; 5] = [
             ("only a seed", &[], &[], true, false),
-            ("also a member", &[seed], &[], true, true),
-            ("also DNS-listed", &[], &[seed], true, true),
-            ("only a seed, no members list", &[], &[], false, false),
-            ("DNS-listed, no members list", &[], &[seed], false, true),
+            ("also a client", &[seed], &[], true, true),
+            ("also a server", &[], &[seed], true, true),
+            ("only a seed, no clients list", &[], &[], false, false),
+            ("also a server, no clients list", &[], &[seed], false, true),
         ];
-        for (case, members, servers, full_state, expected) in cases {
+        for (case, clients, servers, full_state, expected) in cases {
             let dir = tempfile::TempDir::new().unwrap();
             let dns = Networks::load(dir.path()).unwrap();
             let zone = TestZone {
                 open: false,
-                members,
+                clients,
                 servers,
                 full_state,
             };

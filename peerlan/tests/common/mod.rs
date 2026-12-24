@@ -19,8 +19,8 @@ use peerlan::access::{AccessControl, FirewallRule, NetworkSelection};
 use peerlan::firewall::{ConnectionTracker, FiveTuple};
 use peerlan::mapping::Registry;
 use peerlan::networks::{
-    EndpointEntry, EntriesJws, Fingerprint, GrantPolicy, GrantSecretKey, MembersJws, NetworkRelays,
-    NetworkSelector, Networks, RootGrant, SigningGrant,
+    ClientsJws, EndpointEntry, Fingerprint, GrantPolicy, GrantSecretKey, NetworkRelays,
+    NetworkSelector, Networks, RootGrant, ServersJws, SigningGrant,
 };
 use peerlan::packet::{OutboundPacket, Packet};
 use peerlan::ports::LocalhostPorts;
@@ -46,13 +46,13 @@ pub const EXPOSED_PORT: u16 = 22;
 
 /// A signed test network shared by all nodes in one test.
 pub struct TestBundle {
-    pub dns: String,
-    pub members: String,
+    pub servers: String,
+    pub clients: String,
     pub root: Fingerprint,
     pub signing_key: GrantSecretKey,
 }
 
-pub async fn make_bundle(open: bool, members: &[EndpointId], seeds: &[EndpointId]) -> TestBundle {
+pub async fn make_bundle(open: bool, clients: &[EndpointId], seeds: &[EndpointId]) -> TestBundle {
     let root_key = GrantSecretKey::generate();
     let signing_key = GrantSecretKey::generate();
     let now = OffsetDateTime::now_utc();
@@ -71,21 +71,21 @@ pub async fn make_bundle(open: bool, members: &[EndpointId], seeds: &[EndpointId
         None,
     )
     .unwrap();
-    let entries = EntriesJws::sign("records: []\n", now, &root, &signing, &signing_key).unwrap();
-    let members: String = members
+    let servers = ServersJws::sign("records: []\n", now, &root, &signing, &signing_key).unwrap();
+    let clients: String = clients
         .iter()
         .map(|endpoint| {
             format!(
-                "  - endpoint: {}\n    description: member\n",
+                "  - endpoint: {}\n    description: client\n",
                 endpoint.to_z32()
             )
         })
         .collect();
-    let members =
-        MembersJws::sign(&format!("members:\n{members}"), now, &signing, &signing_key).unwrap();
+    let clients =
+        ClientsJws::sign(&format!("clients:\n{clients}"), now, &signing, &signing_key).unwrap();
     TestBundle {
-        dns: entries.jws,
-        members: members.jws,
+        servers: servers.jws,
+        clients: clients.jws,
         root: root.kid,
         signing_key,
     }
@@ -391,7 +391,7 @@ async fn build_node_with_options(
 ) -> TestNode {
     let dir = tempfile::TempDir::new().unwrap();
     let dns = Networks::load(dir.path()).unwrap();
-    dns.import_bundle(&bundle.dns, Some(&bundle.members), None, None)
+    dns.import_bundle(&bundle.servers, Some(&bundle.clients), None, None)
         .await
         .unwrap();
 

@@ -7,7 +7,7 @@ use common::*;
 use iroh::SecretKey;
 use peerlan::access::NetworkSelection;
 use peerlan::mapping::Route;
-use peerlan::networks::{EntriesJws, MembersJws, NetworkSelector};
+use peerlan::networks::{ClientsJws, NetworkSelector, ServersJws};
 use peerlan::ports::Ipv6Range;
 use std::net::Ipv6Addr;
 use std::time::Duration;
@@ -581,23 +581,23 @@ async fn removing_a_member_revokes_access_and_drops_the_connection() {
 
         run_tcp_handshake(&mut b, &mut a).await;
 
-        let old_entries = EntriesJws::parse_embedded(&bundle.dns).unwrap();
+        let old_servers = ServersJws::parse_embedded(&bundle.servers).unwrap();
         let version = OffsetDateTime::now_utc() + time::Duration::seconds(30);
-        let new_entries = EntriesJws::sign(
+        let new_entries = ServersJws::sign(
             "records: []\n",
             version,
-            &old_entries.signing.root,
-            &old_entries.signing,
+            &old_servers.signing.root,
+            &old_servers.signing,
             &bundle.signing_key,
         )
         .unwrap();
-        let newer = MembersJws::sign(
+        let newer = ClientsJws::sign(
             &format!(
-                "members:\n  - endpoint: {}\n    description: member\n",
+                "clients:\n  - endpoint: {}\n    description: client\n",
                 a_id.to_z32()
             ),
             version,
-            &old_entries.signing,
+            &old_servers.signing,
             &bundle.signing_key,
         )
         .unwrap();
@@ -610,7 +610,7 @@ async fn removing_a_member_revokes_access_and_drops_the_connection() {
         while a.registry.is_authorized_peer(&b_id) {
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "members revocation was not applied"
+                "client revocation was not applied"
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

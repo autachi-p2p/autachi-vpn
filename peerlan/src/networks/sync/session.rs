@@ -309,10 +309,10 @@ pub(super) fn fetch_response(
         Ok(served) => {
             let newer = |summary: Option<&_>, have: Option<&_>| is_newer(summary, have);
             FetchResponse::Network(FetchedNetwork {
-                dns: newer(served.dns.as_ref(), fetch.have.dns.as_ref())
-                    .then(|| state.entries.jws.clone()),
-                members: newer(served.members.as_ref(), fetch.have.members.as_ref())
-                    .then(|| state.members.as_ref().map(|members| members.jws.clone()))
+                servers: newer(served.servers.as_ref(), fetch.have.servers.as_ref())
+                    .then(|| state.servers.jws.clone()),
+                clients: newer(served.clients.as_ref(), fetch.have.clients.as_ref())
+                    .then(|| state.clients.as_ref().map(|clients| clients.jws.clone()))
                     .flatten(),
             })
         }
@@ -332,8 +332,8 @@ fn offer(networks: &Networks, zone: Fingerprint, remote: EndpointId) -> Offer {
     })
 }
 
-/// The snapshots this node serves `remote`: DNS to every authorized peer
-/// and seed, members only to seeds and DNS-listed servers.
+/// The snapshots this node serves `remote`: servers to every authorized peer
+/// and seed, clients only to seeds and servers.
 fn served_versions(
     networks: &Networks,
     state: &ZoneState,
@@ -348,13 +348,13 @@ fn served_versions(
     if !state.may_sync(remote) {
         return Err(SyncReject::NotAuthorized);
     }
-    let members = state
-        .members
+    let clients = state
+        .clients
         .as_ref()
-        .filter(|members| state.is_sync_capable(remote) && members.is_usable_now(&state.root));
+        .filter(|clients| state.is_sync_capable(remote) && clients.is_usable_now(&state.root));
     Ok(SnapshotVersions {
-        dns: Some(state.entries.summary().clone()),
-        members: members.map(|members| members.summary().clone()),
+        servers: Some(state.servers.summary().clone()),
+        clients: clients.map(|clients| clients.summary().clone()),
     })
 }
 

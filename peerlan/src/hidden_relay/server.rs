@@ -92,10 +92,10 @@ pub fn start(
     key: RelaySecretKey,
     networks: Arc<Networks>,
 ) -> Result<AbortOnDropHandle<()>> {
-    if !networks.can_check_members(&config.networks) {
+    if !networks.has_clients_list(&config.networks) {
         warn!(
-            "Hidden relay: this node doesn't have the members list of any selected network yet, so \
-             nobody can use the relay. It must be a seed or DNS-listed server of a closed network."
+            "Hidden relay: this node doesn't have the clients list of any selected network yet, so \
+             nobody can use the relay. It must be a seed or server of a closed network."
         );
     }
     spawn(config, key, networks, Handshakes::default())
@@ -272,7 +272,7 @@ impl Relay {
                 debug!("handshake with a wrong timestamp");
                 return;
             }
-            let networks = networks.memberships(&selection, opened.client);
+            let networks = networks.networks_listing(&selection, opened.client);
             let client = opened.client.fmt_short();
             if networks.is_empty() {
                 debug!("handshake of {client}: not a member");
@@ -334,7 +334,7 @@ impl Relay {
         handshakes.accepted.retain(|_, until| *until >= now_ms);
         handshakes.reassembly.remove_expired(now);
         handshakes.senders.remove_expired(now);
-        let members = self.networks.members_by_network(&self.config.networks);
+        let members = self.networks.peers_by_network(&self.config.networks);
         let memberships = |endpoint: EndpointId| {
             members
                 .iter()
@@ -560,7 +560,7 @@ mod tests {
     use super::*;
     use crate::access::NetworkSelection;
     use crate::networks::{
-        EndpointEntry, EntriesJws, GrantPolicy, GrantSecretKey, NetworkRelays, RootGrant,
+        EndpointEntry, GrantPolicy, GrantSecretKey, NetworkRelays, RootGrant, ServersJws,
         SigningGrant,
     };
     use iroh::SecretKey;
@@ -593,7 +593,7 @@ mod tests {
         )
         .unwrap();
         let entries =
-            EntriesJws::sign("records: []\n", now, &root, &signing, &signing_key).unwrap();
+            ServersJws::sign("records: []\n", now, &root, &signing, &signing_key).unwrap();
         let networks = Networks::load(dir).unwrap();
         networks
             .import_bundle(&entries.jws, None, None, None)

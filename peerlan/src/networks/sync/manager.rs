@@ -543,20 +543,20 @@ impl Drop for SyncManager {
 
 /// Whether `offer` has something this node would apply.
 fn needs(offer: &SnapshotVersions, local: &SnapshotVersions, full_state: bool) -> bool {
-    is_newer(offer.dns.as_ref(), local.dns.as_ref())
-        || (full_state && is_newer(offer.members.as_ref(), local.members.as_ref()))
+    is_newer(offer.servers.as_ref(), local.servers.as_ref())
+        || (full_state && is_newer(offer.clients.as_ref(), local.clients.as_ref()))
 }
 
-/// Whether `candidate` is a better source than `best`: newer DNS first, then
-/// newer members.
+/// Whether `candidate` is a better source than `best`: newer servers first, then
+/// newer clients.
 fn is_better(candidate: &SnapshotVersions, best: &SnapshotVersions) -> bool {
-    if is_newer(candidate.dns.as_ref(), best.dns.as_ref()) {
+    if is_newer(candidate.servers.as_ref(), best.servers.as_ref()) {
         return true;
     }
-    if is_newer(best.dns.as_ref(), candidate.dns.as_ref()) {
+    if is_newer(best.servers.as_ref(), candidate.servers.as_ref()) {
         return false;
     }
-    is_newer(candidate.members.as_ref(), best.members.as_ref())
+    is_newer(candidate.clients.as_ref(), best.clients.as_ref())
 }
 
 /// Pulls one network over an existing connection and applies the result.
@@ -622,16 +622,16 @@ mod tests {
     use crate::networks::snapshot::SnapshotSummary;
     use time::OffsetDateTime;
 
-    fn versions(grant: i64, dns: i64, members: Option<i64>) -> SnapshotVersions {
+    fn versions(grant: i64, servers: i64, clients: Option<i64>) -> SnapshotVersions {
         let at = |seconds| OffsetDateTime::from_unix_timestamp(1_767_225_600 + seconds).unwrap();
         SnapshotVersions {
-            dns: Some(SnapshotSummary::new(at(grant), at(dns), "dns")),
-            members: members.map(|members| SnapshotSummary::new(at(grant), at(members), "m")),
+            servers: Some(SnapshotSummary::new(at(grant), at(servers), "s")),
+            clients: clients.map(|clients| SnapshotSummary::new(at(grant), at(clients), "c")),
         }
     }
 
     #[test]
-    fn needs_newer_dns_or_members_for_full_state() {
+    fn needs_newer_servers_or_clients_for_full_state() {
         let local = versions(0, 10, Some(10));
         // (offer, full state, needed)
         let tests = [
@@ -648,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn best_offer_prefers_newer_dns_then_members() {
+    fn best_offer_prefers_newer_servers_then_clients() {
         assert!(is_better(
             &versions(0, 11, None),
             &versions(0, 10, Some(20))

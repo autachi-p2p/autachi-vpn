@@ -308,7 +308,7 @@ internal fun networkDetails(network: NetworkInfo): String =
             append("full state")
             append(" · ${network.memberCount} members")
         } else {
-            append("DNS-only")
+            append("client-only")
             append(" · ${network.seedCount} seeds")
             append(" · members unknown")
         }

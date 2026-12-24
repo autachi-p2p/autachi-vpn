@@ -59,8 +59,9 @@ their secret keys, so the sender of every received packet is known.
 - Each connection uses ephemeral key exchange. A later theft of a node key
   lets the thief impersonate that node, but does not decrypt recorded past
   traffic.
-- Inbound application connections are accepted only from members and
-  DNS-listed servers of a trusted closed network, not from mere seeds, or from anyone while a trusted open network
+- Inbound application connections are accepted only from members (servers
+  and clients) of a trusted closed network, not from mere seeds, or from anyone
+  while a trusted open network
   exists. Access is recomputed when snapshots or trust change; see
   [Connection management](networking.md#connection-management).
 - The firewall then grants only the ports of matching rules; tracked outbound
@@ -102,7 +103,7 @@ key.
   another user could have created it before the installation to read the
   keys later, and the daemon refuses to start.
 - There is no rotation or revocation of a node key itself. To retire a node,
-  remove it from the members list and DNS entries of its networks; to reset an
+  remove it from the clients and servers of its networks; to reset an
   identity, stop the service, delete the key and start the service again.
 - Mobile apps store the same `secret.key` inside the app's private container.
 
@@ -110,7 +111,7 @@ key.
 
 ### Root-signed networks
 
-The data model (root grant → signing grant → members and DNS snapshots) is
+The data model (root grant → signing grant → clients and servers snapshots) is
 described in [Root-signed networks](custom-dns.md). Security-relevant rules:
 
 - Trusting a root takes over its full DNS domain and all subdomains. The
@@ -123,8 +124,7 @@ described in [Root-signed networks](custom-dns.md). Security-relevant rules:
   wins.
 - The signing key cannot change the DNS domain scope, the seeds, the relays or
   the open/closed policy; those require a new root-signed signing grant.
-- Seeds are optional. A network without seeds syncs only from DNS-listed
-  servers, which the signing key controls: a stolen signing key can then
+- Seeds are optional. A network without seeds syncs only from servers, which the signing key controls: a stolen signing key can then
   point every member at the thief's servers, and the replacement signing
   grant has to be imported by hand on each device.
 - The embedded root grant is not an implicit trust anchor. Sync only accepts
@@ -132,9 +132,9 @@ described in [Root-signed networks](custom-dns.md). Security-relevant rules:
   decision is the explicit `peerlan network import`.
 - An expired signing grant is not used to serve state; importing an expired
   snapshot only uses its seeds to fetch a current chain.
-- Ordinary clients only receive the DNS snapshot; the members list is only
-  served to seeds and DNS-listed servers. A node that stops being one drops
-  its cached members snapshot.
+- Clients only receive the servers snapshot; the clients list is only
+  served to seeds and servers. A node that stops being one drops
+  its cached clients snapshot.
 - Root and signing keys are stored in daemon state by default; `--offline` /
   `--out` keep the root outside state. Private keys are never included in
   invites, and the daemon never exports them over IPC.
@@ -195,7 +195,7 @@ member can still saturate the link or the CPU of a node it may reach.
 **Attack**: steal `state/secret.key` (needs root or physical access).
 
 **Impact**: the thief can impersonate the node towards its networks until the
-node is removed from the members list and DNS entries. Past traffic stays
+node is removed from the clients and servers. Past traffic stays
 encrypted.
 
 **Mitigation**: file permissions, full-disk encryption, secure backups.
@@ -204,7 +204,7 @@ encrypted.
 
 **Attack**: steal a network's signing key or root key.
 
-**Impact**: a signing key can publish arbitrary members and DNS entries for
+**Impact**: a signing key can publish arbitrary clients and servers for
 that network until the root issues a newer signing grant. It can't redirect the
 nodes to other relays, so the newer grant still reaches them. A root key controls
 the network completely and cannot be replaced; the network must be recreated
@@ -275,14 +275,14 @@ Keep PeerLAN updated and watch iroh's security advisories.
 ## Limitations
 
 - **Revocation is snapshot-based.** Removing a member takes effect when the
-  newer members snapshot reaches a node; until then a removed member is still
+  newer clients snapshot reaches a node; until then a removed member is still
   accepted. Open networks have no revocation at all.
 - **Metadata is visible.** Packet sizes and timing are not padded. Discovery
   (n0 DNS/pkarr, mDNS on the LAN) publishes the EndpointID with its addresses,
   and relays see which EndpointIDs they connect.
-- **Client-only nodes cannot validate peers.** Without the members snapshot, a
-  client-only node keeps inbound application connections closed for that
-  network.
+- **Client-only nodes don't know other clients.** Without the clients
+  snapshot, a client-only node accepts inbound application connections only
+  from the servers of a closed network.
 - **No security audit log.** Connections and rejections are only visible in
   the regular, rate-limited log.
 

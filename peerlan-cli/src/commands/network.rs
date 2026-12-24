@@ -289,7 +289,7 @@ async fn confirm_new_root(config_dir: &Path, root: &RootGrant, prompt: Prompt) -
     }
     println!();
     println!("All names under this domain and all its subdomains will be resolved");
-    println!("only by this root's signed DNS entries. The official Internet's DNS");
+    println!("only by this root's signed DNS records. The official Internet's DNS");
     println!("will not be reachable for these names while the root is trusted. The");
     println!("root owner controls them. Only continue if you trust that owner for");
     println!("this domain. Avoiding TLD overlap or an excessively broad takeover is");
@@ -345,11 +345,11 @@ pub async fn import(
         assume_yes,
         stdin_taken: matches!(source, ImportSource::Stdin),
     };
-    if let Some((dns, members)) = Invite::split(&text) {
+    if let Some((servers, clients)) = Invite::split(&text) {
         if signing.is_some() {
             bail!("--signing is only used when importing network.yaml");
         }
-        let invite = Invite::from_parts(dns, members)?;
+        let invite = Invite::from_parts(servers, clients)?;
         return import_invite(config_dir, invite, prompt).await;
     }
     import_network_yaml(config_dir, &text, signing, prompt).await
@@ -396,8 +396,8 @@ async fn import_invite(config_dir: &Path, invite: Invite, prompt: Prompt) -> Res
     let response = super::request(
         config_dir,
         ControlRequest::ImportBundle {
-            dns: invite.entries.jws,
-            members: invite.members.map(|members| members.jws),
+            servers: invite.servers.jws,
+            clients: invite.clients.map(|clients| clients.jws),
             replace: None,
         },
     )
@@ -419,12 +419,12 @@ async fn import_network_yaml(
         config.verify(&signing)?;
         confirm_new_root(config_dir, &signing.root, prompt).await?;
         let now = OffsetDateTime::now_utc();
-        let (entries, members) = config.sign(&signing, &signing_key, now)?;
+        let (servers, clients) = config.sign(&signing, &signing_key, now)?;
         let response = super::request(
             config_dir,
             ControlRequest::ImportBundle {
-                dns: entries.jws,
-                members: Some(members.jws),
+                servers: servers.jws,
+                clients: Some(clients.jws),
                 replace: None,
             },
         )
@@ -595,14 +595,17 @@ fn print_zone_details(zone: &ZoneInfo) {
     if let Some(until) = &zone.signing_valid_until {
         println!("Signing until:   {until}");
     }
-    if let Some(version) = &zone.entries_version {
-        println!("DNS version:     {version}");
+    if let Some(version) = &zone.servers_version {
+        println!("Servers version: {version}");
     }
     if zone.full_state {
-        let version = zone.members_version.as_deref().unwrap_or("unknown");
-        println!("Members:         {} (version {version})", zone.member_count);
+        let version = zone.clients_version.as_deref().unwrap_or("unknown");
+        println!(
+            "Members:         {} (clients version {version})",
+            zone.member_count
+        );
     } else {
-        println!("Members:         unknown (DNS-only client)");
+        println!("Members:         unknown (client-only node)");
     }
     println!(
         "Records:         {}{}",
@@ -834,7 +837,7 @@ mod tests {
         std::fs::write(
             &config,
             format!(
-                "domain: create.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\nn0: true\ndns: []\nmembers: []\n"
+                "domain: create.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\nn0: true\nservers: []\nclients: []\n"
             ),
         )
         .unwrap();
@@ -871,7 +874,7 @@ mod tests {
         std::fs::write(
             &config,
             format!(
-                "domain: {name}\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\nn0: true\ndns: []\nmembers: []\n"
+                "domain: {name}\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\nn0: true\nservers: []\nclients: []\n"
             ),
         )
         .unwrap();

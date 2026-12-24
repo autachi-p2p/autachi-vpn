@@ -611,7 +611,7 @@ impl VpnProtocol {
 
     /// Mobile only streams network sync while app data connections exist.
     /// The sync manager also stays active for networks where this node is a
-    /// DNS-listed server.
+    /// server.
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn spawn_sync_activity_watch(&self) -> AbortOnDropHandle<()> {
         let dns = self.shared.dns.clone();
@@ -732,7 +732,7 @@ impl VpnProtocol {
         }))
     }
 
-    /// Recomputes cached peer permissions when the members list or trust
+    /// Recomputes cached peer permissions when the clients list or trust
     /// changes, and once per minute to enforce signing-grant expiry. A peer
     /// that loses its last authorized network is disconnected; connections
     /// this node dialed for a still-authorized peer remain usable for the
@@ -1524,7 +1524,7 @@ impl Shared {
                 let dns_sync = self.dns.clone();
                 tokio::spawn(async move {
                     if let Err(e) = dns_sync.handle_sync_connection(conn).await {
-                        debug!("DNS sync connection failed: {e:#}");
+                        debug!("Network sync connection failed: {e:#}");
                     }
                 });
                 continue;
@@ -1533,7 +1533,7 @@ impl Shared {
             let peer_access = self.access.evaluate(peer_id, &self.dns);
             if !peer_access.authorized {
                 info!(
-                    "Rejecting connection from {} (no trusted network members)",
+                    "Rejecting connection from {} (not a member of a trusted network)",
                     peer_id.to_z32()
                 );
                 conn.close(noq::VarInt::from(0u32), b"not a network member");
@@ -1635,7 +1635,7 @@ impl Shared {
                     if changed.is_err() {
                         break;
                     }
-                    // Registry updates are owned by the members watch and do
+                    // Registry updates are owned by the access watch and do
                     // not depend on this connection; only refresh the local
                     // decision here.
                     peer.access = Arc::new(access.evaluate(peer_id, dns));

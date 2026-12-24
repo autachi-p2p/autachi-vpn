@@ -29,8 +29,8 @@ const OPERATOR_FILE: &str = "operator";
 pub enum ControlRequest {
     Info,
     ImportBundle {
-        dns: String,
-        members: Option<String>,
+        servers: String,
+        clients: Option<String>,
         replace: Option<String>,
     },
     ExportNetwork {
@@ -40,7 +40,7 @@ pub enum ControlRequest {
     ExportInvite {
         /// Root key ID (hex) or network name.
         network: String,
-        /// EndpointID (z32) for a full invite; `None` exports the DNS bundle.
+        /// EndpointID (z32) for a full invite; `None` exports the client invite.
         target: Option<String>,
     },
     List,
@@ -809,16 +809,16 @@ async fn dispatch(context: ControlContext, request: ControlRequest) -> Result<Co
             ))
         }
         ControlRequest::ImportBundle {
-            dns,
-            members,
+            servers,
+            clients,
             replace,
         } => {
             let replace = replace.as_deref().map(Fingerprint::from_hex).transpose()?;
             let outcome = context
                 .networks
                 .import_bundle(
-                    &dns,
-                    members.as_deref(),
+                    &servers,
+                    clients.as_deref(),
                     replace,
                     context.networks.self_id(),
                 )
@@ -975,12 +975,12 @@ async fn import_network_yaml(
     let signing = SigningKey::require(&context.config_dir, &config.domain)?;
     config.verify(&signing.grant)?;
     let now = time::OffsetDateTime::now_utc();
-    let (entries, members) = config.sign(&signing.grant, &signing.file.secret_key()?, now)?;
+    let (servers, clients) = config.sign(&signing.grant, &signing.file.secret_key()?, now)?;
     context
         .networks
         .import_bundle(
-            &entries.jws,
-            Some(&members.jws),
+            &servers.jws,
+            Some(&clients.jws),
             None,
             context.networks.self_id(),
         )

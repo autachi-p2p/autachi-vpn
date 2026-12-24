@@ -1,4 +1,5 @@
-//! Snapshots signed by a network's signing key (DNS entries and members).
+//! Snapshots signed by a network's signing key (the servers' DNS records and
+//! the clients list).
 //!
 //! Each payload embeds the signing grant, which embeds the root grant, so one
 //! JWS is self-contained up to the root trust anchor.
@@ -139,13 +140,14 @@ impl SnapshotSummary {
     }
 }
 
-/// Summaries of a network's DNS and (for full-state nodes) members snapshots.
+/// Summaries of a network's servers and (for full-state nodes) clients
+/// snapshots. The sync protocol calls them `dns` and `members`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SnapshotVersions {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) dns: Option<SnapshotSummary>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) members: Option<SnapshotSummary>,
+    #[serde(rename = "dns", default, skip_serializing_if = "Option::is_none")]
+    pub(crate) servers: Option<SnapshotSummary>,
+    #[serde(rename = "members", default, skip_serializing_if = "Option::is_none")]
+    pub(crate) clients: Option<SnapshotSummary>,
 }
 
 /// Whether `offered` would replace `local` (absent local data is replaced by

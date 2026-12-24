@@ -1,7 +1,8 @@
 # Root-signed PeerLAN networks
 
 PeerLAN networks are root-signed. This document describes the data model,
-the `peerlan network` CLI, DNS entries and members. How snapshots reach other
+the `peerlan network` CLI, servers and clients. A network's
+*members* are its servers and clients; seeds only distribute its state. How snapshots reach other
 nodes is in [Network sync](sync.md); how members are used for access control
 is in [Networking details](networking.md); how the OS routes DNS queries is in
 [DNS setup](dns-setup.md).
@@ -11,8 +12,8 @@ is in [Networking details](networking.md); how the OS routes DNS queries is in
 ```text
 root grant (self-signed; network name + DNS domain; optionally offline)
     └── signing grant (root-signed; signing key, seeds, relays, open, validity)
-            ├── members snapshot (signed by the signing key)
-            └── DNS entries snapshot (signed by the signing key)
+            ├── clients snapshot (signed by the signing key)
+            └── servers snapshot (signed by the signing key)
 ```
 
 Both keys are stored in daemon state by default; `--offline` keeps the root
@@ -23,8 +24,8 @@ self-contained up to the trusted root.
 - The signing grant carries the signing key, seed list, relays (`n0` and
   `relay_sets`), open flag and validity. Changing seeds, relays or the open flag
   requires a new root-signed signing grant; a newer `created_at` wins over higher snapshot versions and may reset
-  the members/DNS version sequences.
-- Members and DNS versions are independent. Equal versions with different
+  the clients/servers version sequences.
+- Clients and servers versions are independent. Equal versions with different
   bytes are rejected.
 
 ### Signatures
@@ -107,10 +108,10 @@ relay_sets:
       - host: relay3.example.com:7341
         key: <output of `peerlan relay-key` on the relay>
     data_over_relay: true
-dns:
+servers:
   - name: server.mymesh.peerlan
     value: <endpoint-id-z32>
-members:
+clients:
   - endpoint: <endpoint-id-z32>
     description: Alice's laptop
 ```
@@ -120,17 +121,17 @@ members:
   before the first `@`.
 - `seeds` is optional; every seed needs a description. Seeds only distribute
   the snapshots; to give a seed access to exposed ports or routers, also list
-  it under `members` or `dns`. A network needs at
-  least one seed or DNS-listed server (an AAAA record whose value is an
-  endpoint ID), because members only sync from those; a DNS snapshot without
+  it under `servers` or `clients`. A network needs at
+  least one seed or server (an AAAA record whose value is an
+  endpoint ID), because nodes only sync from those; a servers snapshot without
   either is rejected. Seeds are worth having if you keep the root key apart:
-  only the root key can change them, while the signing key controls DNS
-  records. Example: someone steals the signing key and publishes DNS entries
-  in which their own node is the only server. Without a seed, members then
+  only the root key can change them, while the signing key controls the
+  servers. Example: someone steals the signing key and publishes a servers list
+  in which their own node is the only server. Without a seed, all nodes then
   sync only from that evil node. With a seed under your control, you could
   create a new signing grant (with your root key) and override any evil
   changes done by the attacker.
-- Every member needs a description.
+- Every client needs a description.
 - `n0` is required: `true` makes the members reachable via n0's public relays
   and DNS (iroh.link), which then learn their endpoint IDs and addresses.
   `relay_sets` lists custom relays; their tokens are part of the
@@ -141,7 +142,7 @@ members:
   rejected on import and sync. n0's own relays may not appear in
   `relay_sets`.
 - A peer is only looked up and dialed through the relays of the networks
-  listing it (as seed, DNS-listed server or member). Example: a node is in
+  listing it (as seed, server or client). Example: a node is in
   network A (`n0: true`) and network B (`n0: false`, relay set R). Dialing a
   member of B uses only R, so n0 never learns that member's endpoint ID from
   this node; dialing a member of A uses only n0. A peer in both networks is
@@ -154,7 +155,7 @@ members:
 - `data_over_relay: true` lets tunneled traffic use the set's relays when no
   direct path exists; otherwise they only help with hole punching. n0 relays
   never carry tunneled traffic.
-- `dns` records default to `type: AAAA` and `ttl: 60`, so most only need
+- `servers` entries default to `type: AAAA` and `ttl: 60`, so most only need
   `name` and `value`.
 
 ## Commands
@@ -256,26 +257,26 @@ The daemon state holds the reusable keys and signed snapshots:
       <network-name>/
         root.json      # root private key + self-signed root grant
         signing.json   # signing private key + root-signed signing grant
-        sync.json      # cached signed DNS and members snapshots
+        sync.json      # cached signed servers and clients snapshots
 ```
 
 With `--offline`/`--out`, the root file lives outside state instead. The root
 file must be backed up. The signing file may be copied to other nodes that need
-to publish members or DNS updates. `sync.json` is managed by PeerLAN. All
+to publish clients or servers updates. `sync.json` is managed by PeerLAN. All
 private files are mode `0600`.
 
 ### Exporting
 
-Dump the current full state as an editable `network.yaml` (seed/DNS-server
-nodes only):
+Dump the current full state as an editable `network.yaml` (seeds and
+servers only):
 
 ```bash
 peerlan network export <root-key-id-or-network-name> --out ./network.yaml
 ```
 
 The YAML is written in the order `domain`, `open`, `seeds`, `n0`,
-`relay_sets`, `dns`, `members`.
-Members and seeds are sorted by description and then by the z32 endpoint, so
+`relay_sets`, `servers`, `clients`.
+Clients and seeds are sorted by description and then by the z32 endpoint, so
 related entries stay together. Edit the file, then re-import it:
 
 ```bash
@@ -284,8 +285,8 @@ peerlan network import ./network.yaml --signing mymesh.signing
 
 ### Invites
 
-Invites are the only way to join a network. The usual invite is the DNS
-bundle: the signed DNS snapshot, which carries everything a new member needs
+Invites are the only way to join a network. The usual invite is the
+client invite: the signed servers snapshot, which carries everything a new node needs
 (domain, seeds and servers to sync from). Any node that trusts the network can
 export it:
 
@@ -293,7 +294,7 @@ export it:
 peerlan network invite <root-key-id-or-network-name> --out network.peerlan
 ```
 
-The new member's EndpointID must already be in the members list (or the
+The new node's EndpointID must already be listed as a client or server (or the
 network must be open); it then syncs the rest from the seeds and servers.
 
 When the target is offline from the seeds or needs a full state re-sync, a
@@ -303,10 +304,10 @@ node with full state can export an invite for one target endpoint instead:
 peerlan network invite <root-key-id-or-network-name> --to <endpoint-id> --out server.peerlan
 ```
 
-- A seed or DNS-listed server gets a full two-line invite: DNS JWS, then
-  members JWS.
-- An ordinary member gets a one-line DNS-only invite.
-- A target that is not a member or seed is rejected.
+- A seed or server gets a full two-line invite: servers JWS, then
+  clients JWS.
+- A client gets the one-line client invite.
+- A target that is neither a member nor a seed is rejected.
 - Export always writes a trailing newline. Import accepts an optional final
   newline and rejects more than two non-empty lines.
 
@@ -348,15 +349,19 @@ peerlan network remove <root-key-id-or-network-name>
 ```
 
 `list` shows each network's name, root ID and open status. `show`
-additionally prints the signing grant version, members (when known), DNS
+additionally prints the signing grant version, member count (when known), servers
 version, record count and seeds.
 
-## DNS entries
+## Servers
 
-The `dns` section of `network.yaml`:
+The `servers` section of `network.yaml` holds the DNS records of the network's
+domain. Every node that an `AAAA` record points to by its EndpointID is a
+*server*: other members can find and reach it, and it helps to distribute the
+network's state. All other records (addresses outside the VPN, `CNAME`, `TXT`
+etc.) are plain DNS records and don't make anybody a member.
 
 ```yaml
-dns:
+servers:
   - name: alice.mymesh.peerlan
     value: <endpoint-id-z32>
 
@@ -400,36 +405,37 @@ dns:
 - CNAME/MX/NS/SRV/PTR values are DNS names.
 - The `.peerlan` suffix is not special.
 
-## Members
+## Clients
+
+*Clients* are the members without a DNS name. They connect to servers, but
+other clients can't find them.
 
 ```yaml
-members:
+clients:
   - endpoint: <endpoint-id-z32>
     description: Alice's laptop
 ```
 
-Every member needs a non-empty description.
+Every client needs a non-empty description.
 
-- The whole members snapshot is signed once; descriptions are plain signed
+- The whole clients snapshot is signed once; descriptions are plain signed
   payload fields.
-- At most 1000 explicit members are allowed.
-- Seeds from the signing grant don't need a members entry to sync, but being a
-  seed grants no access: the firewall and routers only accept members and
-  DNS-listed servers.
-- A node that stops being a seed or DNS-listed server for a network drops its
-  cached members snapshot.
-- For closed networks, every `AAAA` value that is an EndpointID must be a
-  member or a seed. Extra members
-  without DNS records are allowed.
-- Open networks still store the members list but ignore it for access.
+- At most 1000 clients are allowed.
+- Seeds from the signing grant don't need another entry to sync, but being a
+  seed grants no access: the firewall and routers only accept members.
+- A node that stops being a seed or server for a network drops its
+  cached clients snapshot.
+- Servers don't need a `clients` entry. Check their EndpointIDs carefully: every
+  EndpointID in an `AAAA` record is a member and gets access.
+- Open networks still store the clients list but ignore it for access.
 
 ## Sync and access
 
 - Sync keeps every node's snapshots current; see [Network sync](sync.md).
-  Ordinary clients are offered DNS only; seeds and DNS-listed servers are also
-  offered the members snapshot.
-- Because a DNS-only client never receives the members snapshot, it can only
-  report the number of seeds; the mobile UI labels the total member count as
-  unknown in that case.
+  Clients are offered the servers snapshot only; seeds and servers are also
+  offered the clients snapshot.
+- Because a client never receives the clients snapshot, it only knows the
+  servers and seeds; the mobile UI labels the total member count as unknown in
+  that case.
 - Inbound access, `firewall` and `routed_networks` selectors and router
   targets are described in [Networking details](networking.md).

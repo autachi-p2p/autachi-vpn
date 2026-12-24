@@ -6,7 +6,7 @@ The following works with one node:
 
 - TUN device creation, IPv6 address assignment and routing for `0200::/8`.
 - Node identity persistence and overlay address derivation.
-- Trusted root import, DNS snapshot loading and DNS answers for names in
+- Trusted root import, servers snapshot loading and DNS answers for names in
   trusted roots.
 - Firewall parsing and loopback proxy binding.
 - `peerlan network list` / `show`, invite generation and `network export`.
@@ -30,11 +30,11 @@ dial the node itself. To test local services, use loopback or a second node.
 
 ## Two-node testing
 
-1. Create a root and signing grant, publish a members/DNS snapshot, and
+1. Create a root and signing grant, publish a clients/servers snapshot, and
    import the full invite on both nodes (or import a client invite on a
    client).
 2. Start the service on both machines.
-3. Place a DNS entry for each node in the snapshot, or use the derived
+3. List each node under `servers`, or use the derived
    overlay address from `peerlan info`.
 
 On A, run an IPv6 service (`python3 -m http.server --bind :: 8080` will do).
@@ -50,7 +50,7 @@ Expected:
 
 - Machine B resolves the name from the signed snapshot.
 - Machine B's SYN reaches A; A's firewall allows the configured port for
-  B's network member set.
+  the members of B's network.
 - Replies flow back over the same or a pooled connection.
 
 ## Automated tests
@@ -83,9 +83,9 @@ Check:
 
 1. The target node has a firewall rule selecting the sender's network and
    destination port.
-2. The target has full member state for a closed network (DNS-only
-   clients only accept DNS-listed servers).
-3. The sender is a member or DNS-listed server (or the network is open); being
+2. The target has the full state of a closed network (client-only
+   nodes only accept servers).
+3. The sender is a member, i.e. server or client (or the network is open); being
    a seed is not enough.
 4. The target is reachable (it exposes at least one port or is a router).
 

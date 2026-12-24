@@ -7,8 +7,8 @@
 //! the network with an optional `@`-separated identifiers so overlapping
 //! networks stay distinguishable. The root signs a signing grant, which
 //! inherits the name and DNS domain and carries the seed list and open/closed
-//! policy and relays (see [`GrantPolicy`]). The signing key signs members and
-//! DNS snapshots. This keeps the root key offline and makes the policy
+//! policy and relays (see [`GrantPolicy`]). The signing key signs clients and
+//! servers snapshots. This keeps the root key offline and makes the policy
 //! root-controlled.
 
 use super::grant_key::{self, GrantPublicKey, GrantSecretKey};
@@ -128,7 +128,7 @@ pub const MAX_DESCRIPTION_BYTES: usize = 512;
 
 /// An EndpointID with a mandatory human-readable description.
 ///
-/// Used for both the root-controlled seed list and the signed members list.
+/// Used for both the root-controlled seed list and the signed clients list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EndpointEntry {
@@ -645,7 +645,7 @@ impl RootKeyFile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrantPolicy {
     pub seeds: Vec<EndpointEntry>,
-    /// Whether the network is open (the members list is ignored for access).
+    /// Whether the network is open (the clients list is ignored for access).
     pub open: bool,
     pub relays: NetworkRelays,
 }
@@ -668,7 +668,7 @@ impl GrantPolicy {
     }
 }
 
-/// Root-signed delegation to the entries-signing key.
+/// Root-signed delegation to the snapshot-signing key.
 #[derive(Clone, Debug)]
 pub struct SigningGrant {
     pub jws: String,
@@ -809,8 +809,8 @@ impl SigningGrant {
 /// (which embeds the root grant).
 ///
 /// This file is secret because it contains the signing private key.  It is
-/// used to sign entries; clients only receive the public signing grant inside
-/// the entries payload.
+/// used to sign snapshots; clients only receive the public signing grant inside
+/// the servers payload.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SigningKeyFile {
@@ -1010,7 +1010,7 @@ mod tests {
 
     #[test]
     fn a_network_needs_a_seed_or_server() {
-        use crate::networks::entries::EntriesJws;
+        use crate::networks::servers::ServersJws;
         let root_key = GrantSecretKey::generate();
         let signing_key = GrantSecretKey::generate();
         let root = RootGrant::generate("example.com", None, None, &root_key).unwrap();
@@ -1033,7 +1033,7 @@ mod tests {
             peer.to_z32()
         );
         let entries = |signing: &SigningGrant, yaml: &str| {
-            EntriesJws::sign(yaml, now, &root, signing, &signing_key)
+            ServersJws::sign(yaml, now, &root, signing, &signing_key)
         };
 
         let seedless = grant(&[]);

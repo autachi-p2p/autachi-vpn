@@ -48,7 +48,7 @@ pub(super) enum Message {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Summary {
     /// Networks the sender wants updates for from the receiver. They only
-    /// name networks in which the receiver is a seed or DNS-listed server.
+    /// name networks in which the receiver is a seed or server.
     #[serde(default)]
     pub(super) want: BTreeSet<Fingerprint>,
     /// What the sender offers for each network in the receiver's latest
@@ -63,8 +63,8 @@ pub(super) struct Summary {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(crate) enum Offer {
-    /// The sender serves this network to the receiver. Members are only
-    /// listed when the receiver may fetch them.
+    /// The sender serves this network to the receiver. The clients
+    /// list is only offered when the receiver may fetch them.
     Available(SnapshotVersions),
     Rejected {
         reason: SyncReject,
@@ -90,11 +90,14 @@ pub(super) enum FetchResponse {
     Rejected(SyncReject),
 }
 
-/// Signed members and DNS snapshots of one network.
+/// Signed clients and servers snapshots of one network, called `members` and
+/// `dns` in the protocol.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FetchedNetwork {
-    pub members: Option<String>,
-    pub dns: Option<String>,
+    #[serde(rename = "members")]
+    pub clients: Option<String>,
+    #[serde(rename = "dns")]
+    pub servers: Option<String>,
 }
 
 /// Why a peer does not serve a network.

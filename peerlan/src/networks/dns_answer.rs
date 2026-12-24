@@ -189,7 +189,7 @@ fn lookup_zones(zones: &[Arc<Zone>], name: &str, qtype: Option<RecordType>) -> O
     for zone in zones {
         let state = zone.snapshot();
         let Some(lookup) = state
-            .usable_entries()
+            .usable_servers()
             .map(|entries| entries.payload.lookup(name, qtype))
         else {
             continue;
@@ -328,7 +328,7 @@ fn add_negative_soa(response: &mut Message, zone: &Arc<Zone>, qname: &str) {
     let Ok(peerlan) = Name::from_ascii("peerlan.") else {
         return;
     };
-    let serial = state.entries.version.unix_timestamp().max(0) as u32;
+    let serial = state.servers.version.unix_timestamp().max(0) as u32;
     let soa = SOA::new(peerlan.clone(), peerlan, serial, 3600, 600, 86400, 30);
     response
         .authorities

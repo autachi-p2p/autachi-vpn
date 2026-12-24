@@ -1,4 +1,4 @@
-//! Signed DNS entries payloads for root-signed networks.
+//! Signed servers payloads (DNS records) for root-signed networks.
 
 use super::GrantSecretKey;
 use super::grant::{
@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use time::OffsetDateTime;
 
-pub const ENTRIES_FORMAT: u32 = 2;
+pub const SERVERS_FORMAT: u32 = 2;
 pub const MAX_TTL: u32 = 7 * 24 * 60 * 60;
 
 /// Supported signed DNS record types.
@@ -66,7 +66,7 @@ fn is_default_ttl(ttl: &u32) -> bool {
     *ttl == DEFAULT_TTL
 }
 
-/// One `dns` entry. `name` and `value` each take one string or a list: every
+/// One `servers` entry. `name` and `value` each take one string or a list: every
 /// name gets every value. For TXT the values are the character-strings of a
 /// single record instead (see doc/custom-dns.md).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,11 +109,12 @@ impl DnsRecord {
     }
 }
 
-/// The signed entries payload: the network's DNS records.  The signing grant
+/// The signed servers payload: the DNS records that point to
+/// the network's servers.  The signing grant
 /// is embedded so one JWS is self-contained up to the root trust anchor.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EntriesPayload {
+pub struct ServersPayload {
     pub format: u32,
     pub version: String,
     pub signing: String,
@@ -124,7 +125,7 @@ pub struct EntriesPayload {
 /// `seeds` field in the YAML is rejected explicitly.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EntriesInput {
+pub struct ServersInput {
     #[serde(default)]
     pub format: Option<u32>,
     #[serde(default)]
@@ -134,24 +135,24 @@ pub struct EntriesInput {
     pub records: Vec<DnsRecord>,
 }
 
-impl EntriesPayload {
+impl ServersPayload {
     pub fn from_yaml(
         input: &str,
         version: OffsetDateTime,
         root: &RootGrant,
         signing: &SigningGrant,
     ) -> Result<Self> {
-        let input: EntriesInput =
-            yaml_serde::from_str(input).context("failed to parse DNS entries YAML")?;
+        let input: ServersInput =
+            yaml_serde::from_str(input).context("failed to parse servers YAML")?;
         if input.seeds.is_some() {
             bail!(
                 "seeds belong to the root-signed signing grant; use `peerlan network key generate signing --config ...`"
             );
         }
         if let Some(format) = input.format
-            && format != ENTRIES_FORMAT
+            && format != SERVERS_FORMAT
         {
-            bail!("unsupported DNS entries format {format}");
+            bail!("unsupported servers format {format}");
         }
         let _ = &input.version;
         Self::from_records(input.records, version, root, signing)
@@ -169,7 +170,7 @@ impl EntriesPayload {
         let records = normalize_records(records, &root.scope)?;
         require_sync_peer(&records, signing)?;
         Ok(Self {
-            format: ENTRIES_FORMAT,
+            format: SERVERS_FORMAT,
             version: format_time(version)?,
             signing: signing.jws.clone(),
             records,
@@ -392,13 +393,14 @@ pub(super) fn normalize_dns_name(name: &str, allow_wildcard: bool) -> Result<Str
     Ok(name)
 }
 
-/// A signed DNS entries snapshot with its verified signing chain.
-pub type EntriesJws = SignedSnapshot<EntriesPayload>;
+/// A signed servers snapshot with its verified signing chain.
+pub type ServersJws = SignedSnapshot<ServersPayload>;
 
-impl SnapshotPayload for EntriesPayload {
+impl SnapshotPayload for ServersPayload {
+    /// The signed format calls this snapshot `dns`.
     const TYP: &'static str = "peerlan-network-dns+jws";
-    const FORMAT: u32 = ENTRIES_FORMAT;
-    const NAME: &'static str = "DNS entries";
+    const FORMAT: u32 = SERVERS_FORMAT;
+    const NAME: &'static str = "servers";
 
     fn format(&self) -> u32 {
         self.format
@@ -419,18 +421,18 @@ impl SnapshotPayload for EntriesPayload {
     }
 }
 
-/// Members sync from seeds and DNS-listed servers, so a network without
+/// Members sync from seeds and servers, so a network without
 /// either could never spread an update.
 fn require_sync_peer(records: &[DnsRecord], signing: &SigningGrant) -> Result<()> {
     if signing.policy.seeds.is_empty() && server_ids(records).next().is_none() {
         bail!(
-            "a network needs at least one seed or DNS-listed server (an AAAA record whose value is an endpoint ID)"
+            "a network needs at least one seed or server (an AAAA record whose value is an endpoint ID)"
         );
     }
     Ok(())
 }
 
-/// EndpointIDs referenced by AAAA values, i.e. the DNS-listed servers.
+/// EndpointIDs referenced by AAAA values, i.e. the servers.
 fn server_ids(records: &[DnsRecord]) -> impl Iterator<Item = EndpointId> + '_ {
     records
         .iter()
@@ -439,7 +441,7 @@ fn server_ids(records: &[DnsRecord]) -> impl Iterator<Item = EndpointId> + '_ {
         .filter_map(|value| EndpointId::from_z32(value).ok())
 }
 
-impl EntriesJws {
+impl ServersJws {
     pub fn sign(
         entries_yaml: &str,
         version: OffsetDateTime,
@@ -447,7 +449,7 @@ impl EntriesJws {
         signing: &SigningGrant,
         signing_key: &GrantSecretKey,
     ) -> Result<Self> {
-        let payload = EntriesPayload::from_yaml(entries_yaml, version, root, signing)?;
+        let payload = ServersPayload::from_yaml(entries_yaml, version, root, signing)?;
         Self::sign_payload(payload, signing, signing_key)
     }
 
@@ -458,7 +460,7 @@ impl EntriesJws {
         signing: &SigningGrant,
         signing_key: &GrantSecretKey,
     ) -> Result<Self> {
-        let payload = EntriesPayload::from_records(records, version, root, signing)?;
+        let payload = ServersPayload::from_records(records, version, root, signing)?;
         Self::sign_payload(payload, signing, signing_key)
     }
 
@@ -470,7 +472,7 @@ impl EntriesJws {
         self.payload.endpoint_ids()
     }
 
-    /// Whether `endpoint` is a seed or DNS-listed server in this snapshot.
+    /// Whether `endpoint` is a seed or server in this snapshot.
     pub fn is_sync_capable(&self, endpoint: EndpointId) -> bool {
         self.seed_ids().is_ok_and(|seeds| seeds.contains(&endpoint))
             || self
@@ -485,10 +487,10 @@ impl EntriesJws {
             records: &'a [DnsRecord],
         }
         yaml_serde::to_string(&Output {
-            format: ENTRIES_FORMAT,
+            format: SERVERS_FORMAT,
             records: &self.payload.records,
         })
-        .context("failed to serialize DNS entries YAML")
+        .context("failed to serialize servers YAML")
     }
 }
 
@@ -498,7 +500,7 @@ mod tests {
 
     #[test]
     fn record_defaults_to_aaaa_with_default_ttl() {
-        let input: EntriesInput = yaml_serde::from_str(
+        let input: ServersInput = yaml_serde::from_str(
             "records:\n  - name: server.example.peerlan\n    value: 192.0.2.1\n",
         )
         .unwrap();
@@ -525,8 +527,8 @@ mod tests {
 
     #[test]
     fn wildcard_matches_closest_encloser() {
-        let payload = EntriesPayload {
-            format: ENTRIES_FORMAT,
+        let payload = ServersPayload {
+            format: SERVERS_FORMAT,
             version: "2026-01-01T00:00:00Z".into(),
             signing: String::new(),
             records: vec![DnsRecord {
@@ -551,7 +553,7 @@ mod tests {
     }
 
     fn parse_records(yaml: &str) -> Result<Vec<DnsRecord>> {
-        let input: EntriesInput = yaml_serde::from_str(yaml)?;
+        let input: ServersInput = yaml_serde::from_str(yaml)?;
         let scope = DomainScope::new("example.peerlan")?;
         normalize_records(input.records, &scope)
     }
@@ -638,8 +640,8 @@ mod tests {
             "records:\n- name: [a.example.peerlan, b.sub.example.peerlan]\n  value: '2001:db8::1'\n",
         )
         .unwrap();
-        let payload = EntriesPayload {
-            format: ENTRIES_FORMAT,
+        let payload = ServersPayload {
+            format: SERVERS_FORMAT,
             version: "2026-01-01T00:00:00Z".into(),
             signing: String::new(),
             records,

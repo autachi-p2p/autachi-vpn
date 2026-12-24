@@ -34,7 +34,8 @@ pub struct Route {
 
 pub type Outgoing = (Vec<u8>, Route);
 
-/// The closed networks that currently list an endpoint as a member.
+/// The closed networks that currently list an endpoint. The relay treats
+/// seeds like members, so that every member can sync with them.
 pub type Memberships<'a> = dyn Fn(EndpointId) -> Vec<Fingerprint> + 'a;
 
 struct Session {

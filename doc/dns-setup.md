@@ -23,7 +23,7 @@ When a root is trusted, the daemon updates the OS DNS configuration:
   that proxy is unavailable, configured `dns_upstreams` or the built-in default
   resolver is used.
 
-Importing or removing a root updates the routed domain set. DNS snapshot
+Importing or removing a root updates the routed domain set. servers snapshot
 changes do not.
 
 ## Strict mode
@@ -170,7 +170,7 @@ Only trusted root domains are routed to PeerLAN. This is expected unless
 
 ### A root domain exists but returns SERVFAIL
 
-The root may be trusted but have no usable DNS snapshot yet, or sync or the
+The root may be trusted but have no usable servers snapshot yet, or sync or the
 mobile refresh failed. Check
 `peerlan network show <root-key-id-or-network-name>` and the daemon log.
 
@@ -178,7 +178,7 @@ mobile refresh failed. Check
 
 That is the intended negative answer from the current signed snapshot. Desktop
 nodes sync continuously; a passive mobile client waits up to five
-seconds for a stale-cache refresh when the name is unknown. DNS entries are
+seconds for a stale-cache refresh when the name is unknown. DNS records are
 only served from signed snapshots; add the record and publish a newer DNS
 snapshot, then let sync deliver it or run
 `peerlan network refresh <root-key-id-or-network-name>` to check immediately.

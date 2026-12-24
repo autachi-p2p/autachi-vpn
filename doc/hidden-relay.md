@@ -30,11 +30,12 @@ Other iroh-based apps on your devices can use the same relays (see
 
 ## Setting up a hidden relay
 
-The relay must know who is a member. So it has to run on a node which has
-access to the members list, i.e. it's a seed or a DNS-listed server in the
+The relay must know who is a member (server or client; seeds count too, so that
+everybody can sync with them). So it has to run on a node which has
+access to the clients list, i.e. it's a seed or a server in the
 network config.
 
-Note: Open networks have no members list and can't use hidden relays.
+Note: Open networks ignore the clients list and can't use hidden relays.
 
 1. Enable the relay in the server's `config.yaml` and restart PeerLAN:
 
@@ -219,7 +220,7 @@ packet of the two peers, which is end-to-end encrypted: the relay can't read it.
   apps on their devices (see [Other apps](#other-apps)).
 - If the client's IP address changes, its next packet moves the session to the
   new address, without a new handshake.
-- A session ends when the relay receives a members list without the member, and
+- A session ends when the relay learns that the member was removed from the network, and
   60 s after the client's last packet.
 
 ## Other apps

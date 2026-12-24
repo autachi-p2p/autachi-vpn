@@ -17,17 +17,17 @@ public data class NetworkInfo(
     public val validUntil: String? = null,
     /** When the signing grant expires, if it has an expiry. */
     public val signingValidUntil: String? = null,
-    /** The current DNS snapshot version, if one is known. */
-    public val entriesVersion: String? = null,
-    /** Whether any member may join (open network). */
+    /** The current servers snapshot version, if one is known. */
+    public val serversVersion: String? = null,
+    /** Whether anyone may join (open network). */
     public val open: Boolean,
-    /** Whether this node holds the full members/DNS state. */
+    /** Whether this node holds the full state (servers and clients). */
     public val fullState: Boolean,
     /** Whether the network's snapshots can be used right now. */
     public val usable: Boolean,
     /**
-     * Number of effective members known to this node (explicit members plus seeds).
-     * A DNS-only client only knows the seeds, so this is a lower bound there.
+     * Number of members (servers and clients) known to this node.
+     * A client-only node only knows the servers, so this is a lower bound there.
      */
     public val memberCount: Int,
     /** Number of seeds in the signing grant. */

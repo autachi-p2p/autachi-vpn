@@ -28,7 +28,7 @@ pub(super) const MAX_FAILOVER_DELAY: Duration = Duration::from_secs(60);
 pub(super) struct ActiveZone {
     /// Selected peer slots (three for seeds/servers, one for clients).
     pub(super) slots: usize,
-    /// Seeds and DNS-listed servers other than this node.
+    /// Seeds and servers other than this node.
     pub(super) candidates: BTreeSet<EndpointId>,
 }
 

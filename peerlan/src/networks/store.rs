@@ -1,8 +1,8 @@
 //! One-file-per-root persistence for root-signed networks.
 
-use super::entries::EntriesJws;
+use super::clients::ClientsJws;
 use super::grant::{Fingerprint, RootGrant};
-use super::members::MembersJws;
+use super::servers::ServersJws;
 use super::snapshot::SnapshotVersions;
 use anyhow::{Context, Result};
 use iroh::EndpointId;
@@ -21,40 +21,40 @@ pub struct ZoneState {
     /// The trust anchor. It is derived from the embedded root grant and is
     /// authoritative for the network name, DNS domain scope and root validity.
     pub root: RootGrant,
-    /// The latest accepted self-contained DNS entries JWS.
-    pub entries: EntriesJws,
-    /// The latest accepted members JWS. Clients may not have one.
-    pub members: Option<MembersJws>,
+    /// The latest accepted self-contained servers JWS.
+    pub servers: ServersJws,
+    /// The latest accepted clients JWS. Client-only nodes have none.
+    pub clients: Option<ClientsJws>,
     pub last_attempt: Option<SystemTime>,
     pub last_success: Option<SystemTime>,
 }
 
 impl ZoneState {
-    pub fn usable_entries(&self) -> Option<&EntriesJws> {
-        self.is_usable().then_some(&self.entries)
+    pub fn usable_servers(&self) -> Option<&ServersJws> {
+        self.is_usable().then_some(&self.servers)
     }
 
     /// Whether the root and signing grant are currently valid, so the cached
-    /// entries may be used for DNS and access control.
+    /// snapshots may be used for DNS and access control.
     pub fn is_usable(&self) -> bool {
-        self.entries.is_usable_now(&self.root)
+        self.servers.is_usable_now(&self.root)
     }
 
     pub fn effective_seeds(&self) -> Vec<EndpointId> {
-        self.entries.seed_ids().unwrap_or_default()
+        self.servers.seed_ids().unwrap_or_default()
     }
 
     pub fn is_open(&self) -> bool {
-        self.entries.signing.policy.open
+        self.servers.signing.policy.open
     }
 
     pub fn is_full_state(&self) -> bool {
-        self.members.is_some()
+        self.clients.is_some()
     }
 
     /// Whether this node can decide about every peer: open networks accept
-    /// everyone, closed ones need the members list. Without it, only
-    /// DNS-listed servers are authorized.
+    /// everyone, closed ones need the clients list. Without it, only
+    /// servers are authorized.
     pub fn can_authorize_peers(&self) -> bool {
         self.is_open() || self.is_full_state()
     }
@@ -64,42 +64,35 @@ impl ZoneState {
     }
 
     pub fn is_server(&self, endpoint: EndpointId) -> bool {
-        self.entries
+        self.servers
             .endpoint_ids()
             .is_ok_and(|servers| servers.contains(&endpoint))
     }
 
-    /// Whether this endpoint is a seed or DNS-listed server for the network.
+    /// Whether this endpoint is a seed or server for the network.
     pub fn is_sync_capable(&self, endpoint: EndpointId) -> bool {
-        self.entries.is_sync_capable(endpoint)
+        self.servers.is_sync_capable(endpoint)
     }
 
     /// Summaries of the cached snapshots for sync.
     pub(crate) fn versions(&self) -> SnapshotVersions {
         SnapshotVersions {
-            dns: Some(self.entries.summary().clone()),
-            members: self
-                .members
+            servers: Some(self.servers.summary().clone()),
+            clients: self
+                .clients
                 .as_ref()
-                .map(|members| members.summary().clone()),
+                .map(|clients| clients.summary().clone()),
         }
     }
 
     /// Whether this network grants the peer inbound access. Open networks
-    /// accept every peer, closed ones their members and DNS-listed servers.
-    /// Being a seed grants no access. An expired members snapshot is ignored.
+    /// accept every peer, closed ones their members (clients and servers).
+    /// Being a seed grants no access. An expired clients snapshot is ignored.
     pub fn is_authorized_peer(&self, endpoint: EndpointId) -> bool {
         if !self.is_usable() {
             return false;
         }
-        self.is_open()
-            || self.is_server(endpoint)
-            || self.members.as_ref().is_some_and(|members| {
-                members.is_usable_now(&self.root)
-                    && members
-                        .member_ids()
-                        .is_ok_and(|ids| ids.contains(&endpoint))
-            })
+        self.is_open() || self.is_server(endpoint) || self.valid_client_ids().contains(&endpoint)
     }
 
     /// Whether the peer may fetch this network's snapshots: every authorized
@@ -108,87 +101,81 @@ impl ZoneState {
         self.is_authorized_peer(endpoint) || (self.is_usable() && self.is_seed(endpoint))
     }
 
-    /// The seeds and listed members of a closed network, as long as the
-    /// network and its members snapshot are valid.  Empty for open networks.
-    pub fn listed_members(&self) -> BTreeSet<EndpointId> {
-        let mut listed = BTreeSet::new();
-        if self.is_usable() && !self.is_open() {
-            listed.extend(self.effective_seeds());
-            if let Some(members) = &self.members
-                && members.is_usable_now(&self.root)
-            {
-                listed.extend(members.member_ids().unwrap_or_default());
-            }
+    /// The members and seeds of a closed network, as long as the network is
+    /// valid. Empty for open networks.
+    pub fn closed_network_peers(&self) -> BTreeSet<EndpointId> {
+        if !self.is_usable() || self.is_open() {
+            return BTreeSet::new();
         }
-        listed
+        let mut peers: BTreeSet<EndpointId> = self.valid_client_ids().into_iter().collect();
+        peers.extend(self.server_ids());
+        peers.extend(self.effective_seeds());
+        peers
     }
 
-    /// Seeds plus every listed member, whether or not the members snapshot
-    /// is currently valid.
-    pub fn effective_member_ids(&self) -> BTreeSet<EndpointId> {
-        let mut members: BTreeSet<EndpointId> = self.effective_seeds().into_iter().collect();
-        if let Some(snapshot) = &self.members {
-            members.extend(snapshot.member_ids().unwrap_or_default());
+    /// The members this node knows: every server and listed client, whether
+    /// or not the snapshots are currently valid. Seeds only count if they are
+    /// listed as well.
+    pub fn member_ids(&self) -> BTreeSet<EndpointId> {
+        let mut members: BTreeSet<EndpointId> = self.server_ids().into_iter().collect();
+        if let Some(clients) = &self.clients {
+            members.extend(clients.client_ids().unwrap_or_default());
         }
         members
     }
 
-    /// Why `entries` may not replace the cached snapshot, if it may not.
-    fn entries_rejection(&self, entries: &EntriesJws) -> Option<&'static str> {
-        let cached = &self.entries;
-        if !entries.signing.root.is_same(&self.root) {
+    fn server_ids(&self) -> Vec<EndpointId> {
+        self.servers.endpoint_ids().unwrap_or_default()
+    }
+
+    /// The listed clients, or none if the clients snapshot isn't valid.
+    fn valid_client_ids(&self) -> Vec<EndpointId> {
+        self.clients
+            .as_ref()
+            .filter(|clients| clients.is_usable_now(&self.root))
+            .and_then(|clients| clients.client_ids().ok())
+            .unwrap_or_default()
+    }
+
+    /// Why `servers` may not replace the cached snapshot, if it may not.
+    fn servers_rejection(&self, servers: &ServersJws) -> Option<&'static str> {
+        let cached = &self.servers;
+        if !servers.signing.root.is_same(&self.root) {
             Some(
-                "DNS snapshot belongs to a different root with the same key; remove the network first",
+                "servers snapshot belongs to a different root with the same key; remove the network first",
             )
-        } else if entries.signing.created_at > cached.signing.created_at {
+        } else if servers.signing.created_at > cached.signing.created_at {
             None
-        } else if !entries.signing.is_same(&cached.signing) {
+        } else if !servers.signing.is_same(&cached.signing) {
             Some(
                 "signing grant is not newer than the cached grant (changing seeds requires a higher created_at)",
             )
-        } else if entries.version <= cached.version {
-            Some("DNS entries version is not newer than the cached version")
+        } else if servers.version <= cached.version {
+            Some("servers version is not newer than the cached version")
         } else {
             None
         }
     }
 
-    /// Why `members` may not replace the cached snapshot, if it may not.
-    fn members_rejection(&self, members: &MembersJws) -> Option<&'static str> {
-        if !members.signing.root.is_same(&self.root) {
-            return Some("members snapshot belongs to a different root");
+    /// Why `clients` may not replace the cached snapshot, if it may not.
+    fn clients_rejection(&self, clients: &ClientsJws) -> Option<&'static str> {
+        if !clients.signing.root.is_same(&self.root) {
+            return Some("clients snapshot belongs to a different root");
         }
-        let Some(cached) = &self.members else {
+        let Some(cached) = &self.clients else {
             return None;
         };
-        let newer = members.signing.created_at > cached.signing.created_at
-            || (members.signing.is_same(&cached.signing) && members.version > cached.version);
-        (!newer).then_some("members snapshot is not newer than the cached members")
+        let newer = clients.signing.created_at > cached.signing.created_at
+            || (clients.signing.is_same(&cached.signing) && clients.version > cached.version);
+        (!newer).then_some("clients snapshot is not newer than the cached clients")
     }
 
-    /// Checks that a DNS and members snapshot can be stored together.
-    fn check_consistency(entries: &EntriesJws, members: Option<&MembersJws>) -> Result<()> {
-        // A client without full state cannot verify members. It still
-        // serves public DNS; access control happens at the server.
-        let Some(members) = members else {
-            return Ok(());
-        };
-        if !members.signing.root.is_same(&entries.signing.root)
-            || !members.signing.is_same(&entries.signing)
+    /// Checks that a servers and clients snapshot can be stored together.
+    fn check_consistency(servers: &ServersJws, clients: &ClientsJws) -> Result<()> {
+        if !clients.signing.root.is_same(&servers.signing.root)
+            || !clients.signing.is_same(&servers.signing)
         {
-            anyhow::bail!("members and DNS snapshots do not share the same signing grant");
-        }
-        if entries.signing.policy.open {
-            return Ok(());
-        }
-        let allowed = members.effective_member_ids()?;
-        for endpoint in entries.endpoint_ids()? {
-            if !allowed.contains(&endpoint) {
-                anyhow::bail!(
-                    "DNS entries reference endpoint {}, which is neither a member nor a seed",
-                    endpoint.to_z32()
-                );
-            }
+            anyhow::bail!("clients and servers snapshots do not share the same signing grant");
         }
         Ok(())
     }
@@ -228,21 +215,23 @@ pub struct Zone {
 
 impl Zone {
     pub fn new(
-        entries: EntriesJws,
-        members: Option<MembersJws>,
+        servers: ServersJws,
+        clients: Option<ClientsJws>,
         now: SystemTime,
         path: PathBuf,
     ) -> Result<Self> {
-        let root = entries.signing.root.clone();
-        ZoneState::check_consistency(&entries, members.as_ref())?;
-        let last_success = entries.is_usable_now(&root).then_some(now);
+        let root = servers.signing.root.clone();
+        if let Some(clients) = &clients {
+            ZoneState::check_consistency(&servers, clients)?;
+        }
+        let last_success = servers.is_usable_now(&root).then_some(now);
         let zone = Self {
             fingerprint: root.kid,
             path,
             state: RwLock::new(ZoneState {
                 root,
-                entries,
-                members,
+                servers,
+                clients,
                 last_attempt: None,
                 last_success,
             }),
@@ -267,23 +256,23 @@ impl Zone {
                 path.display()
             );
         }
-        let entries = match EntriesJws::parse_embedded(&file.entries) {
-            Ok(entries) => entries,
+        let servers = match ServersJws::parse_embedded(&file.servers) {
+            Ok(servers) => servers,
             Err(e) => {
                 warn!(
-                    "Ignoring invalid cached DNS entries in {}: {e:#}",
+                    "Ignoring invalid cached servers snapshot in {}: {e:#}",
                     path.display()
                 );
                 return Err(e);
             }
         };
-        let root = entries.signing.root.clone();
-        let mut members = match file.members {
-            Some(jws) => match MembersJws::parse_and_verify(&jws, &root) {
-                Ok(members) => Some(members),
+        let root = servers.signing.root.clone();
+        let mut clients = match file.clients {
+            Some(jws) => match ClientsJws::parse_and_verify(&jws, &root) {
+                Ok(clients) => Some(clients),
                 Err(e) => {
                     warn!(
-                        "Ignoring invalid cached members in {}: {e:#}",
+                        "Ignoring invalid cached clients in {}: {e:#}",
                         path.display()
                     );
                     None
@@ -291,30 +280,23 @@ impl Zone {
             },
             None => None,
         };
-        // Stale members must not hide the DNS entries; sync fetches new ones.
-        if members.is_some()
-            && let Err(e) = ZoneState::check_consistency(&entries, members.as_ref())
+        // Stale clients must not hide the servers snapshot; sync fetches new ones.
+        if let Some(cached) = &clients
+            && let Err(e) = ZoneState::check_consistency(&servers, cached)
         {
             warn!(
-                "Ignoring inconsistent cached members in {}: {e:#}",
+                "Ignoring inconsistent cached clients in {}: {e:#}",
                 path.display()
             );
-            members = None;
-        }
-        if let Err(e) = ZoneState::check_consistency(&entries, members.as_ref()) {
-            warn!(
-                "Ignoring inconsistent cached zone in {}: {e:#}",
-                path.display()
-            );
-            return Err(e);
+            clients = None;
         }
         Ok(Self {
             fingerprint: root.kid,
             path,
             state: RwLock::new(ZoneState {
                 root,
-                entries,
-                members,
+                servers,
+                clients,
                 last_attempt: from_unix(file.last_attempt_unix),
                 last_success: from_unix(file.last_success_unix),
             }),
@@ -345,11 +327,11 @@ impl Zone {
         self.sync_streams.load(Ordering::SeqCst)
     }
 
-    /// Drops the members snapshot when this node is no longer a seed or
-    /// DNS-listed server for the network.
-    pub(crate) fn drop_members_if_client(&self, self_id: EndpointId) -> Result<bool> {
+    /// Drops the clients snapshot when this node is no longer a seed or
+    /// server for the network.
+    pub(crate) fn drop_clients_if_client_only(&self, self_id: EndpointId) -> Result<bool> {
         let mut state = self.state.write().expect("zone lock poisoned");
-        if state.is_sync_capable(self_id) || state.members.take().is_none() {
+        if state.is_sync_capable(self_id) || state.clients.take().is_none() {
             return Ok(false);
         }
         drop(state);
@@ -394,11 +376,11 @@ impl Zone {
         let mut name = name.to_string();
         for _ in 0..8 {
             match state
-                .entries
+                .servers
                 .payload
-                .lookup(&name, Some(super::entries::RecordType::Aaaa))
+                .lookup(&name, Some(super::servers::RecordType::Aaaa))
             {
-                super::entries::Lookup::Records(records) => {
+                super::servers::Lookup::Records(records) => {
                     if let Some(endpoint) = records
                         .iter()
                         .flat_map(|record| record.value.iter())
@@ -408,7 +390,7 @@ impl Zone {
                     }
                     let cname = records
                         .iter()
-                        .find(|record| record.rtype == super::entries::RecordType::Cname)?;
+                        .find(|record| record.rtype == super::servers::RecordType::Cname)?;
                     name = cname.value.iter().next()?.clone();
                 }
                 _ => return None,
@@ -425,7 +407,7 @@ impl Zone {
         self.save()
     }
 
-    /// Records a completed exchange with currently usable entries.
+    /// Records a completed exchange with currently usable snapshots.
     pub fn mark_synced(&self, now: SystemTime) -> Result<()> {
         {
             let mut state = self.state.write().expect("zone lock poisoned");
@@ -437,36 +419,35 @@ impl Zone {
         self.save()
     }
 
-    /// Applies verified DNS and/or members snapshots atomically. A snapshot
+    /// Applies verified servers and/or clients snapshots atomically. A snapshot
     /// that is not newer than the cached one is an error with
     /// `reject_stale`, otherwise it is ignored. Validity is the caller's
     /// decision. The zone is persisted only after the resulting state passes
     /// the consistency check. Returns whether anything changed.
     pub fn apply(
         &self,
-        entries: Option<EntriesJws>,
-        members: Option<MembersJws>,
+        servers: Option<ServersJws>,
+        clients: Option<ClientsJws>,
         now: SystemTime,
         reject_stale: bool,
     ) -> Result<bool> {
         let mut state = self.state.write().expect("zone lock poisoned");
-        let entries = accept(entries, |e| state.entries_rejection(e), reject_stale)?;
-        let members = accept(members, |m| state.members_rejection(m), reject_stale)?;
-        if entries.is_none() && members.is_none() {
+        let servers = accept(servers, |e| state.servers_rejection(e), reject_stale)?;
+        let clients = accept(clients, |m| state.clients_rejection(m), reject_stale)?;
+        if servers.is_none() && clients.is_none() {
             return Ok(false);
         }
-        ZoneState::check_consistency(
-            entries.as_ref().unwrap_or(&state.entries),
-            members.as_ref().or(state.members.as_ref()),
-        )?;
-        if let Some(entries) = entries {
-            let root = entries.signing.root.clone();
-            state.last_success = entries.is_usable_now(&root).then_some(now);
-            state.root = root;
-            state.entries = entries;
+        if let Some(clients) = clients.as_ref().or(state.clients.as_ref()) {
+            ZoneState::check_consistency(servers.as_ref().unwrap_or(&state.servers), clients)?;
         }
-        if members.is_some() {
-            state.members = members;
+        if let Some(servers) = servers {
+            let root = servers.signing.root.clone();
+            state.last_success = servers.is_usable_now(&root).then_some(now);
+            state.root = root;
+            state.servers = servers;
+        }
+        if clients.is_some() {
+            state.clients = clients;
         }
         drop(state);
         self.save()?;
@@ -486,15 +467,17 @@ impl Zone {
         #[derive(Serialize)]
         struct ZoneFileRef<'a> {
             format: u32,
-            entries: &'a str,
-            members: Option<&'a str>,
+            #[serde(rename = "entries")]
+            servers: &'a str,
+            #[serde(rename = "members")]
+            clients: Option<&'a str>,
             last_attempt_unix: Option<i64>,
             last_success_unix: Option<i64>,
         }
         let file = ZoneFileRef {
             format: ZONE_FORMAT,
-            entries: &state.entries.jws,
-            members: state.members.as_ref().map(|members| members.jws.as_str()),
+            servers: &state.servers.jws,
+            clients: state.clients.as_ref().map(|clients| clients.jws.as_str()),
             last_attempt_unix: to_unix(state.last_attempt),
             last_success_unix: to_unix(state.last_success),
         };
@@ -506,9 +489,10 @@ impl Zone {
 #[derive(Deserialize)]
 struct ZoneFile {
     format: u32,
-    entries: String,
-    #[serde(default)]
-    members: Option<String>,
+    #[serde(rename = "entries")]
+    servers: String,
+    #[serde(rename = "members", default)]
+    clients: Option<String>,
     #[serde(default)]
     last_attempt_unix: Option<i64>,
     #[serde(default)]

@@ -1,8 +1,8 @@
-//! Signed membership and DNS snapshot sync over iroh: summaries are pushed,
+//! Signed clients and servers snapshot sync over iroh: summaries are pushed,
 //! snapshots are pulled.
 //!
 //! There are two node types with different sync behavior:
-//! * client-only: syncs only the DNS entries and selects one seed/server
+//! * client-only: syncs only the servers and selects one seed/server
 //! * seed/server: syncs the full state and selects up to three random
 //!   seeds/servers
 //!
@@ -28,7 +28,7 @@ pub use protocol::FetchedNetwork;
 
 use super::snapshot::SnapshotVersions;
 use super::{
-    EntriesJws, IS_MOBILE, MOBILE_REFRESH_AGE, MOBILE_REFRESH_RETRY, MembersJws, Networks,
+    ClientsJws, IS_MOBILE, MOBILE_REFRESH_AGE, MOBILE_REFRESH_RETRY, Networks, ServersJws,
     SyncOutcome, Zone, ZoneState,
 };
 use anyhow::{Context, Result, bail};
@@ -77,7 +77,7 @@ impl Networks {
                 Err(e) => outcome.errors.push(format!("{}: {e:#}", peer.to_z32())),
             }
         }
-        outcome.version = Some(zone.read(|state| state.entries.payload.version.clone()));
+        outcome.version = Some(zone.read(|state| state.servers.payload.version.clone()));
         outcome
     }
 
@@ -116,7 +116,7 @@ impl Networks {
                 Err(e) => last_error = Some(e),
             }
         }
-        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("all DNS peers failed")))
+        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("all sync peers failed")))
     }
 
     /// One-shot sync of `zone` from each of `peers` in order while holding
@@ -145,7 +145,7 @@ impl Networks {
     }
 
     /// Pulls `zone` from `peer` on a fresh connection. Returns whether the
-    /// zone now has usable entries.
+    /// zone now has a usable servers snapshot.
     async fn fetch_zone(self: &Arc<Self>, zone: &Arc<Zone>, peer: EndpointId) -> Result<bool> {
         let have = zone.read(ZoneState::versions);
         let data = self
@@ -186,8 +186,8 @@ impl Networks {
     }
 
     /// Applies snapshots received from a peer. Each snapshot is checked on
-    /// its own, so an expired members snapshot cannot block a DNS update and
-    /// members are accepted when the new DNS makes this node a server.
+    /// its own, so an expired clients snapshot cannot block a servers update and
+    /// clients are accepted when the new servers snapshot makes this node a server.
     /// Returns whether anything changed.
     pub(super) fn apply_snapshots(
         self: &Arc<Self>,
@@ -196,51 +196,51 @@ impl Networks {
     ) -> Result<bool> {
         let self_id = self.self_id().context("endpoint not attached")?;
         let root = zone.read(|state| state.root.clone());
-        let entries = data
-            .dns
+        let servers = data
+            .servers
             .as_deref()
-            .map(|jws| EntriesJws::parse_and_verify(jws, &root))
+            .map(|jws| ServersJws::parse_and_verify(jws, &root))
             .transpose()?
-            .filter(|entries| entries.is_usable_now(&root));
-        let members = data
-            .members
+            .filter(|servers| servers.is_usable_now(&root));
+        let clients = data
+            .clients
             .as_deref()
-            .map(|jws| MembersJws::parse_and_verify(jws, &root))
+            .map(|jws| ClientsJws::parse_and_verify(jws, &root))
             .transpose()?
-            .filter(|members| members.is_usable_now(&root));
-        // The role follows the newest DNS, which may arrive with the members.
-        let full_state = zone.read(|state| match &entries {
-            Some(entries) if entries.summary().is_newer_than(state.entries.summary()) => {
-                entries.is_sync_capable(self_id)
+            .filter(|clients| clients.is_usable_now(&root));
+        // The role follows the newest servers, which may arrive with the clients.
+        let full_state = zone.read(|state| match &servers {
+            Some(servers) if servers.summary().is_newer_than(state.servers.summary()) => {
+                servers.is_sync_capable(self_id)
             }
             _ => state.is_sync_capable(self_id),
         });
-        if members.is_some() && !full_state {
+        if clients.is_some() && !full_state {
             debug!(
-                "Ignoring members snapshot for client-only network {}",
+                "Ignoring clients snapshot for client-only network {}",
                 zone.fingerprint
             );
         }
-        let members = members.filter(|_| full_state);
+        let clients = clients.filter(|_| full_state);
 
         let now = SystemTime::now();
-        let applied = zone.apply(entries, members, now, false)?;
-        let members_dropped = self.drop_client_members(zone)?;
-        if applied || members_dropped {
+        let applied = zone.apply(servers, clients, now, false)?;
+        let clients_dropped = self.drop_clients_list(zone)?;
+        if applied || clients_dropped {
             self.zones_changed();
-            let (dns, members) = zone.read(|state| {
+            let (servers, clients) = zone.read(|state| {
                 (
-                    state.entries.payload.version.clone(),
+                    state.servers.payload.version.clone(),
                     state
-                        .members
+                        .clients
                         .as_ref()
-                        .map(|members| members.payload.version.clone()),
+                        .map(|clients| clients.payload.version.clone()),
                 )
             });
             info!(
-                "Updated network {} to DNS {dns} / members {}",
+                "Updated network {} to servers {servers} / clients {}",
                 zone.fingerprint,
-                members.as_deref().unwrap_or("none")
+                clients.as_deref().unwrap_or("none")
             );
         }
         if applied && let Some(events) = self.sync_events.get() {
@@ -248,7 +248,7 @@ impl Networks {
                 zone: zone.fingerprint,
             });
         }
-        // Applying newer usable entries already records the success.
+        // Applying a newer usable servers snapshot already records the success.
         if !applied {
             zone.mark_synced(now)?;
         }
@@ -297,10 +297,10 @@ impl Networks {
     }
 }
 
-/// Seeds and DNS-listed servers of the network, without this node.
+/// Seeds and servers of the network, without this node.
 pub(super) fn sync_candidates(state: &ZoneState, self_id: EndpointId) -> BTreeSet<EndpointId> {
     let mut candidates: BTreeSet<EndpointId> = state.effective_seeds().into_iter().collect();
-    candidates.extend(state.entries.endpoint_ids().unwrap_or_default());
+    candidates.extend(state.servers.endpoint_ids().unwrap_or_default());
     candidates.remove(&self_id);
     candidates
 }

@@ -358,8 +358,8 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
         if let signingValidUntil = zone.signingValidUntil {
             result["signingValidUntil"] = signingValidUntil
         }
-        if let entriesVersion = zone.entriesVersion {
-            result["entriesVersion"] = entriesVersion
+        if let serversVersion = zone.serversVersion {
+            result["serversVersion"] = serversVersion
         }
         return result
     }

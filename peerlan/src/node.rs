@@ -329,7 +329,7 @@ impl VpnNode {
         // just use it for hole punching).  A configured port forward pins
         // the external port on the discovered public IPs (IPv4 and IPv6) so
         // the node is directly reachable without hole punching.  iroh-utils
-        // never learns mesh (0200::/8) addresses, so this endpoint's own QUIC
+        // never learns or offers mesh (0200::/8) addresses, so this endpoint's own QUIC
         // traffic can never be routed through its TUN.
         let forwarded_external_port = endpoint_config.forwarded_port.map(|p| p.external);
         relay_pool.start_address_discovery(endpoint.clone(), forwarded_external_port);

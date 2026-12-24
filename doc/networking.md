@@ -199,7 +199,10 @@ firewall:
   opt in with `data_over_relay: true`.
 - Mesh addresses (`0200::/8`) are never advertised, accepted from lookups or
   preferred as paths (iroh-utils excludes `0200::/7`), so iroh connections,
-  PeerLAN's own included, never run through the tunnel.
+  PeerLAN's own included, never run through the tunnel. This includes the
+  addresses iroh sends to connected peers for hole punching
+  (`Builder::local_addr_filter`): a peer would probe them through its own
+  tunnel, which dials this node as if an app had sent traffic.
 
 `Path::is_selected` is iroh's transmit preference, not a reachability signal.
 It is chosen by iroh's endpoint-level path selector across all connections to

@@ -43,7 +43,7 @@ tracing = { version = "0.1", features = ["release_max_level_info"] }
 tun-rs = { version = "2.8.20", features = ["async", "async_framed"] }
 yaml_serde = "0.10"
 
-# Local clones until the fixes are released upstream:
+# Local clones until the changes are released upstream:
 # - noq branch `peerlan`: count queued datagram overhead in
 #   send_buffer_space, send transmits outside the connection lock on a
 #   separate flusher task, larger transmit batches.
@@ -53,7 +53,13 @@ yaml_serde = "0.10"
 #   `<net/route.h>` on iOS and the other mobile Apple systems, whose SDKs
 #   don't publish it; getifs (via hick's mDNS) needs it, so it declares it
 #   there itself.
+# - iroh branch `feat/local-addr-filter`: `Builder::local_addr_filter`, which
+#   keeps VPN overlay addresses out of hole punching.
 [patch.crates-io]
+iroh = { path = "../iroh/iroh" }
+iroh-base = { path = "../iroh/iroh-base" }
+iroh-dns = { path = "../iroh/iroh-dns" }
+iroh-relay = { path = "../iroh/iroh-relay" }
 noq = { path = "../noq/noq" }
 noq-proto = { path = "../noq/noq-proto" }
 noq-udp = { path = "../noq/noq-udp" }

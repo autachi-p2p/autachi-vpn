@@ -2,7 +2,10 @@
 //!
 //! `peerlan install` registers PeerLAN as a system service that starts at boot
 //! before login.  The service file references the current binary via
-//! `std::env::current_exe()`, so no binary relocation is needed.
+//! `std::env::current_exe()`.  On Linux, a binary outside the system
+//! directories (e.g. in a home directory) is first copied to
+//! `/usr/local/bin`: SELinux doesn't let systemd execute files labelled as
+//! user data, and a root service shouldn't run a user-writable binary.
 //!
 //! # Platform support
 //!
@@ -40,6 +43,8 @@ const SERVICE_DESC: &str = "PeerLAN — P2P network interface based on iroh.  Pr
 
 /// Result of an install operation.
 pub struct InstallResult {
+    /// Path to the binary that the service runs.
+    pub binary: PathBuf,
     /// Path to the service unit file that was created.
     pub unit_path: PathBuf,
     /// Path to the config directory that was created.
@@ -49,12 +54,15 @@ pub struct InstallResult {
 /// Install PeerLAN as a system service.
 ///
 /// 1. Resolves the current binary via `current_exe()`.
-/// 2. Creates the system config directory.
-/// 3. Writes the platform service unit file.
-/// 4. Enables and starts the service.
+/// 2. On Linux, copies it to a system directory unless it's already in one.
+/// 3. Creates the system config directory.
+/// 4. Writes the platform service unit file.
+/// 5. Enables and starts the service.
 pub fn install(connection_stats: bool) -> Result<InstallResult> {
     let binary = std::env::current_exe().context("Failed to resolve current binary path")?;
     let binary = canonicalize(&binary);
+    #[cfg(target_os = "linux")]
+    let binary = install_binary(binary)?;
 
     let config_dir = config::system_config_dir();
 
@@ -83,6 +91,7 @@ pub fn install(connection_stats: bool) -> Result<InstallResult> {
     );
 
     Ok(InstallResult {
+        binary,
         unit_path,
         config_dir,
     })
@@ -328,6 +337,50 @@ fn launchctl(cmd: &str, path: &Path) -> Result<()> {
 
 // ── Linux — systemd ────────────────────────────────────────────
 
+/// Where [`install_binary`] puts the binary.
+#[cfg(target_os = "linux")]
+const INSTALLED_BINARY: &str = "/usr/local/bin/peerlan";
+
+/// Whether the (canonicalized) binary is in a directory for system-wide
+/// software, so systemd can run it from there.
+#[cfg(any(target_os = "linux", test))]
+fn is_system_binary(binary: &Path) -> bool {
+    // On ostree systems (e.g. Fedora Silverblue) /usr/local is a symlink to
+    // /var/usrlocal.
+    ["/usr", "/var/usrlocal", "/opt", "/nix/store"]
+        .iter()
+        .any(|dir| binary.starts_with(dir))
+}
+
+/// Copies the binary to [`INSTALLED_BINARY`] unless it's already in a system
+/// directory, and returns the path that the service should run.
+#[cfg(target_os = "linux")]
+fn install_binary(binary: PathBuf) -> Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let target = PathBuf::from(INSTALLED_BINARY);
+    if !is_system_binary(&binary) {
+        // Renamed into place because a running binary can't be overwritten.
+        let tmp = target.with_extension("new");
+        std::fs::create_dir_all("/usr/local/bin").context("Failed to create /usr/local/bin")?;
+        std::fs::copy(&binary, &tmp)
+            .and_then(|_| std::fs::set_permissions(&tmp, PermissionsExt::from_mode(0o755)))
+            .and_then(|_| std::fs::rename(&tmp, &target))
+            .with_context(|| {
+                format!("Failed to copy {} to {INSTALLED_BINARY}", binary.display())
+            })?;
+    } else if binary != canonicalize(&target) {
+        return Ok(binary);
+    }
+
+    // Also needed without a copy: a binary moved here with `mv` keeps the
+    // SELinux label of its old directory.
+    if Path::new("/sys/fs/selinux/enforce").exists() {
+        crate::command::run("restorecon", &[INSTALLED_BINARY])?;
+    }
+    Ok(target)
+}
+
 #[cfg(any(target_os = "linux", test))]
 fn systemd_unit(binary: &Path, config_dir: &Path, connection_stats: bool) -> String {
     let stats_env = if connection_stats {
@@ -434,6 +487,22 @@ mod tests {
 
         let without_stats = systemd_unit(binary, config, false);
         assert!(!without_stats.contains("PEERLAN_CONNECTION_STATS"));
+    }
+
+    #[test]
+    fn test_is_system_binary() {
+        let cases = [
+            ("/usr/bin/peerlan", true),
+            ("/usr/local/bin/peerlan", true),
+            ("/var/usrlocal/bin/peerlan", true),
+            ("/nix/store/abc-peerlan/bin/peerlan", true),
+            ("/home/user/bin/peerlan", false),
+            ("/var/home/user/bin/peerlan", false),
+            ("/var/bin/peerlan", false),
+        ];
+        for (binary, expected) in cases {
+            assert_eq!(is_system_binary(Path::new(binary)), expected, "{binary}");
+        }
     }
 
     #[test]

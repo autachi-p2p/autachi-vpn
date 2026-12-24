@@ -16,7 +16,7 @@ pub async fn install(connection_stats: bool) -> Result<()> {
 
     let result = service::install(connection_stats)?;
 
-    println!("  Binary:     {}", std::env::current_exe()?.display());
+    println!("  Binary:     {}", result.binary.display());
     println!("  Unit file:  {}", result.unit_path.display());
     println!("  Config dir: {}", result.config_dir.display());
     if connection_stats {

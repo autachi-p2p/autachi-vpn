@@ -83,6 +83,11 @@ sudo peerlan install
 peerlan info
 ```
 
+On Linux, a binary outside the system directories (e.g. in `~/bin`) is copied to
+`/usr/local/bin/peerlan` and the service runs that copy; `uninstall` leaves it
+in place. To update it, run `uninstall` and `install` with the new binary's
+full path, e.g. `sudo ~/bin/peerlan install`.
+
 If the install was not run through `sudo` from a user shell, grant the operator
 explicitly once:
 

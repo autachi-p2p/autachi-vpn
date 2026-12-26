@@ -1,0 +1,79 @@
+# Desktop app
+
+`peerlan-desktop` manages the running service on macOS, Windows and Linux: pause
+and resume, join networks, create and edit networks, invites, keys, firewall,
+routes and node settings. It does the same as the `peerlan` command, through the
+same control channel, and needs no administrator rights when your user is the
+[operator](../README.md#1-install-the-daemon-and-get-the-node-identity).
+
+The VPN itself runs in the service. It works without the app, and quitting the
+app doesn't stop it.
+
+## How it works
+
+- **Tray icon** — a small process (about 10 MB) without a UI framework. It
+  waits for status changes from the service instead of asking repeatedly, so it
+  uses no CPU while nothing happens.
+- **Window** — a second process of the same program, written with
+  [egui](https://github.com/emilk/egui). Closing the window ends it, which frees
+  its memory. The tray sends it messages through stdin.
+- **One instance** — starting the program again, e.g. by opening a `.peerlan`
+  file, tells the running tray to open the window. Linux desktops without tray
+  icons (e.g. GNOME without an extension) only get the window.
+
+The app has no state of its own. Only "Show the PeerLAN icon when I log in" is
+stored, in the login items of your system.
+
+## Create a network
+
+*Networks → Create network* asks for the name of the network, which is its DNS
+domain, and for the role of this device:
+
+- **Seed** hands out changes of the network. It's the default because a new
+  network needs a seed or a server.
+- **Client, server or neither** decides whether the device can also use the
+  network. Only a server needs a name.
+
+It also asks where to keep the root key:
+
+- **On this device** — convenient, because you can change everything in the app.
+  Back it up: without the root key, nobody can ever change the seeds and relays.
+- **In a file** — safer when you store the file somewhere else: whoever breaks
+  into this device can't take over the network. To change seeds, relays or the
+  open setting, add the file under *Keys*, save, and delete the key again.
+
+To add a device, enter its EndpointID under *Servers* or *Clients*, save, and send
+it an invite. The invite for *Any member* suits nearly everyone. The form covers
+everything in [`network.yaml`](custom-dns.md); *Edit as YAML* shows the same
+network as text, e.g. to copy many entries at once.
+
+## Settings
+
+There are forms for the [firewall](networking.md), DNS servers, connections, the
+[hidden relay](hidden-relay.md) and routes. *Edit as YAML* shows the same
+document as text. Saving a form rewrites the document, so comments that you wrote
+into the YAML get lost; saving the text keeps them.
+
+## A stored key can't be used
+
+Two networks can have the same name but different root keys, e.g. when someone
+created the network twice. The app then says that the stored key belongs to
+another network. Either delete it and add the key file of the network you joined, or
+leave that network and create it again; then all members need a new invite.
+
+## Packages
+
+All of them contain the `peerlan` command and the desktop app.
+
+| Platform | Build | Install |
+|------|-------|-------|
+| macOS 11+ | `scripts/build-macos.sh OUTPUT_DIR` on a Mac | Open the `.pkg` |
+| Windows 10+ | `scripts/build-windows.sh OUTPUT_DIR` | [Open the MSI](windows.md) |
+| Linux (glibc 2.31+) | `scripts/build-linux-desktop.sh ARCH OUTPUT_DIR` | Unpack into `/usr/local`, see the script |
+
+The macOS and Windows installers also start the service. Opening a newer one
+updates everything and keeps your configuration, networks and keys. On Linux, run
+`sudo peerlan install` once.
+
+Without signatures, macOS and Windows warn about an unknown developer. The build
+scripts describe the variables for signing.

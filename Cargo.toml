@@ -1,5 +1,5 @@
 [workspace]
-members = ["peerlan", "peerlan-cli", "peerlan-mobile"]
+members = ["peerlan", "peerlan-cli", "peerlan-desktop", "peerlan-mobile"]
 resolver = "2"
 
 [workspace.package]

@@ -533,6 +533,7 @@ impl VpnNode {
             networks: self.networks.clone(),
             policy: self.policy.clone(),
             endpoint_id: self.endpoint_id,
+            stats: self.stats_receiver(),
         }
     }
 

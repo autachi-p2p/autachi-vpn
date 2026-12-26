@@ -13,6 +13,8 @@ mod icmpv6;
 pub mod keys;
 pub mod localhost_proxy;
 mod log_rate;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod manage;
 pub mod mapping;
 mod network_keys;
 pub mod networks;

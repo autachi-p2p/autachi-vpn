@@ -15,7 +15,7 @@ use time::OffsetDateTime;
 ///
 /// Field order is the exported YAML key order: domain, open, seeds, n0,
 /// relay_sets, servers, clients.  `n0` is required (see [`NetworkRelays`]).
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkConfig {
     pub domain: String,

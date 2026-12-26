@@ -1,13 +1,14 @@
 # Windows installer
 
-`scripts/build-windows.sh OUTPUT_DIR` cross-compiles `peerlan.exe` for x86_64
-and packs it into `peerlan-VERSION-x64.msi` (`installer/peerlan.wxs`). It only
+`scripts/build-windows.sh OUTPUT_DIR` cross-compiles `peerlan.exe` and
+`peerlan-desktop.exe` for x86_64 and packs them into `peerlan-VERSION-x64.msi` (`installer/peerlan.wxs`). It only
 needs podman or Docker.
 
 ## What the installer does
 
-- Installs `peerlan.exe` and `wintun.dll` into `%ProgramFiles%\PeerLAN` and adds
+- Installs `peerlan.exe`, `wintun.dll` and the [desktop app](desktop.md) into `%ProgramFiles%\PeerLAN` and adds
   the folder to the system `PATH`.
+- Adds PeerLAN to the Start menu and opens `.peerlan` invites with it.
 - Registers and starts the `peerlan` service, which runs `peerlan service` as
   SYSTEM.
 - Gives the installing user operator access on the first start, unless someone
@@ -57,7 +58,7 @@ Its license is separate from PeerLAN's Apache 2.0 license and doesn't change it:
 
 Without a signature, Windows warns about an unknown publisher. Set
 `SIGN_COMMAND` to a program that signs the file it gets as its argument in
-place; the build calls it for `peerlan.exe` and for the MSI. `wintun.dll` is
+place; the build calls it for both programs and for the MSI. `wintun.dll` is
 already signed by WireGuard and must not be modified.
 
 ## Microsoft Store

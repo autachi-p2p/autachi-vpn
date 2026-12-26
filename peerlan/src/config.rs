@@ -17,7 +17,7 @@ use crate::ports::{Ipv6Range, LocalhostPorts, LoopbackFamily, PortProtocol, Port
 use anyhow::{Context, Result};
 use iroh::EndpointId;
 use serde::de::{self, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -79,7 +79,7 @@ impl PolicyDocuments {
 }
 
 /// A single `firewall:` entry in the config file.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FirewallEntry {
     /// Port specifications: a single spec, `all`, or a list of specs.
     #[serde(default)]
@@ -89,8 +89,25 @@ pub struct FirewallEntry {
 }
 
 /// YAML form of [`NetworkSelection`]: `all`, one root key ID/network name, or a list.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NetworkSelectionSpec(pub NetworkSelection);
+
+impl NetworkSelectionSpec {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Serialize for NetworkSelectionSpec {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.0 {
+            NetworkSelection::All => serializer.serialize_str("all"),
+            NetworkSelection::Selectors(selectors) => {
+                serializer.collect_seq(selectors.iter().map(ToString::to_string))
+            }
+        }
+    }
+}
 
 impl<'de> Deserialize<'de> for NetworkSelectionSpec {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -162,7 +179,7 @@ impl<'de> Deserialize<'de> for NetworkSelectionSpec {
 // ── Router routes ────────────────────────────────────────────────
 
 /// A single `routes:` entry in the config file.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteEntry {
     /// Router as an EndpointID or a DNS name in a trusted network.
     pub router: String,
@@ -263,6 +280,16 @@ impl ForwardedPort {
                 internal: port,
                 external: port,
             })
+        }
+    }
+}
+
+impl Serialize for ForwardedPort {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.internal == self.external {
+            serializer.serialize_u16(self.internal)
+        } else {
+            serializer.collect_str(&format_args!("{}:{}", self.internal, self.external))
         }
     }
 }
@@ -573,7 +600,7 @@ fn parse_route_ranges(
 // ── YAML config file types ────────────────────────────────────
 
 /// Top-level endpoint configuration file.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VpnConfig {
     /// Enable mDNS for local network discovery.
     #[serde(default = "default_true")]
@@ -587,7 +614,7 @@ pub struct VpnConfig {
     /// same port internally and externally; `internal:external` maps the
     /// externally reachable port to a different local port.  The local port
     /// is also the port the QUIC endpoint binds to.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forwarded_port: Option<ForwardedPort>,
     /// Upstream DNS servers replacing the system resolver: the magic DNS
     /// forwards every query it cannot answer itself to these servers (tried
@@ -596,29 +623,29 @@ pub struct VpnConfig {
     /// IPs / `ip:port` (UDP).  When set, the mobile apps skip their platform
     /// DNS proxy and the desktop daemon switches the system DNS to catch-all
     /// — this is PeerLAN's own strict-mode DNS.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dns_upstreams: Vec<String>,
     /// Our own base resolver used to resolve the `dns_upstreams` hostnames,
     /// replacing the system resolver.  Entries are IP-only DoH URLs
     /// (`https://<ip>/dns-query`), DoT servers (`tls://<ip>[:<port>]`) or
     /// plain IPs / `ip:port` (UDP); hostnames are not allowed.  Defaults to
     /// Quad9, Google and Cloudflare (IPv4 + IPv6) via DoH with UDP fallback.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub base_resolver: Vec<String>,
     /// Serves a hidden relay for the members of the networks this node has a
     /// clients list of (see doc/hidden-relay.md).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<RelayServerYaml>,
     /// Lets other apps on this device use the hidden relays of this node's
     /// networks (see doc/hidden-relay.md).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_proxy: Option<RelayProxyYaml>,
 }
 
 /// The `relay:` section of the endpoint config.  Nothing has a default: a
 /// well-known port would be an obvious target, and which networks may use the
 /// relay must be a deliberate choice.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayServerYaml {
     /// UDP port; must be reachable from the Internet.
     pub port: u16,
@@ -627,23 +654,23 @@ pub struct RelayServerYaml {
 }
 
 /// The `relay_proxy:` section of the endpoint config.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayProxyYaml {
     /// UDP port on 127.0.0.1.
     pub port: u16,
 }
 
 /// Top-level firewall document.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FirewallConfig {
     #[serde(default)]
     pub firewall: Vec<FirewallEntry>,
 }
 
 /// Top-level routing document.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoutesConfig {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "NetworkSelectionSpec::is_empty")]
     pub routed_networks: NetworkSelectionSpec,
     #[serde(default)]
     pub routes: Vec<RouteEntry>,
@@ -674,6 +701,16 @@ fn parse_yaml<T: DeserializeOwned>(contents: &str, what: &str) -> Result<Parsed<
     })
     .with_context(|| format!("Failed to parse {what}"))?;
     Ok(Parsed { value, warnings })
+}
+
+/// Reads a [`VpnConfig`], [`FirewallConfig`] or [`RoutesConfig`] for editing.
+pub fn read_document<T: DeserializeOwned>(yaml: &str) -> Result<T> {
+    Ok(parse_yaml(yaml, "the settings")?.value)
+}
+
+/// The reverse of [`read_document`]. Comments get lost.
+pub fn write_document<T: Serialize>(document: &T) -> Result<String> {
+    Ok(yaml_serde::to_string(document)?)
 }
 
 /// Load and parse the endpoint config file at `path`. A missing file uses
@@ -809,6 +846,30 @@ mod tests {
 
     fn root_id(byte: u8) -> String {
         format!("{byte:02x}").repeat(32)
+    }
+
+    #[test]
+    fn documents_survive_editing() {
+        fn rewrite<T: DeserializeOwned + Serialize>(yaml: &str) -> String {
+            write_document(&read_document::<T>(yaml).unwrap()).unwrap()
+        }
+        let config = "forwarded_port: 4242:4243\nrelay:\n  port: 7341\n  networks: [a.b@c]\n\
+                      relay_proxy:\n  port: 7342\ndns_upstreams: [tls://1.1.1.1]\nmtu: 1300\n";
+        for yaml in ["", "forwarded_port: 4242\n", "mdns: false\n", config] {
+            assert_eq!(
+                parse_endpoint_config(&rewrite::<VpnConfig>(yaml))
+                    .unwrap()
+                    .value,
+                parse_endpoint_config(yaml).unwrap().value,
+                "{yaml}"
+            );
+        }
+        let firewall = "firewall:\n- ports: all\n  networks: all\n\
+                        - ports:\n  - '22'\n  - 80/tcp\n  networks:\n  - a.b@c\n";
+        assert_eq!(rewrite::<FirewallConfig>(firewall), firewall);
+        let routes = "routed_networks: all\nroutes:\n- router: r.a.b\n  ranges: 2001:db8::/32\n";
+        assert_eq!(rewrite::<RoutesConfig>(routes), routes);
+        assert_eq!(rewrite::<RoutesConfig>(""), "routes: []\n");
     }
 
     #[test]

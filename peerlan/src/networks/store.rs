@@ -339,8 +339,20 @@ impl Zone {
         Ok(true)
     }
 
-    pub(crate) fn save_lock(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.save_lock.lock().expect("zone save lock poisoned")
+    /// Deletes the files of a removed network: its whole folder, or with
+    /// `keep_keys` only the network itself.
+    pub(crate) fn delete_state(&self, keep_keys: bool) -> Result<()> {
+        let _save_guard = self.save_lock.lock().expect("zone save lock poisoned");
+        let result = match self.path.parent() {
+            Some(dir) if !keep_keys => std::fs::remove_dir_all(dir),
+            _ => std::fs::remove_file(&self.path),
+        };
+        match result {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(e).with_context(|| format!("failed to delete {}", self.path.display()))
+            }
+            _ => Ok(()),
+        }
     }
 
     pub fn snapshot(&self) -> ZoneState {

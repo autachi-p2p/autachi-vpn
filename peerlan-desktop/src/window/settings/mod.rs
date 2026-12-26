@@ -1,0 +1,214 @@
+//! The settings of the daemon: firewall, routes and the node itself. Each is a
+//! YAML document that is edited as a form or directly.
+
+mod firewall;
+mod node;
+mod routes;
+
+use super::{App, Screen, theme};
+use anyhow::Result;
+use eframe::egui::Ui;
+use peerlan::access::NetworkSelection;
+use peerlan::config::{
+    FirewallConfig, NetworkSelectionSpec, RoutesConfig, VpnConfig, read_document, write_document,
+};
+use peerlan::control::{ControlRequest, request_data, request_ok};
+use peerlan::networks::{NetworkSelector, ZoneInfo};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::path::Path;
+
+pub struct SettingsPage {
+    firewall: Section<FirewallConfig>,
+    routes: Section<RoutesConfig>,
+    node: Section<VpnConfig>,
+}
+
+struct Section<T> {
+    /// As the daemon has it.
+    saved_yaml: String,
+    saved: T,
+    draft: T,
+    /// The draft as YAML while the user edits it that way.
+    yaml: Option<String>,
+}
+
+trait Document: Clone + PartialEq + Serialize + DeserializeOwned + Send + 'static {
+    const TITLE: &'static str;
+    const HELP: &'static str;
+    const DUMP: ControlRequest;
+
+    fn load_request(yaml: String) -> ControlRequest;
+    fn section(page: &mut SettingsPage) -> &mut Section<Self>;
+    fn edit(&mut self, ui: &mut Ui, app: &mut App);
+}
+
+/// Loads the documents and opens the page.
+pub fn load(app: &mut App) {
+    let dir = app.config_dir.clone();
+    let task = async move {
+        Ok(SettingsPage {
+            firewall: Section::load(&dir).await?,
+            routes: Section::load(&dir).await?,
+            node: Section::load(&dir).await?,
+        })
+    };
+    app.run("Loading the settings…", task, |app, page| {
+        app.open(Screen::Settings(Box::new(page)));
+    });
+}
+
+impl SettingsPage {
+    pub fn has_changes(&self) -> bool {
+        self.firewall.has_changes() || self.routes.has_changes() || self.node.has_changes()
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, app: &mut App) {
+        ui.heading("Settings");
+        self.firewall.show(ui, app);
+        self.node.show(ui, app);
+        self.routes.show(ui, app);
+    }
+}
+
+impl<T: Document> Section<T> {
+    async fn load(dir: &Path) -> Result<Self> {
+        Self::new(request_data(dir, T::DUMP).await?)
+    }
+
+    fn new(yaml: String) -> Result<Self> {
+        let saved: T = read_document(&yaml)?;
+        Ok(Self {
+            saved_yaml: yaml,
+            draft: saved.clone(),
+            saved,
+            yaml: None,
+        })
+    }
+
+    fn has_changes(&self) -> bool {
+        match &self.yaml {
+            Some(yaml) => *yaml != self.saved_yaml,
+            None => self.draft != self.saved,
+        }
+    }
+
+    fn show(&mut self, ui: &mut Ui, app: &mut App) {
+        ui.push_id(T::TITLE, |ui| {
+            theme::section(ui, T::TITLE, |ui| {
+                theme::hint(ui, T::HELP);
+                match &mut self.yaml {
+                    Some(yaml) => theme::code_editor(ui, yaml, 10),
+                    None => self.draft.edit(ui, app),
+                }
+                ui.add_space(4.0);
+                self.buttons(ui, app);
+            });
+        });
+    }
+
+    fn buttons(&mut self, ui: &mut Ui, app: &mut App) {
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(self.has_changes(), |ui| {
+                if theme::primary_button(ui, "Save") {
+                    self.save(app);
+                }
+                if ui.button("Revert").clicked() {
+                    self.draft = self.saved.clone();
+                    self.yaml = None;
+                }
+            });
+            let result = match &self.yaml {
+                None if ui.button("Edit as YAML").clicked() => self.open_yaml(),
+                Some(yaml) if ui.button("Back to the form").clicked() => {
+                    read_document(yaml).map(|draft| {
+                        self.draft = draft;
+                        self.yaml = None;
+                    })
+                }
+                _ => Ok(()),
+            };
+            if let Err(e) = result {
+                app.show_error(format!("{e:#}"));
+            }
+        });
+    }
+
+    fn open_yaml(&mut self) -> Result<()> {
+        // The original text still has the user's comments.
+        self.yaml = Some(if self.draft == self.saved {
+            self.saved_yaml.clone()
+        } else {
+            write_document(&self.draft)?
+        });
+        Ok(())
+    }
+
+    fn save(&self, app: &mut App) {
+        let yaml = match &self.yaml {
+            Some(yaml) => Ok(yaml.clone()),
+            None => write_document(&self.draft),
+        };
+        let yaml = match yaml {
+            Ok(yaml) => yaml,
+            Err(e) => return app.show_error(format!("{e:#}")),
+        };
+        let dir = app.config_dir.clone();
+        let task = async move {
+            let response = request_ok(&dir, T::load_request(yaml.clone())).await?;
+            Ok((Self::new(yaml)?, response.warnings))
+        };
+        app.run("Saving…", task, |app, (section, warnings)| {
+            if let Screen::Settings(page) = &mut app.screen {
+                *T::section(page) = section;
+            }
+            let mut lines = vec![format!("Saved: {}", T::TITLE)];
+            lines.extend(warnings);
+            app.show_message(lines.join("\n"));
+        });
+    }
+}
+
+/// Lets the user choose all or some of the joined networks, or none.
+fn edit_networks(ui: &mut Ui, selection: &mut NetworkSelectionSpec, joined: &[ZoneInfo]) {
+    let NetworkSelectionSpec(selection) = selection;
+    let mut all = *selection == NetworkSelection::All;
+    if ui.checkbox(&mut all, "All networks").changed() {
+        *selection = if all {
+            NetworkSelection::All
+        } else {
+            NetworkSelection::default()
+        };
+    }
+    let NetworkSelection::Selectors(selected) = selection else {
+        return;
+    };
+    ui.indent("networks", |ui| {
+        for zone in joined {
+            let is_zone = |selector: &NetworkSelector| match selector {
+                NetworkSelector::Root(root) => root.to_hex() == zone.root,
+                NetworkSelector::Name(name) => *name == zone.domain,
+            };
+            let mut enabled = selected.iter().any(is_zone);
+            if ui.checkbox(&mut enabled, &zone.domain).changed() {
+                selected.retain(|selector| !is_zone(selector));
+                if enabled {
+                    selected.push(NetworkSelector::Name(zone.domain.clone()));
+                }
+            }
+        }
+        // Networks that this device left or hasn't joined yet.
+        selected.retain(|selector| {
+            let name = selector.to_string();
+            if joined
+                .iter()
+                .any(|zone| zone.domain == name || zone.root == name)
+            {
+                return true;
+            }
+            let mut enabled = true;
+            ui.checkbox(&mut enabled, format!("{name} (not joined)"));
+            enabled
+        });
+    });
+}

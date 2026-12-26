@@ -14,23 +14,17 @@ cd -- "$(dirname -- "$0")"
 IMAGE="ghcr.io/caprimaru/peerlan"
 PLATFORMS="linux/amd64,linux/arm64"
 MANIFEST="localhost/peerlan:publish"
-IROH_UTILS_DIR="${IROH_UTILS_DIR:-../iroh-utils}"
 
 TAGS=("$@")
 ((${#TAGS[@]} > 0)) || TAGS=(latest)
 
-[[ -d "$IROH_UTILS_DIR" ]] \
-  || { echo "error: iroh-utils not found at $IROH_UTILS_DIR (set IROH_UTILS_DIR)" >&2; exit 1; }
-
-# Stage the build context: the repository plus its iroh-utils path dependency,
-# without target/, .git/ and mobile app sources.
+# Stage the build context: the repository plus its path dependencies, without
+# target/, .git/ and mobile app sources.
 CTX="$(mktemp -d "${TMPDIR:-/tmp}/peerlan-build.XXXXXXXX")"
 trap 'rm -rf "$CTX"' EXIT
-mkdir -p "$CTX/peerlan" "$CTX/iroh-utils"
-tar -C . --exclude='./target' --exclude='./.git' --exclude='./peerlan-mobile-apps' \
-  -cf - . | tar -C "$CTX/peerlan" -xf -
-tar -C "$IROH_UTILS_DIR" --exclude='./target' --exclude='./.git' \
-  -cf - . | tar -C "$CTX/iroh-utils" -xf -
+COPYFILE_DISABLE=1 tar -C .. --exclude target --exclude .git \
+  --exclude peerlan-mobile-apps -cf - peerlan iroh-utils iroh noq net-tools getifs |
+  tar -C "$CTX" -xf -
 cp Dockerfile "$CTX/Dockerfile"
 
 podman manifest rm "$MANIFEST" >/dev/null 2>&1 || true

@@ -5,8 +5,8 @@
 # Build context: a directory containing these sibling checkouts:
 #
 #   Dockerfile
-#   peerlan/          this repository
-#   iroh-utils/    path dependency of peerlan
+#   peerlan/       this repository
+#   iroh-utils/, iroh/, noq/, net-tools/, getifs/    its path dependencies
 #
 # `docker-publish.sh` stages such a context automatically.
 #
@@ -26,8 +26,7 @@ FROM rust:alpine AS build
 # rust:alpine already targets *-unknown-linux-musl (static binary) and ships
 # gcc + musl-dev, which is all the C/asm in the dependency tree needs.
 WORKDIR /src
-COPY peerlan peerlan
-COPY iroh-utils iroh-utils
+COPY . .
 WORKDIR /src/peerlan
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --locked --release -p peerlan-cli \

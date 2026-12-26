@@ -1,13 +1,13 @@
-use anyhow::{Context, Result, bail};
-use peerlan::control::{ControlRequest, ControlResponse};
+use anyhow::{Context, Result, bail, ensure};
+use peerlan::control::{ControlRequest, ControlResponse, request_data};
 use peerlan::fsutil::write_private;
+use peerlan::manage::{NetworkKeys, ensure_new_network, expiry, key_info};
 use peerlan::networks::{
-    Fingerprint, GrantPolicy, GrantSecretKey, Invite, NetworkConfig, RootGrant, RootKeyFile,
-    SigningGrant, SigningKeyFile, SyncOutcome, ZoneInfo, format_time,
+    Fingerprint, GrantPolicy, Invite, NetworkConfig, RootGrant, RootKeyFile, SigningGrant,
+    SigningKeyFile, SyncOutcome, ZoneInfo, format_time,
 };
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use time::Duration as TimeDuration;
 use time::OffsetDateTime;
 
 /// Root and signing keys stay next to the operator's network YAML, never in
@@ -23,6 +23,7 @@ fn operator_key_file(network_yaml: &Path, network_name: &str, kind: &str) -> Pat
 pub async fn create(config_dir: &Path, config: PathBuf, offline: bool) -> Result<()> {
     let text = read(&config)?;
     let config_data = NetworkConfig::from_yaml(&text)?;
+    ensure_new_network(config_dir, &config_data.domain).await?;
     println!("Creating network {}", config_data.domain);
     generate_root(config_dir, config, 0, None, offline, false).await?;
     let prompt = Prompt {
@@ -44,19 +45,18 @@ pub async fn generate_root(
     let config = NetworkConfig::from_yaml(&read(&config_path)?)?;
     let name = config.domain.clone();
     let offline = offline || out.is_some();
-    let now = OffsetDateTime::now_utc();
-    let root_secret = GrantSecretKey::generate();
-    let root_file = RootKeyFile::generate(&name, None, expiry(now, root_valid_days), &root_secret)?;
+    let keys = NetworkKeys::generate(&config, root_valid_days)?;
+    let root_file = keys.root;
     let root = root_file.parse_and_verify()?;
-
-    let signing_file = (!no_signing)
-        .then(|| {
-            SigningKeyFile::generate(&root_file, &config.policy(), now, None, expiry(now, 365))
-        })
-        .transpose()?;
+    let signing_file = (!no_signing).then_some(keys.signing);
 
     if offline {
         let out = out.unwrap_or_else(|| operator_key_file(&config_path, &name, "root"));
+        ensure!(
+            !out.exists(),
+            "{} already exists and may be the only copy of a root key; move it away first",
+            out.display()
+        );
         write_private(&out, &root_file.to_json_pretty()?)?;
         println!("Wrote offline root key to {}", out.display());
     }
@@ -217,6 +217,30 @@ pub async fn key_import(
     )
     .await?;
     println!("{}", response.message);
+    Ok(())
+}
+
+/// Writes stored root and/or signing keys to files.
+pub async fn key_export(
+    config_dir: &Path,
+    selector: String,
+    root: Option<PathBuf>,
+    signing: Option<PathBuf>,
+) -> Result<()> {
+    if root.is_none() && signing.is_none() {
+        bail!("pass --root <file> and/or --signing <file>");
+    }
+    let keys: peerlan::control::NetworkKeyExportResponse =
+        super::request_data(config_dir, ControlRequest::NetworkKeyExport { selector }).await?;
+    for (kind, path, key) in [
+        ("root", root, keys.root),
+        ("signing", signing, keys.signing),
+    ] {
+        let Some(path) = path else { continue };
+        let key = key.with_context(|| format!("no {kind} key is stored for {}", keys.network))?;
+        write_private(&path, key)?;
+        println!("Wrote {}", path.display());
+    }
     Ok(())
 }
 
@@ -535,7 +559,30 @@ pub async fn show(config_dir: &Path, selector: String) -> Result<()> {
     Ok(())
 }
 
-pub async fn remove(config_dir: &Path, selector: String) -> Result<()> {
+/// Leaves a network. Asks first if that deletes keys, unless `assume_yes`.
+pub async fn remove(config_dir: &Path, selector: String, assume_yes: bool) -> Result<()> {
+    let show = ControlRequest::Show {
+        network: selector.clone(),
+    };
+    let zone: ZoneInfo = request_data(config_dir, show).await?;
+    let keys = key_info(config_dir, &zone.domain).await?;
+    let has_keys = keys.root_id.is_some() || keys.signing_grant.is_some();
+    if has_keys && !assume_yes {
+        println!(
+            "This also deletes the keys of {} from this device. Without a backup of the",
+            zone.domain
+        );
+        println!("root key, nobody can change the network's seeds and relays anymore.");
+        println!("Back up: peerlan network key export {}", zone.domain);
+        print!("Delete the network and its keys? [y/N] ");
+        io::stdout().flush()?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        ensure!(
+            matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
+            "cancelled"
+        );
+    }
     let response = super::request(config_dir, ControlRequest::Remove { network: selector }).await?;
     println!("{}", response.message);
     Ok(())
@@ -625,10 +672,6 @@ fn print_zone_details(zone: &ZoneInfo) {
     println!();
 }
 
-fn expiry(now: OffsetDateTime, days: i64) -> Option<OffsetDateTime> {
-    (days > 0).then(|| now + TimeDuration::days(days))
-}
-
 fn read(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))
 }
@@ -700,8 +743,10 @@ mod tests {
                     networks,
                     policy,
                     endpoint_id,
+                    stats: tokio::sync::watch::Sender::default().subscribe(),
                 }))),
-                config_changes: tokio::sync::mpsc::channel(1).0,
+                node_changed: tokio::sync::watch::Sender::new(()),
+                changes: tokio::sync::mpsc::channel(1).0,
             },
             shutdown.clone(),
         );
@@ -773,11 +818,34 @@ mod tests {
         let first_signing = std::fs::read_to_string(&signing_path).unwrap();
 
         // Re-signing without a root path reuses the root stored in state.
-        generate_signing(&dir, None, config, 30, None)
+        generate_signing(&dir, None, config.clone(), 30, None)
             .await
             .unwrap();
         let second_signing = std::fs::read_to_string(&signing_path).unwrap();
         assert_ne!(first_signing, second_signing);
+
+        // A root key of another network with the same name must not replace the
+        // signing key of the joined network.
+        let yaml = std::fs::read_to_string(&config).unwrap();
+        crate::commands::request(&dir, ControlRequest::ImportNetworkYaml { yaml })
+            .await
+            .unwrap();
+        let other = RootKeyFile::generate(
+            "keys.example",
+            None,
+            None,
+            &peerlan::networks::GrantSecretKey::generate(),
+        )
+        .unwrap();
+        std::fs::write(&root_path, other.to_json_pretty().unwrap()).unwrap();
+        let error = generate_signing(&dir, None, config, 30, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("another network"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(&signing_path).unwrap(),
+            second_signing
+        );
 
         shutdown.cancel();
         let _ = std::fs::remove_dir_all(&dir);

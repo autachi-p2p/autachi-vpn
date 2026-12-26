@@ -1,6 +1,7 @@
-//! Local control channel between the `peerlan` CLI and a running daemon.
+//! Local control channel between the clients (the `peerlan` CLI and the desktop
+//! app) and a running daemon.
 //!
-//! The daemon runs as root; the CLI does not. Read-only requests are open to
+//! The daemon runs as root; the clients do not. Read-only requests are open to
 //! every local user, mutations require root or the configured operator. The
 //! kernel vouches for the caller's identity through the Unix socket peer
 //! credentials (or the Windows named-pipe client token); the socket mode only
@@ -8,28 +9,43 @@
 
 use crate::config::VpnEndpointConfig;
 use crate::fsutil::write_private;
-use crate::network_keys::{self, SigningKey};
+use crate::network_keys::{self, RootKey, SigningKey};
 use crate::networks::{Fingerprint, NetworkConfig, NetworkSelector, Networks, ZoneInfo};
 use crate::policy::PolicyRuntime;
+use crate::protocol::ConnectionStats;
 use anyhow::{Context, Result, bail};
 use iroh::EndpointId;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{RwLock, mpsc, oneshot};
+use tokio::sync::{RwLock, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CLIENTS: usize = 64;
 const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long a status request waits for a change. Has to stay below
+/// [`IO_TIMEOUT`], after which the client gives up.
+const STATUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
 const OPERATOR_FILE: &str = "operator";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum ControlRequest {
     Info,
+    /// The current [`DaemonStatus`]. If it equals `known`, the response waits
+    /// for a change, so a client can follow the status without polling.
+    Status {
+        known: Option<DaemonStatus>,
+    },
+    /// Stop or restart the VPN while the daemon keeps running. A restarted
+    /// daemon is never paused.
+    SetPaused {
+        paused: bool,
+    },
     ImportBundle {
         servers: String,
         clients: Option<String>,
@@ -73,6 +89,10 @@ pub enum ControlRequest {
         root: bool,
         signing: bool,
     },
+    /// The contents of the stored root and signing key files, for a backup.
+    NetworkKeyExport {
+        selector: String,
+    },
     /// Generate a signing grant from the root key already in daemon state.
     NetworkKeygenSigning {
         network_yaml: String,
@@ -111,6 +131,7 @@ impl ControlRequest {
         matches!(
             self,
             Self::Info
+                | Self::Status { .. }
                 | Self::List
                 | Self::Show { .. }
                 | Self::NetworkKeyInfo { .. }
@@ -164,18 +185,30 @@ pub struct NodeHandle {
     pub networks: Arc<Networks>,
     pub policy: Arc<PolicyRuntime>,
     pub endpoint_id: EndpointId,
+    pub stats: watch::Receiver<ConnectionStats>,
 }
 
 /// The control channel outlives the node, which restarts when `config.yaml`
-/// changes.
+/// changes and stops while the VPN is paused.
 #[derive(Clone)]
 pub struct ControlContext {
     pub config_dir: PathBuf,
     /// Requests hold the read lock while they use the node. The daemon holds
     /// the write lock during a restart, so requests wait for the new node.
+    /// `None` while the VPN is paused.
     pub node: Arc<RwLock<Option<NodeHandle>>>,
+    /// Notified after `node` was replaced.
+    pub node_changed: watch::Sender<()>,
     /// Changes for the daemon to apply.
-    pub config_changes: mpsc::Sender<ConfigChange>,
+    pub changes: mpsc::Sender<DaemonChange>,
+}
+
+pub enum DaemonChange {
+    Config(ConfigChange),
+    Paused {
+        paused: bool,
+        reply: oneshot::Sender<Result<()>>,
+    },
 }
 
 /// A valid new `config.yaml` that the daemon should apply and save.
@@ -191,6 +224,27 @@ pub enum ConfigApplied {
     Unchanged,
     /// The node restarted with the new settings.
     Restarted,
+    /// The VPN is paused and uses the new settings once it resumes.
+    Saved,
+}
+
+/// What a client shows at a glance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonStatus {
+    /// `None` while the VPN is paused.
+    pub node: Option<NodeStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeStatus {
+    pub endpoint_id: EndpointId,
+    pub ipv6: std::net::Ipv6Addr,
+    /// Established peer connections.
+    pub connected: u32,
+    /// Peer connections being established.
+    pub connecting: u32,
+    /// DNS domains of the trusted networks.
+    pub domains: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -203,8 +257,9 @@ pub struct InfoResponse {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct NetworkKeyInfoResponse {
     pub network: String,
-    pub has_root: bool,
-    pub has_signing: bool,
+    /// The root key ID of the stored root key. It differs from the joined
+    /// network's if the key belongs to another network with the same name.
+    pub root_id: Option<String>,
     /// The signing grant JWS (public), when a signing key is stored.
     pub signing_grant: Option<String>,
 }
@@ -214,6 +269,14 @@ pub struct NetworkKeyDeleteResponse {
     pub network: String,
     /// `root` and/or `signing`, only for files that actually existed.
     pub deleted: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct NetworkKeyExportResponse {
+    pub network: String,
+    /// Key file contents, if the key is stored.
+    pub root: Option<String>,
+    pub signing: Option<String>,
 }
 
 /// The control socket path for a daemon using `config_dir`.
@@ -833,10 +896,122 @@ impl PeerIdentity {
     }
 }
 
+/// Answers requests that also work while the VPN is paused and passes the
+/// others on to [`dispatch_to_node`].
 async fn dispatch(context: ControlContext, request: ControlRequest) -> Result<ControlResponse> {
-    // Waits while the node restarts.
-    let guard = context.node.read().await;
-    let node = guard.as_ref().context("the node is not running")?;
+    match request {
+        ControlRequest::Status { known } => {
+            let status = wait_for_status(&context, known).await;
+            Ok(ControlResponse::ok(
+                "status",
+                Some(serde_json::to_value(status)?),
+            ))
+        }
+        ControlRequest::SetPaused { paused } => {
+            let (reply, result) = oneshot::channel();
+            apply(&context, DaemonChange::Paused { paused, reply }, result).await?;
+            let message = if paused {
+                "PeerLAN is paused"
+            } else {
+                "PeerLAN is running"
+            };
+            Ok(ControlResponse::ok(message, None))
+        }
+        ControlRequest::NetworkKeyExport { selector } => {
+            let selector = NetworkSelector::parse(&selector)?;
+            let keys = network_keys::export(&context.config_dir, &selector)?;
+            Ok(ControlResponse::ok(
+                format!("keys of {}", keys.network),
+                Some(serde_json::to_value(keys)?),
+            ))
+        }
+        ControlRequest::NetworkKeyStore { root, signing } => {
+            let network =
+                network_keys::store(&context.config_dir, root.as_deref(), signing.as_deref())?;
+            Ok(ControlResponse::ok(
+                format!("stored network keys for {network}"),
+                None,
+            ))
+        }
+        ControlRequest::NetworkKeyInfo { network } => {
+            let root = RootKey::load(&context.config_dir, &network)?;
+            let signing_grant =
+                SigningKey::load(&context.config_dir, &network)?.map(|key| key.grant.jws);
+            Ok(ControlResponse::ok(
+                "network key info",
+                Some(serde_json::to_value(NetworkKeyInfoResponse {
+                    network,
+                    root_id: root.map(|key| key.grant.kid.to_hex()),
+                    signing_grant,
+                })?),
+            ))
+        }
+        ControlRequest::NetworkKeyDelete {
+            selector,
+            root,
+            signing,
+        } => {
+            let selector = NetworkSelector::parse(&selector)?;
+            let (network, deleted) =
+                network_keys::delete(&context.config_dir, &selector, root, signing)?;
+            let result = NetworkKeyDeleteResponse { network, deleted };
+            Ok(ControlResponse::ok(
+                format!("deleted keys for {}", result.network),
+                Some(serde_json::to_value(result)?),
+            ))
+        }
+        ControlRequest::ConfigLoad { yaml } => {
+            let parsed = crate::config::parse_endpoint_config(&yaml)?;
+            let (reply, result) = oneshot::channel();
+            let change = ConfigChange {
+                yaml,
+                config: parsed.value,
+                reply,
+            };
+            let applied = apply(&context, DaemonChange::Config(change), result).await?;
+            let message = match applied {
+                ConfigApplied::Unchanged => "loaded config, no setting changed",
+                ConfigApplied::Restarted => "loaded config and restarted the VPN",
+                ConfigApplied::Saved => "saved config, it applies when the VPN resumes",
+            };
+            Ok(ControlResponse::ok(message, None).with_warnings(parsed.warnings))
+        }
+        ControlRequest::ConfigDump => {
+            let path = crate::config::config_file(&context.config_dir);
+            let yaml = crate::fsutil::read_optional(&path)?.unwrap_or_default();
+            Ok(ControlResponse::ok(
+                "config",
+                Some(serde_json::Value::String(yaml)),
+            ))
+        }
+        ControlRequest::RelayKey => {
+            let state_dir = crate::config::state_dir(&context.config_dir);
+            let key = crate::hidden_relay::load_or_create_key(&state_dir)?;
+            Ok(ControlResponse::ok(
+                "relay public key",
+                Some(serde_json::Value::String(key.public().to_base64())),
+            ))
+        }
+        ControlRequest::SetOperator { id } => {
+            set_operator(&context.config_dir, &id)?;
+            Ok(ControlResponse::ok(format!("operator set to {id}"), None))
+        }
+        request => {
+            // Waits while the node restarts.
+            let guard = context.node.read().await;
+            let node = guard
+                .as_ref()
+                .context("PeerLAN is paused; resume it first (`peerlan resume`)")?;
+            dispatch_to_node(node, &context.config_dir, request).await
+        }
+    }
+}
+
+async fn dispatch_to_node(
+    node: &NodeHandle,
+    config_dir: &Path,
+    request: ControlRequest,
+) -> Result<ControlResponse> {
     match request {
         ControlRequest::Info => {
             let networks = node.networks.zone_infos();
@@ -917,56 +1092,23 @@ async fn dispatch(context: ControlContext, request: ControlRequest) -> Result<Co
             node.networks.remove(root)?;
             Ok(ControlResponse::ok(format!("Removed network {name}"), None))
         }
-        ControlRequest::NetworkKeyStore { root, signing } => {
-            let network =
-                network_keys::store(&context.config_dir, root.as_deref(), signing.as_deref())?;
-            Ok(ControlResponse::ok(
-                format!("stored network keys for {network}"),
-                None,
-            ))
-        }
-        ControlRequest::NetworkKeyInfo { network } => {
-            let has_root =
-                crate::config::network_root_key_file(&context.config_dir, &network).is_file();
-            let signing_grant =
-                SigningKey::load(&context.config_dir, &network)?.map(|key| key.grant.jws);
-            Ok(ControlResponse::ok(
-                "network key info",
-                Some(serde_json::to_value(NetworkKeyInfoResponse {
-                    network,
-                    has_root,
-                    has_signing: signing_grant.is_some(),
-                    signing_grant,
-                })?),
-            ))
-        }
-        ControlRequest::NetworkKeyDelete {
-            selector,
-            root,
-            signing,
-        } => {
-            let selector = NetworkSelector::parse(&selector)?;
-            let (network, deleted) =
-                network_keys::delete(&context.config_dir, &selector, root, signing)?;
-            let result = NetworkKeyDeleteResponse { network, deleted };
-            Ok(ControlResponse::ok(
-                format!("deleted keys for {}", result.network),
-                Some(serde_json::to_value(result)?),
-            ))
-        }
         ControlRequest::NetworkKeygenSigning {
             network_yaml,
             valid_days,
         } => {
-            let network =
-                network_keys::generate_signing(&context.config_dir, &network_yaml, valid_days)?;
+            let network = network_keys::generate_signing(
+                config_dir,
+                &node.networks,
+                &network_yaml,
+                valid_days,
+            )?;
             Ok(ControlResponse::ok(
                 format!("stored signing key for {network}"),
                 None,
             ))
         }
         ControlRequest::ImportNetworkYaml { yaml } => {
-            let outcome = import_network_yaml(node, &context.config_dir, &yaml).await?;
+            let outcome = import_network_yaml(node, config_dir, &yaml).await?;
             Ok(ControlResponse::ok(
                 format!("imported root {}", outcome.root),
                 Some(serde_json::to_value(outcome)?),
@@ -988,48 +1130,72 @@ async fn dispatch(context: ControlContext, request: ControlRequest) -> Result<Co
             "routing policy",
             Some(serde_json::Value::String(node.policy.routes_document())),
         )),
-        ControlRequest::ConfigLoad { yaml } => {
-            let parsed = crate::config::parse_endpoint_config(&yaml)?;
-            // The restart waits until no request uses the node anymore.
-            drop(guard);
-            let (reply, result) = oneshot::channel();
-            let change = ConfigChange {
-                yaml,
-                config: parsed.value,
-                reply,
-            };
-            context
-                .config_changes
-                .send(change)
-                .await
-                .ok()
-                .context("the daemon is stopping")?;
-            let applied = result.await.context("the daemon is stopping")??;
-            let message = match applied {
-                ConfigApplied::Unchanged => "loaded config, no setting changed",
-                ConfigApplied::Restarted => "loaded config and restarted the VPN",
-            };
-            Ok(ControlResponse::ok(message, None).with_warnings(parsed.warnings))
+        _ => bail!("request doesn't need the node"),
+    }
+}
+
+/// Hands `change` to the daemon and waits for its reply.
+async fn apply<T>(
+    context: &ControlContext,
+    change: DaemonChange,
+    reply: oneshot::Receiver<Result<T>>,
+) -> Result<T> {
+    let stopping = "the daemon is stopping";
+    context.changes.send(change).await.ok().context(stopping)?;
+    reply.await.context(stopping)?
+}
+
+/// The status as soon as it differs from `known`, or the unchanged one after
+/// [`STATUS_TIMEOUT`].
+async fn wait_for_status(context: &ControlContext, known: Option<DaemonStatus>) -> DaemonStatus {
+    let timeout = tokio::time::sleep(STATUS_TIMEOUT);
+    tokio::pin!(timeout);
+    let mut node_changed = context.node_changed.subscribe();
+    loop {
+        node_changed.mark_unchanged();
+        // Only the receivers are kept while waiting: the node can't stop
+        // while someone uses it.
+        let (status, receivers) = match context.node.read().await.as_ref() {
+            Some(node) => {
+                let mut stats = node.stats.clone();
+                let mut domains = node.networks.domains_receiver();
+                let ConnectionStats { active, dialing } = *stats.borrow_and_update();
+                domains.mark_unchanged();
+                let status = NodeStatus {
+                    endpoint_id: node.endpoint_id,
+                    ipv6: crate::Registry::derive_ip(node.endpoint_id),
+                    connected: active,
+                    connecting: dialing,
+                    domains: node.networks.domains(),
+                };
+                (Some(status), Some((stats, domains)))
+            }
+            None => (None, None),
+        };
+        let status = DaemonStatus { node: status };
+        if known.as_ref() != Some(&status) {
+            return status;
         }
-        ControlRequest::ConfigDump => {
-            let path = crate::config::config_file(&context.config_dir);
-            let yaml = crate::fsutil::read_optional(&path)?.unwrap_or_default();
-            Ok(ControlResponse::ok(
-                "config",
-                Some(serde_json::Value::String(yaml)),
-            ))
-        }
-        ControlRequest::RelayKey => {
-            let state_dir = crate::config::state_dir(&context.config_dir);
-            let key = crate::hidden_relay::load_or_create_key(&state_dir)?;
-            Ok(ControlResponse::ok(
-                "relay public key",
-                Some(serde_json::Value::String(key.public().to_base64())),
-            ))
-        }
-        ControlRequest::SetOperator { id } => {
-            set_operator(&context.config_dir, &id)?;
-            Ok(ControlResponse::ok(format!("operator set to {id}"), None))
+        let node_updated = async {
+            match receivers {
+                Some((mut stats, mut domains)) => {
+                    // An error means that the node stopped, which
+                    // `node_changed` reports.
+                    let changed = tokio::select! {
+                        result = stats.changed() => result,
+                        result = domains.changed() => result,
+                    };
+                    if changed.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                }
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = &mut timeout => return status,
+            _ = node_changed.changed() => {}
+            _ = node_updated => {}
         }
     }
 }
@@ -1079,7 +1245,8 @@ pub fn set_operator(config_dir: &Path, id: &str) -> Result<()> {
     write_private(&path, format!("{id}\n"))
 }
 
-/// Client-side helper used by the CLI.
+/// Sends a request to the daemon. The response may be a refusal; see
+/// [`request_ok`].
 pub async fn request(config_dir: &Path, request: ControlRequest) -> Result<ControlResponse> {
     #[cfg(windows)]
     let _ = config_dir;
@@ -1123,6 +1290,27 @@ where
     serde_json::from_str(&response).context("invalid control response")
 }
 
+/// Sends a request to the daemon and fails with the daemon's message when it
+/// refuses the request.
+pub async fn request_ok(config_dir: &Path, request: ControlRequest) -> Result<ControlResponse> {
+    let response = self::request(config_dir, request).await?;
+    if !response.ok {
+        bail!("{}", response.message);
+    }
+    Ok(response)
+}
+
+/// Like [`request_ok`], returning the response data.
+pub async fn request_data<T: DeserializeOwned>(
+    config_dir: &Path,
+    request: ControlRequest,
+) -> Result<T> {
+    let response = request_ok(config_dir, request).await?;
+    Ok(serde_json::from_value(
+        response.data.context("control response had no data")?,
+    )?)
+}
+
 /// Whether a live daemon control channel is reachable.
 pub fn is_available(config_dir: &Path) -> bool {
     #[cfg(windows)]
@@ -1162,7 +1350,10 @@ mod tests {
         dir: tempfile::TempDir,
         shutdown: CancellationToken,
         control: tokio::task::JoinHandle<()>,
-        config_changes: mpsc::Receiver<ConfigChange>,
+        node: Arc<RwLock<Option<NodeHandle>>>,
+        node_changed: watch::Sender<()>,
+        stats: watch::Sender<ConnectionStats>,
+        changes: mpsc::Receiver<DaemonChange>,
     }
 
     #[cfg(unix)]
@@ -1199,17 +1390,22 @@ mod tests {
                 Some(PolicyFiles::in_state_dir(&crate::config::state_dir(dir))),
                 PolicyDocuments::empty(),
             );
-            let (changes_tx, config_changes) = mpsc::channel(1);
+            let (changes_tx, changes) = mpsc::channel(1);
             let shutdown = CancellationToken::new();
+            let stats = watch::Sender::new(ConnectionStats::default());
             let context = ControlContext {
                 config_dir: dir.to_path_buf(),
                 node: Arc::new(RwLock::new(Some(NodeHandle {
                     networks,
                     policy,
                     endpoint_id: iroh::SecretKey::generate().public(),
+                    stats: stats.subscribe(),
                 }))),
-                config_changes: changes_tx,
+                node_changed: watch::Sender::new(()),
+                changes: changes_tx,
             };
+            let node = context.node.clone();
+            let node_changed = context.node_changed.clone();
             let control = spawn(context, shutdown.clone());
             for _ in 0..100 {
                 if is_available(dir) {
@@ -1221,7 +1417,10 @@ mod tests {
                 dir: temp,
                 shutdown,
                 control,
-                config_changes,
+                changes,
+                node,
+                node_changed,
+                stats,
             }
         }
 
@@ -1285,6 +1484,39 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn status_waits_for_changes_and_reports_a_pause() {
+        let daemon = TestDaemon::start().await;
+        let status = async |known: Option<DaemonStatus>| -> DaemonStatus {
+            request_data(daemon.dir(), ControlRequest::Status { known })
+                .await
+                .unwrap()
+        };
+        let idle = status(None).await;
+        assert_eq!(idle.node.as_ref().unwrap().connected, 0);
+
+        let soon = std::time::Duration::from_millis(50);
+        let (connected, ()) = tokio::join!(status(Some(idle)), async {
+            tokio::time::sleep(soon).await;
+            daemon.stats.send_replace(ConnectionStats {
+                active: 1,
+                dialing: 0,
+            });
+        });
+        assert_eq!(connected.node.as_ref().unwrap().connected, 1);
+
+        let (paused, ()) = tokio::join!(status(Some(connected)), async {
+            tokio::time::sleep(soon).await;
+            *daemon.node.write().await = None;
+            daemon.node_changed.send_replace(());
+        });
+        assert_eq!(paused, DaemonStatus { node: None });
+        let refused = daemon.request(ControlRequest::List).await;
+        assert!(refused.message.contains("paused"), "{}", refused.message);
+        daemon.stop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn config_load_answers_with_the_result_of_the_change() {
         let mut daemon = TestDaemon::start().await;
         daemon.grant_operator();
@@ -1296,7 +1528,7 @@ mod tests {
             })
             .await;
         assert!(!invalid.ok);
-        assert!(daemon.config_changes.try_recv().is_err());
+        assert!(daemon.changes.try_recv().is_err());
 
         for (applied, expected) in [
             (Ok(ConfigApplied::Restarted), Ok("restarted")),
@@ -1308,7 +1540,9 @@ mod tests {
             };
             let dir = daemon.dir().to_path_buf();
             let (response, ()) = tokio::join!(super::request(&dir, request), async {
-                let change = daemon.config_changes.recv().await.unwrap();
+                let Some(DaemonChange::Config(change)) = daemon.changes.recv().await else {
+                    panic!("expected a config change");
+                };
                 assert_eq!(change.config.mtu, 1400);
                 change.reply.send(applied).unwrap();
             });

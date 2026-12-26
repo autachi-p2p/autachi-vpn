@@ -1,0 +1,14 @@
+#!/bin/sh
+# Runs as root after the package was unpacked: (re)starts the service. The
+# configuration, networks and keys stay when updating.
+set -e
+peerlan=/usr/local/bin/peerlan
+
+# `peerlan install` makes this user the operator.
+SUDO_USER=$(stat -f %Su /dev/console)
+export SUDO_USER
+
+if [ -f /Library/LaunchDaemons/com.ensody.peerlan.plist ]; then
+  "$peerlan" uninstall
+fi
+"$peerlan" install

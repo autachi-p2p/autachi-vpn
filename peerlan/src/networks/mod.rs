@@ -32,7 +32,7 @@ pub use grant::{
 pub use grant_key::{GrantPublicKey, GrantSecretKey};
 pub use invite::Invite;
 pub use network_config::NetworkConfig;
-pub use relays::{NetworkRelay, NetworkRelaySet, NetworkRelays};
+pub use relays::{NetworkHiddenRelay, NetworkRelay, NetworkRelaySet, NetworkRelays};
 pub use servers::{DnsRecord, Lookup, RecordType, ServersJws, ServersPayload};
 pub use snapshot::{SignedSnapshot, SnapshotPayload};
 use store::to_unix;
@@ -476,8 +476,11 @@ impl Networks {
             None => {
                 if let Some(old) = replace
                     && old != root.kid
+                    && let Some(old) = self.remove_locked(old)
                 {
-                    self.remove_locked(old)?;
+                    let same_name = old.snapshot().root.scope.name == root.scope.name;
+                    // The folder may already have the keys of the new network.
+                    old.delete_state(same_name)?;
                 }
                 self.insert_zone(servers, clients, now)?
             }
@@ -551,30 +554,29 @@ impl Networks {
         Ok(self.sync_all(&zone).await)
     }
 
+    /// Leaves a network and deletes everything stored about it, including its
+    /// root and signing keys. Returns false if it isn't trusted.
     pub fn remove(&self, fingerprint: Fingerprint) -> Result<bool> {
         let _store_guard = self.store_lock.lock().expect("store lock poisoned");
-        self.remove_locked(fingerprint)
+        let Some(zone) = self.remove_locked(fingerprint) else {
+            return Ok(false);
+        };
+        zone.delete_state(false)?;
+        Ok(true)
     }
 
-    fn remove_locked(&self, fingerprint: Fingerprint) -> Result<bool> {
+    /// Stops using a network but leaves its files.
+    fn remove_locked(&self, fingerprint: Fingerprint) -> Option<Arc<Zone>> {
         let removed = self
             .zones
             .write()
             .expect("dns zones lock poisoned")
-            .remove(&fingerprint);
-        if let Some(zone) = removed {
-            zone.mark_removed();
-            {
-                let _save_guard = zone.save_lock();
-                let _ = std::fs::remove_file(zone.path());
-            }
-            self.notify_domains();
-            self.zones_changed();
-            info!("Removed trusted DNS root {}", fingerprint);
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+            .remove(&fingerprint)?;
+        removed.mark_removed();
+        self.notify_domains();
+        self.zones_changed();
+        info!("Removed trusted DNS root {}", fingerprint);
+        Some(removed)
     }
 
     pub fn zone_infos(&self) -> Vec<ZoneInfo> {
@@ -1047,6 +1049,25 @@ records:
                 .zone_for_selector(&NetworkSelector::Name(name.into()))
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn removing_deletes_the_keys_but_replacing_keeps_new_ones() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let custom = Networks::load(dir.path()).unwrap();
+        let name = "example.peerlan";
+        let import = || import_test_zone(&custom, name, ENTRIES, OffsetDateTime::now_utc());
+        let root = import().await.fingerprint;
+        let key = crate::config::network_root_key_file(dir.path(), name);
+        std::fs::write(&key, "new key").unwrap();
+
+        let old = custom.remove_locked(root).unwrap();
+        old.delete_state(true).unwrap();
+        assert!(key.is_file() && !old.path().exists());
+
+        let root = import().await.fingerprint;
+        assert!(custom.remove(root).unwrap());
+        assert!(!key.parent().unwrap().exists());
     }
 
     #[tokio::test]

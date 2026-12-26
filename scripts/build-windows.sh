@@ -1,16 +1,16 @@
 #!/bin/sh
-# Builds the Windows (x86_64) command and its installer in a container:
-# cargo-zigbuild cross-compiles peerlan.exe and wixl packs it with Wintun into
-# an MSI (installer/peerlan.wxs).
+# Builds the Windows (x86_64) command, the desktop app and their installer in a
+# container: cargo-zigbuild cross-compiles both programs and wixl packs them
+# with Wintun into an MSI (installer/peerlan.wxs).
 #
 #   scripts/build-windows.sh OUTPUT_DIR
 #
-# Writes peerlan.exe, wintun.dll with its license and peerlan-VERSION-x64.msi.
+# Writes peerlan.exe, peerlan-desktop.exe, wintun.dll with its license and peerlan-VERSION-x64.msi.
 # The version is the workspace version in Cargo.toml.
 #
-# SIGN_COMMAND signs in place: it is called with the path of peerlan.exe before
+# SIGN_COMMAND signs in place: it is called with the path of each program before
 # packing and with that of the MSI afterwards, e.g. a script around jsign or
-# osslsigncode. Without it both stay unsigned and Windows warns about them.
+# osslsigncode. Without it all stay unsigned and Windows warns about them.
 #
 # Like build-linux.sh, this streams the sources into the container and keeps
 # build output and crates in the volumes peerlan-target and peerlan-cargo.
@@ -61,18 +61,19 @@ COPYFILE_DISABLE=1 tar -C "$root" --exclude target --exclude .git \
       cargo fetch --locked --target $target >&2
       wintun=\$(echo /usr/local/cargo/registry/src/*/tun-rs-$tun_rs/vendor/wintun-$wintun_version)
       echo \"$wintun_sha256  \$wintun/amd64.dll\" | sha256sum -c - >&2
-      cargo zigbuild --release --locked --target $target -p peerlan-cli --bin peerlan >&2
-      cp /target/$target/release/peerlan.exe /out/
+      cargo zigbuild --release --locked --target $target -p peerlan-cli -p peerlan-desktop --bins >&2
+      cp /target/$target/release/peerlan.exe /target/$target/release/peerlan-desktop.exe /out/
       cp \$wintun/amd64.dll /out/wintun.dll
       cp \$wintun/LICENSE.txt /out/wintun-LICENSE.txt
       cp LICENSE /out/LICENSE.txt
       cp NOTICE /out/NOTICE.txt
-      cp installer/peerlan.wxs /out/
+      cp installer/peerlan.wxs installer/peerlan.ico /out/
       tar -C /out -cf - .
     " > "$staging/files.tar"
 mkdir "$staging/files"
 tar -C "$staging/files" -xf "$staging/files.tar"
 sign "$staging/files/peerlan.exe"
+sign "$staging/files/peerlan-desktop.exe"
 
 msi=peerlan-$version-x64.msi
 COPYFILE_DISABLE=1 tar -C "$staging/files" -cf - . |
@@ -88,6 +89,6 @@ COPYFILE_DISABLE=1 tar -C "$staging/files" -cf - . |
   " > "$staging/$msi"
 sign "$staging/$msi"
 
-cp "$staging/files/peerlan.exe" "$staging/files/wintun.dll" \
+cp "$staging/files/peerlan.exe" "$staging/files/peerlan-desktop.exe" "$staging/files/wintun.dll" \
   "$staging/files/wintun-LICENSE.txt" "$staging/$msi" "$output/"
 echo "$output/$msi"

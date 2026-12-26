@@ -6,12 +6,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use peerlan::config::{self, RouteTarget, RuntimeConfig, VpnEndpointConfig};
-use peerlan::control::{self, ConfigApplied, ConfigChange, ControlContext, NodeHandle};
+use peerlan::control::{self, ConfigApplied, ControlContext, DaemonChange, NodeHandle};
 use peerlan::dns::{DnsUpstreams, MAGIC_DNS_IPV6};
 use peerlan::{VpnNode, dns_config};
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::{RwLock, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::{error, info, warn};
@@ -43,70 +43,148 @@ pub async fn run(config_dir: &Path, shutdown: impl Future<Output = &'static str>
     result
 }
 
-/// Runs the node and replaces it when the control channel loads a new
-/// `config.yaml`. `tun_name` is the current interface.
+/// Runs the node, replaces it when the control channel loads a new
+/// `config.yaml` and stops it while the VPN is paused. `tun_name` is the
+/// current interface.
 async fn run_nodes(config_dir: &Path, tun_name: &mut Option<String>) -> Result<()> {
     let parsed = config::load_config(&config::config_file(config_dir))?;
     peerlan::policy::log_warnings(&parsed.warnings);
-    let mut config = parsed.value;
-    let mut node = RunningNode::start(config_dir, &config).await?;
+    let node = RunningNode::start(config_dir, &parsed.value).await?;
     *tun_name = Some(node.tun_name.clone());
 
-    let current = Arc::new(RwLock::new(Some(node.handle.clone())));
-    let (config_changes, mut changes) = mpsc::channel(1);
+    let (changes_tx, mut changes) = mpsc::channel(1);
     let context = ControlContext {
         config_dir: config_dir.to_path_buf(),
-        node: current.clone(),
-        config_changes,
+        node: Arc::new(RwLock::new(Some(node.handle.clone()))),
+        node_changed: watch::Sender::new(()),
+        changes: changes_tx,
+    };
+    let mut daemon = Daemon {
+        config: parsed.value,
+        node: Some(node),
+        context: context.clone(),
     };
     control::spawn(context, CancellationToken::new());
 
     loop {
         let change = tokio::select! {
-            result = &mut node.task => return result.context("the node crashed")?,
+            result = daemon.node_stopped() => return result,
             Some(change) = changes.recv() => change,
         };
-        let ConfigChange {
-            yaml,
-            config: new_config,
-            reply,
-        } = change;
+        match change {
+            DaemonChange::Config(change) => {
+                let was_running = daemon.node.is_some();
+                let result = daemon.load_config(change.yaml, change.config).await;
+                let _ = change.reply.send(result);
+                // The service manager restarts the daemon.
+                if was_running && daemon.node.is_none() {
+                    bail!("the node doesn't start with the old config anymore");
+                }
+            }
+            DaemonChange::Paused { paused, reply } => {
+                let _ = reply.send(daemon.set_paused(paused).await);
+            }
+        }
+        *tun_name = daemon.node.as_ref().map(|node| node.tun_name.clone());
+    }
+}
+
+struct Daemon {
+    config: VpnEndpointConfig,
+    /// `None` while the VPN is paused.
+    node: Option<RunningNode>,
+    context: ControlContext,
+}
+
+impl Daemon {
+    /// Completes when the node stops on its own, which is always an error.
+    async fn node_stopped(&mut self) -> Result<()> {
+        match &mut self.node {
+            Some(node) => (&mut node.task).await.context("the node crashed")?,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Runs with `config` and saves it. Goes back to the old config if the
+    /// node can't start with the new one.
+    async fn load_config(
+        &mut self,
+        yaml: String,
+        config: VpnEndpointConfig,
+    ) -> Result<ConfigApplied> {
         // Saved only once the node runs with it: a config that can't start
         // would keep the service from starting again.
+        let path = config::config_file(&self.context.config_dir);
         let save = || {
-            peerlan::fsutil::write_private(&config::config_file(config_dir), &yaml)
+            peerlan::fsutil::write_private(&path, &yaml)
                 .context("the config is active but can't be saved")
         };
-        if new_config == config {
-            let _ = reply.send(save().map(|()| ConfigApplied::Unchanged));
-            continue;
+        if config == self.config {
+            return save().map(|()| ConfigApplied::Unchanged);
+        }
+        if self.node.is_none() {
+            save()?;
+            self.config = config;
+            return Ok(ConfigApplied::Saved);
         }
 
         info!("Restarting the node with a new config");
-        let mut handle = current.write().await;
-        // The handle keeps the endpoint's sockets open.
-        *handle = None;
-        node.stop().await;
-        wait_for_ports(&config).await;
-        let result = match RunningNode::start(config_dir, &new_config).await {
-            Ok(started) => {
-                node = started;
-                config = new_config;
-                save().map(|()| ConfigApplied::Restarted)
-            }
+        let old = std::mem::replace(&mut self.config, config);
+        match self.restart(&old).await {
+            Ok(()) => save().map(|()| ConfigApplied::Restarted),
             Err(e) => {
                 error!("The new config doesn't work, going back to the old one: {e:#}");
-                wait_for_ports(&config).await;
-                node = RunningNode::start(config_dir, &config)
+                let new = std::mem::replace(&mut self.config, old);
+                self.restart(&new)
                     .await
                     .context("the node doesn't start with the old config anymore")?;
                 Err(e.context("the old config is active again because the new one doesn't work"))
             }
-        };
-        *tun_name = Some(node.tun_name.clone());
-        *handle = Some(node.handle.clone());
+        }
+    }
+
+    async fn set_paused(&mut self, paused: bool) -> Result<()> {
+        if paused == self.node.is_none() {
+            return Ok(());
+        }
+        if paused {
+            info!("Pausing the VPN");
+            let context = self.context.clone();
+            let mut handle = context.node.write().await;
+            self.stop_node(&mut handle).await;
+            drop(handle);
+            context.node_changed.send_replace(());
+            Ok(())
+        } else {
+            info!("Resuming the VPN");
+            let config = self.config.clone();
+            self.restart(&config).await
+        }
+    }
+
+    /// Replaces the node, which used the ports of `old`, by one with the
+    /// current config. If that one can't start, the VPN is paused.
+    async fn restart(&mut self, old: &VpnEndpointConfig) -> Result<()> {
+        let context = self.context.clone();
+        let mut handle = context.node.write().await;
+        self.stop_node(&mut handle).await;
+        wait_for_ports(old).await;
+        let started = RunningNode::start(&context.config_dir, &self.config).await;
+        let result = started.map(|node| {
+            *handle = Some(node.handle.clone());
+            self.node = Some(node);
+        });
         drop(handle);
-        let _ = reply.send(result);
+        context.node_changed.send_replace(());
+        result
+    }
+
+    async fn stop_node(&mut self, handle: &mut Option<NodeHandle>) {
+        // The handle keeps the endpoint's sockets open.
+        *handle = None;
+        if let Some(node) = self.node.take() {
+            node.stop().await;
+        }
     }
 }
 

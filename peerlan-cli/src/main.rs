@@ -58,6 +58,12 @@ enum Command {
     /// Show node information
     Info,
 
+    /// Stop the VPN until `peerlan resume` or the next start of the service
+    Pause,
+
+    /// Restart the VPN after `peerlan pause`
+    Resume,
+
     /// Print the public key of this node's hidden relay
     ///
     /// Put it into `hidden_relays` in the network YAML, together with the
@@ -245,11 +251,15 @@ enum NetworkCommand {
         selector: String,
     },
 
-    /// Remove a trusted network and its cache
+    /// Leave a network and delete everything stored about it, including its
+    /// root and signing keys
     Remove {
         /// Root key ID (hex) or network name
         #[arg(value_name = "ROOT_OR_NETWORK_NAME")]
         selector: String,
+        /// Delete stored keys without prompting
+        #[arg(short = 'y', long = "yes")]
+        assume_yes: bool,
     },
 }
 
@@ -264,6 +274,18 @@ enum NetworkKeyCommand {
     Import {
         #[arg(long)]
         root: Option<PathBuf>,
+        #[arg(long)]
+        signing: Option<PathBuf>,
+    },
+    /// Write stored root and/or signing keys to files, e.g. for a backup
+    Export {
+        /// Root key ID (hex) or network name
+        #[arg(value_name = "ROOT_OR_NETWORK_NAME")]
+        selector: String,
+        /// Output file for the root key
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Output file for the signing key
         #[arg(long)]
         signing: Option<PathBuf>,
     },
@@ -384,6 +406,8 @@ async fn run(command: Command, config_dir: &Path) -> Result<()> {
             peerlan::service::add_firewall_rule(&std::env::current_exe()?)
         }
         Command::Info => commands::info::run(config_dir).await,
+        Command::Pause => set_paused(config_dir, true).await,
+        Command::Resume => set_paused(config_dir, false).await,
         Command::RelayKey => {
             let request = peerlan::control::ControlRequest::RelayKey;
             let key: String = commands::request_data(config_dir, request).await?;
@@ -402,6 +426,12 @@ async fn run(command: Command, config_dir: &Path) -> Result<()> {
         Command::Install { connection_stats } => commands::service::install(connection_stats).await,
         Command::Uninstall { purge } => commands::service::uninstall(purge),
     }
+}
+
+async fn set_paused(config_dir: &Path, paused: bool) -> Result<()> {
+    let request = peerlan::control::ControlRequest::SetPaused { paused };
+    println!("{}", commands::request(config_dir, request).await?.message);
+    Ok(())
 }
 
 async fn run_network(command: NetworkCommand, config_dir: &Path) -> Result<()> {
@@ -443,6 +473,14 @@ async fn run_network(command: NetworkCommand, config_dir: &Path) -> Result<()> {
         } => network::key_import(config_dir, root, signing).await,
         NetworkCommand::Key {
             command:
+                NetworkKeyCommand::Export {
+                    selector,
+                    root,
+                    signing,
+                },
+        } => network::key_export(config_dir, selector, root, signing).await,
+        NetworkCommand::Key {
+            command:
                 NetworkKeyCommand::Delete {
                     selector,
                     root,
@@ -463,7 +501,10 @@ async fn run_network(command: NetworkCommand, config_dir: &Path) -> Result<()> {
         NetworkCommand::List => network::list(config_dir).await,
         NetworkCommand::Show { selector } => network::show(config_dir, selector).await,
         NetworkCommand::Refresh { selector } => network::refresh(config_dir, selector).await,
-        NetworkCommand::Remove { selector } => network::remove(config_dir, selector).await,
+        NetworkCommand::Remove {
+            selector,
+            assume_yes,
+        } => network::remove(config_dir, selector, assume_yes).await,
     }
 }
 

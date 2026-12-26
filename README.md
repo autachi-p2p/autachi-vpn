@@ -46,6 +46,8 @@ virtual networks for access-rights management. Connect to other computers as if 
   networks, so a network without n0 stays fully private.
 - **Router role** — forward selected IPv6 ranges for members of selected
   networks.
+- **Desktop app** — a tray icon and a window for macOS, Windows and Linux to
+  [manage everything](doc/desktop.md) without the command line.
 - **DoH/DoT upstream** — optionally you can enable forwarding of all DNS queries
   through DoH/DoT upstreams, replacing the default DNS in your operating system.
 
@@ -89,7 +91,8 @@ in place. To update it, run `uninstall` and `install` with the new binary's
 full path, e.g. `sudo ~/bin/peerlan install`.
 
 On Windows, use the [installer](doc/windows.md) instead of `peerlan install`. It
-also updates an installed version.
+also updates an installed version. The [macOS package](doc/desktop.md#packages)
+does the same.
 
 If the install was not run through `sudo` from a user shell, grant the operator
 explicitly once:
@@ -255,7 +258,15 @@ tracked. A service bound to loopback needs `/localhost_v4` or
 
 ### 5. Service management
 
-The service is already installed. The remaining root-only operations are:
+Take this device offline without stopping the service, e.g. to save power or to
+debug a network problem:
+
+```bash
+peerlan pause
+peerlan resume
+```
+
+It also resumes when the service restarts. The root-only operations are:
 
 ```bash
 sudo peerlan uninstall          # stop and remove the service
@@ -352,6 +363,8 @@ trusted-network list as `peerlan network list`.
   node.
 - [DNS setup and troubleshooting](doc/dns-setup.md) — split DNS per platform,
   strict mode (`dns_upstreams`), manual Linux setup and cleanup.
+- [Desktop app](doc/desktop.md) — how it works, creating networks and building
+  the packages.
 - [Windows installer](doc/windows.md) — building, updates, logs, signing and the
   Microsoft Store.
 - [Security model](doc/security.md)

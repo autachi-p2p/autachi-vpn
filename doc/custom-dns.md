@@ -198,6 +198,16 @@ peerlan network key import --root root.json --signing signing.json
 Importing only `--signing` is enough when the root stays offline. A provided
 root grant must belong to the YAML's network name.
 
+A stored key is never replaced by the key of another network with the same name,
+because a lost root key can't be recovered. Delete the old keys first if you
+really don't need them anymore.
+
+Back up stored keys, or move the root key offline by deleting it afterwards:
+
+```bash
+peerlan network key export <root-key-id-or-network-name> --root root.json --signing signing.json
+```
+
 Delete stored keys with:
 
 ```bash
@@ -244,6 +254,9 @@ peerlan network create network.yaml
 # or, with an offline root:
 peerlan network create network.yaml --offline
 ```
+
+It refuses to replace a network or stored keys with the same name. To start over,
+remove the network first.
 
 ### State layout
 
@@ -347,6 +360,10 @@ peerlan network show <root-key-id-or-network-name>
 peerlan network refresh <root-key-id-or-network-name>
 peerlan network remove <root-key-id-or-network-name>
 ```
+
+`remove` leaves the network and deletes everything stored about it, including its
+root and signing keys. It asks first if there are any; `--yes` skips the
+question. Back up the root key before if you still want to manage the network.
 
 `list` shows each network's name, root ID and open status. `show`
 additionally prints the signing grant version, member count (when known), servers

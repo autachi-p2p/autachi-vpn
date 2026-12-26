@@ -35,6 +35,8 @@ outside state for deployments that require that separation. The clients list is 
    router. They apply live through the local control socket.
 6. **CLI** — an unprivileged client of the daemon; only install/uninstall and
    foreground `serve` need root.
+7. **Desktop app** — another client of the daemon with a tray icon and a window,
+   see [desktop.md](desktop.md).
 
 ## Packet flow
 

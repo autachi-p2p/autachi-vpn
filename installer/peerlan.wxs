@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Windows installer, compiled with wixl by scripts/build-windows.sh.
 
-     Installs peerlan.exe and wintun.dll, adds them to PATH, registers and
-     starts the service and opens the firewall. Installing a newer (or the same)
+     Installs peerlan.exe, wintun.dll and the desktop app, adds them to PATH,
+     registers and starts the service and opens the firewall. Installing a newer (or the same)
      version replaces the installed one; the configuration and node key in
      %ProgramData%\peerlan are never touched, not even when uninstalling.
 
@@ -39,6 +39,21 @@
             <RegistryValue Root="HKLM" Key="Software\PeerLAN" Name="InstalledByMsi"
                            Type="integer" Value="1" />
           </Component>
+          <Component Id="DesktopExe" Guid="0C6C5B0B-9F43-4B0E-8A3E-6F6B6C1E7D14">
+            <File Id="DesktopExe" Name="peerlan-desktop.exe" Source="peerlan-desktop.exe"
+                  KeyPath="yes" />
+            <File Id="Icon" Name="peerlan.ico" Source="peerlan.ico" />
+            <!-- Opens invites. -->
+            <RegistryValue Root="HKLM" Key="Software\Classes\.peerlan" Type="string"
+                           Value="PeerLAN.Invite" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\PeerLAN.Invite" Type="string"
+                           Value="PeerLAN Invite" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\PeerLAN.Invite\DefaultIcon"
+                           Type="string" Value="[INSTALLDIR]peerlan.ico" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\PeerLAN.Invite\shell\open\command"
+                           Type="string"
+                           Value="&quot;[INSTALLDIR]peerlan-desktop.exe&quot; &quot;%1&quot;" />
+          </Component>
           <Component Id="WintunDll" Guid="0C6C5B0B-9F43-4B0E-8A3E-6F6B6C1E7D12">
             <File Id="WintunDll" Name="wintun.dll" Source="wintun.dll" KeyPath="yes" />
           </Component>
@@ -49,10 +64,21 @@
           </Component>
         </Directory>
       </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="StartMenu" Guid="0C6C5B0B-9F43-4B0E-8A3E-6F6B6C1E7D15">
+          <Shortcut Id="StartMenu" Name="PeerLAN" Target="[INSTALLDIR]peerlan-desktop.exe"
+                    WorkingDirectory="INSTALLDIR" Icon="peerlan.ico" />
+          <RegistryValue Root="HKLM" Key="Software\PeerLAN" Name="StartMenu" Type="integer"
+                         Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
     </Directory>
+    <Icon Id="peerlan.ico" SourceFile="peerlan.ico" />
 
     <Feature Id="Main" Title="PeerLAN" Level="1">
       <ComponentRef Id="PeerlanExe" />
+      <ComponentRef Id="DesktopExe" />
+      <ComponentRef Id="StartMenu" />
       <ComponentRef Id="WintunDll" />
       <ComponentRef Id="Licenses" />
     </Feature>

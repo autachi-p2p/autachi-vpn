@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PeerLAN
+Comment=Manage the PeerLAN peer-to-peer VPN
+Exec=peerlan-desktop %f
+Icon=com.ensody.peerlan
+Categories=Network;
+MimeType=application/vnd.ensody.peerlan-invite;

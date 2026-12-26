@@ -159,7 +159,9 @@ local users, but authority comes from kernel-authenticated peer credentials:
 
 - read-only requests (status/info, network list/show, policy dumps) are open to
   every local user;
-- mutations require root or the configured operator;
+- mutations, including changes to `config.yaml`, require root or the configured
+  operator. So does reading `config.yaml`, because DNS server URLs can contain a
+  personal ID;
 - `peerlan operator set <user>` itself requires root.
 
 The daemon verifies the Windows pipe owner is LocalSystem before the CLI talks

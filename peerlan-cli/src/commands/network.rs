@@ -647,7 +647,7 @@ fn write_public(path: &Path, contents: &str) -> Result<()> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use peerlan::control::ControlContext;
+    use peerlan::control::{ControlContext, NodeHandle};
     use peerlan::keys::FileKeyStore;
     use peerlan::networks::Networks;
     use peerlan::policy::{AlpnState, PolicyRuntime, PolicyTargets};
@@ -695,10 +695,13 @@ mod tests {
         let shutdown = CancellationToken::new();
         peerlan::control::spawn(
             ControlContext {
-                networks,
-                policy,
-                endpoint_id,
                 config_dir: dir.to_path_buf(),
+                node: Arc::new(tokio::sync::RwLock::new(Some(NodeHandle {
+                    networks,
+                    policy,
+                    endpoint_id,
+                }))),
+                config_changes: tokio::sync::mpsc::channel(1).0,
             },
             shutdown.clone(),
         );

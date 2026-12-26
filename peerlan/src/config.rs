@@ -283,7 +283,7 @@ impl<'de> Deserialize<'de> for ForwardedPort {
 ///
 /// Relays (n0 and custom relay sets) are not configured here: they are part
 /// of each network's signed snapshot.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VpnEndpointConfig {
     /// Whether mDNS discovery is enabled.
     pub mdns: bool,

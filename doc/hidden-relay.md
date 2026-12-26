@@ -37,7 +37,8 @@ network config.
 
 Note: Open networks ignore the clients list and can't use hidden relays.
 
-1. Enable the relay in the server's `config.yaml` and restart PeerLAN:
+1. Enable the relay in the server's `config.yaml` (`peerlan config dump`, edit,
+   `peerlan config load`):
 
    ```yaml
    relay:
@@ -230,7 +231,8 @@ without being a member themselves. PeerLAN is their proxy: the app sends its
 packets to PeerLAN on localhost, and PeerLAN forwards them through its own
 session with the relay. The app never learns the relay's key or address.
 
-1. Enable the proxy in PeerLAN's `config.yaml` and restart PeerLAN:
+1. Enable the proxy in PeerLAN's `config.yaml` (`peerlan config dump`, edit,
+   `peerlan config load`):
 
    ```yaml
    relay_proxy:

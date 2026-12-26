@@ -62,6 +62,15 @@ Expected:
   the members of B's network.
 - Replies flow back over the same or a pooled connection.
 
+**Loading a config** (needs root for the TUN device; checked manually in Linux
+containers, not on macOS or Windows)
+
+- After `peerlan config load` with another `mtu`, `forwarded_port`, `relay` or
+  `relay_proxy`, the TUN device and the UDP ports match the new config.
+- With a `relay.port` that another process uses, the command fails and the old
+  config stays active.
+- A TCP connection through the VPN continues after a restart on either side.
+
 ## Automated tests
 
 - `cargo test -p peerlan --lib` — grants, snapshots, network names, config,

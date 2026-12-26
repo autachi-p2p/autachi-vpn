@@ -119,9 +119,6 @@ pub struct VpnNode {
     policy: Arc<PolicyRuntime>,
     /// Trusted root-signed network snapshots.
     networks: Arc<Networks>,
-    /// Config directory, used to publish the control channel file.
-    #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
-    config_dir: std::path::PathBuf,
     /// The hidden relay, if this node serves one.
     _relay_server: Option<tokio_util::task::AbortOnDropHandle<()>>,
     /// Lets other apps on this device use the hidden relays.
@@ -472,7 +469,6 @@ impl VpnNode {
             localhost_proxy,
             policy,
             networks,
-            config_dir: config_dir.to_path_buf(),
             _relay_server: relay_server,
             _relay_proxy: relay_proxy,
         })
@@ -530,12 +526,22 @@ impl VpnNode {
         &self.networks
     }
 
-    /// Runs the node until the protocol handler exits.
+    /// What the control channel needs to answer requests about this node.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn control_handle(&self) -> crate::control::NodeHandle {
+        crate::control::NodeHandle {
+            networks: self.networks.clone(),
+            policy: self.policy.clone(),
+            endpoint_id: self.endpoint_id,
+        }
+    }
+
+    /// Runs the node until the protocol handler exits or `shutdown` is
+    /// cancelled.
     ///
-    /// Network sync, the control socket (desktop) and the TUN loop run as
-    /// background tasks. Cancelling `shutdown` (the mobile stop path) ends all
-    /// of them; desktop passes `None` and stops by exiting the process.
-    pub async fn start(mut self, shutdown: Option<CancellationToken>) -> Result<()> {
+    /// Network sync and the TUN loop run as background tasks, which end
+    /// together with the protocol. The TUN device is closed when this returns.
+    pub async fn start(mut self, shutdown: CancellationToken) -> Result<()> {
         info!("Starting VpnNode (ID: {})", self.endpoint_id().to_z32());
         #[cfg(target_os = "linux")]
         warn_if_small_udp_receive_buffer();
@@ -544,27 +550,15 @@ impl VpnNode {
         // magic resolver address are answered in-process), so there is no
         // separate DNS server task or socket.
 
-        let shutdown = shutdown.unwrap_or_default();
-
         self.networks.spawn_sync_tasks(shutdown.clone());
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let _control = crate::control::spawn(
-            crate::control::ControlContext {
-                networks: self.networks.clone(),
-                policy: self.policy.clone(),
-                endpoint_id: self.endpoint_id,
-                config_dir: self.config_dir.clone(),
-            },
-            shutdown.clone(),
-        );
 
         let device = self.tun_device.take().context("TUN device already taken")?;
         let tun_task = tokio::spawn(self.tun.run(device, shutdown.clone()));
 
-        let result = self.protocol.run_with_shutdown(shutdown).await;
+        let result = self.protocol.run_with_shutdown(shutdown.clone()).await;
         // The TUN loop cannot outlive the protocol: nothing would drain its
         // outbound channel.
-        tun_task.abort();
+        shutdown.cancel();
         self.localhost_proxy.shutdown();
         match tun_task.await {
             Ok(Err(e)) => tracing::error!("TUN loop failed: {e:#}"),

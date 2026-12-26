@@ -6,6 +6,7 @@
 //! credentials (or the Windows named-pipe client token); the socket mode only
 //! has to allow the connection.
 
+use crate::config::VpnEndpointConfig;
 use crate::fsutil::write_private;
 use crate::network_keys::{self, SigningKey};
 use crate::networks::{Fingerprint, NetworkConfig, NetworkSelector, Networks, ZoneInfo};
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{RwLock, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
@@ -89,6 +91,15 @@ pub enum ControlRequest {
         yaml: String,
     },
     RouteDump,
+    /// Replace `config.yaml`. The response arrives once the node runs with
+    /// the new settings, or runs with the old ones again because it couldn't.
+    ConfigLoad {
+        yaml: String,
+    },
+    /// The contents of `config.yaml`; empty if there is none.
+    ConfigDump,
+    /// The public key of this node's hidden relay, created on first use.
+    RelayKey,
     SetOperator {
         id: String,
     },
@@ -147,12 +158,39 @@ impl ControlResponse {
     }
 }
 
+/// The running node, as far as requests need it.
 #[derive(Clone)]
-pub struct ControlContext {
+pub struct NodeHandle {
     pub networks: Arc<Networks>,
     pub policy: Arc<PolicyRuntime>,
     pub endpoint_id: EndpointId,
+}
+
+/// The control channel outlives the node, which restarts when `config.yaml`
+/// changes.
+#[derive(Clone)]
+pub struct ControlContext {
     pub config_dir: PathBuf,
+    /// Requests hold the read lock while they use the node. The daemon holds
+    /// the write lock during a restart, so requests wait for the new node.
+    pub node: Arc<RwLock<Option<NodeHandle>>>,
+    /// Changes for the daemon to apply.
+    pub config_changes: mpsc::Sender<ConfigChange>,
+}
+
+/// A valid new `config.yaml` that the daemon should apply and save.
+pub struct ConfigChange {
+    pub yaml: String,
+    pub config: VpnEndpointConfig,
+    pub reply: oneshot::Sender<Result<ConfigApplied>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigApplied {
+    /// Only comments or formatting changed.
+    Unchanged,
+    /// The node restarted with the new settings.
+    Restarted,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -796,14 +834,17 @@ impl PeerIdentity {
 }
 
 async fn dispatch(context: ControlContext, request: ControlRequest) -> Result<ControlResponse> {
+    // Waits while the node restarts.
+    let guard = context.node.read().await;
+    let node = guard.as_ref().context("the node is not running")?;
     match request {
         ControlRequest::Info => {
-            let networks = context.networks.zone_infos();
+            let networks = node.networks.zone_infos();
             Ok(ControlResponse::ok(
                 "node info",
                 Some(serde_json::to_value(InfoResponse {
-                    endpoint_id: context.endpoint_id,
-                    ipv6: crate::Registry::derive_ip(context.endpoint_id),
+                    endpoint_id: node.endpoint_id,
+                    ipv6: crate::Registry::derive_ip(node.endpoint_id),
                     networks,
                 })?),
             ))
@@ -814,13 +855,13 @@ async fn dispatch(context: ControlContext, request: ControlRequest) -> Result<Co
             replace,
         } => {
             let replace = replace.as_deref().map(Fingerprint::from_hex).transpose()?;
-            let outcome = context
+            let outcome = node
                 .networks
                 .import_bundle(
                     &servers,
                     clients.as_deref(),
                     replace,
-                    context.networks.self_id(),
+                    node.networks.self_id(),
                 )
                 .await?;
             Ok(ControlResponse::ok(
@@ -829,20 +870,20 @@ async fn dispatch(context: ControlContext, request: ControlRequest) -> Result<Co
             ))
         }
         ControlRequest::ExportNetwork { network } => {
-            let (root, _) = resolve_network(&context.networks, &network)?;
-            let yaml = context.networks.export_network_yaml(root)?;
+            let (root, _) = resolve_network(&node.networks, &network)?;
+            let yaml = node.networks.export_network_yaml(root)?;
             Ok(ControlResponse::ok(
                 "exported network",
                 Some(serde_json::Value::String(yaml)),
             ))
         }
         ControlRequest::ExportInvite { network, target } => {
-            let (root, _) = resolve_network(&context.networks, &network)?;
+            let (root, _) = resolve_network(&node.networks, &network)?;
             let target = target
                 .map(|target| EndpointId::from_z32(&target))
                 .transpose()
                 .map_err(|e| anyhow::anyhow!("invalid target endpoint id: {e}"))?;
-            let invite = context.networks.export_invite(root, target)?;
+            let invite = node.networks.export_invite(root, target)?;
             Ok(ControlResponse::ok(
                 "exported invite",
                 Some(serde_json::Value::String(invite)),
@@ -850,11 +891,11 @@ async fn dispatch(context: ControlContext, request: ControlRequest) -> Result<Co
         }
         ControlRequest::List => Ok(ControlResponse::ok(
             "trusted zones",
-            Some(serde_json::to_value(context.networks.zone_infos())?),
+            Some(serde_json::to_value(node.networks.zone_infos())?),
         )),
         ControlRequest::Show { network } => {
-            let (root, name) = resolve_network(&context.networks, &network)?;
-            let info = context
+            let (root, name) = resolve_network(&node.networks, &network)?;
+            let info = node
                 .networks
                 .zone_info(root)
                 .with_context(|| format!("network {name} was removed"))?;
@@ -864,16 +905,16 @@ async fn dispatch(context: ControlContext, request: ControlRequest) -> Result<Co
             ))
         }
         ControlRequest::Refresh { network } => {
-            let (root, _) = resolve_network(&context.networks, &network)?;
-            let outcome = context.networks.refresh(root).await?;
+            let (root, _) = resolve_network(&node.networks, &network)?;
+            let outcome = node.networks.refresh(root).await?;
             Ok(ControlResponse::ok(
                 "refreshed zone",
                 Some(serde_json::to_value(outcome)?),
             ))
         }
         ControlRequest::Remove { network } => {
-            let (root, name) = resolve_network(&context.networks, &network)?;
-            context.networks.remove(root)?;
+            let (root, name) = resolve_network(&node.networks, &network)?;
+            node.networks.remove(root)?;
             Ok(ControlResponse::ok(format!("Removed network {name}"), None))
         }
         ControlRequest::NetworkKeyStore { root, signing } => {
@@ -925,30 +966,67 @@ async fn dispatch(context: ControlContext, request: ControlRequest) -> Result<Co
             ))
         }
         ControlRequest::ImportNetworkYaml { yaml } => {
-            let outcome = import_network_yaml(&context, &yaml).await?;
+            let outcome = import_network_yaml(node, &context.config_dir, &yaml).await?;
             Ok(ControlResponse::ok(
                 format!("imported root {}", outcome.root),
                 Some(serde_json::to_value(outcome)?),
             ))
         }
         ControlRequest::FirewallLoad { yaml } => {
-            let warnings = context.policy.load_firewall(&yaml).await?;
+            let warnings = node.policy.load_firewall(&yaml).await?;
             Ok(ControlResponse::ok("loaded firewall policy", None).with_warnings(warnings))
         }
         ControlRequest::FirewallDump => Ok(ControlResponse::ok(
             "firewall policy",
-            Some(serde_json::Value::String(
-                context.policy.firewall_document(),
-            )),
+            Some(serde_json::Value::String(node.policy.firewall_document())),
         )),
         ControlRequest::RouteLoad { yaml } => {
-            let warnings = context.policy.load_routes(&yaml).await?;
+            let warnings = node.policy.load_routes(&yaml).await?;
             Ok(ControlResponse::ok("loaded routing policy", None).with_warnings(warnings))
         }
         ControlRequest::RouteDump => Ok(ControlResponse::ok(
             "routing policy",
-            Some(serde_json::Value::String(context.policy.routes_document())),
+            Some(serde_json::Value::String(node.policy.routes_document())),
         )),
+        ControlRequest::ConfigLoad { yaml } => {
+            let parsed = crate::config::parse_endpoint_config(&yaml)?;
+            // The restart waits until no request uses the node anymore.
+            drop(guard);
+            let (reply, result) = oneshot::channel();
+            let change = ConfigChange {
+                yaml,
+                config: parsed.value,
+                reply,
+            };
+            context
+                .config_changes
+                .send(change)
+                .await
+                .ok()
+                .context("the daemon is stopping")?;
+            let applied = result.await.context("the daemon is stopping")??;
+            let message = match applied {
+                ConfigApplied::Unchanged => "loaded config, no setting changed",
+                ConfigApplied::Restarted => "loaded config and restarted the VPN",
+            };
+            Ok(ControlResponse::ok(message, None).with_warnings(parsed.warnings))
+        }
+        ControlRequest::ConfigDump => {
+            let path = crate::config::config_file(&context.config_dir);
+            let yaml = crate::fsutil::read_optional(&path)?.unwrap_or_default();
+            Ok(ControlResponse::ok(
+                "config",
+                Some(serde_json::Value::String(yaml)),
+            ))
+        }
+        ControlRequest::RelayKey => {
+            let state_dir = crate::config::state_dir(&context.config_dir);
+            let key = crate::hidden_relay::load_or_create_key(&state_dir)?;
+            Ok(ControlResponse::ok(
+                "relay public key",
+                Some(serde_json::Value::String(key.public().to_base64())),
+            ))
+        }
         ControlRequest::SetOperator { id } => {
             set_operator(&context.config_dir, &id)?;
             Ok(ControlResponse::ok(format!("operator set to {id}"), None))
@@ -968,21 +1046,21 @@ fn resolve_network(networks: &Networks, selector: &str) -> Result<(Fingerprint, 
 }
 
 async fn import_network_yaml(
-    context: &ControlContext,
+    node: &NodeHandle,
+    config_dir: &Path,
     yaml: &str,
 ) -> Result<crate::networks::ZoneInfo> {
     let config = NetworkConfig::from_yaml(yaml)?;
-    let signing = SigningKey::require(&context.config_dir, &config.domain)?;
+    let signing = SigningKey::require(config_dir, &config.domain)?;
     config.verify(&signing.grant)?;
     let now = time::OffsetDateTime::now_utc();
     let (servers, clients) = config.sign(&signing.grant, &signing.file.secret_key()?, now)?;
-    context
-        .networks
+    node.networks
         .import_bundle(
             &servers.jws,
             Some(&clients.jws),
             None,
-            context.networks.self_id(),
+            node.networks.self_id(),
         )
         .await
 }
@@ -1080,151 +1158,169 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn policy_load_is_authorized_persisted_and_dumpable() {
-        use crate::policy::{AlpnState, PolicyFiles, PolicyRuntime, PolicyTargets};
-        use crate::{AccessControl, PolicyDocuments, Registry, networks::Networks};
+    struct TestDaemon {
+        dir: tempfile::TempDir,
+        shutdown: CancellationToken,
+        control: tokio::task::JoinHandle<()>,
+        config_changes: mpsc::Receiver<ConfigChange>,
+    }
 
-        let temp = tempfile::TempDir::new().unwrap();
-        let dir = temp.path();
-        let dns = Networks::load(dir).unwrap();
-        let registry = Arc::new(Registry::new());
-        let access = Arc::new(AccessControl::new(Vec::new(), Default::default()));
-        let proxy = Arc::new(
-            crate::localhost_proxy::LocalhostProxy::bind(
+    #[cfg(unix)]
+    impl TestDaemon {
+        async fn start() -> Self {
+            use crate::policy::{AlpnState, PolicyFiles, PolicyTargets};
+            use crate::{AccessControl, PolicyDocuments, Registry};
+
+            let temp = tempfile::TempDir::new().unwrap();
+            let dir = temp.path();
+            let networks = Networks::load(dir).unwrap();
+            let access = Arc::new(AccessControl::new(Vec::new(), Default::default()));
+            let proxy = crate::localhost_proxy::LocalhostProxy::bind(
                 std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
                 &crate::LocalhostPorts::none(),
             )
-            .await,
-        );
-        let policy = PolicyRuntime::new(
-            access,
-            PolicyTargets {
-                registry,
-                networks: dns.clone(),
-                proxy,
-                relay_pool: iroh_utils::RelayPool::new(iroh_utils::RelayPoolOptions {
-                    identity: iroh_utils::NodeIdentity::new(iroh::SecretKey::generate()),
-                    reachable: false,
-                    targets: None,
-                    hold: None,
-                }),
-                mdns: None,
-                alpns: AlpnState::new(false),
-                os_routes_tun: None,
-            },
-            Some(PolicyFiles::in_state_dir(&crate::config::state_dir(dir))),
-            PolicyDocuments::empty(),
-        );
-        let operator = nix::unistd::Uid::current().as_raw().to_string();
-        set_operator(dir, &operator).unwrap();
-        let shutdown = CancellationToken::new();
-        let context = ControlContext {
-            networks: dns,
-            policy,
-            endpoint_id: iroh::SecretKey::generate().public(),
-            config_dir: dir.to_path_buf(),
-        };
-        let handle = spawn(context, shutdown.clone());
-        for _ in 0..100 {
-            if is_available(dir) {
-                break;
+            .await;
+            let policy = PolicyRuntime::new(
+                access,
+                PolicyTargets {
+                    registry: Arc::new(Registry::new()),
+                    networks: networks.clone(),
+                    proxy: Arc::new(proxy),
+                    relay_pool: iroh_utils::RelayPool::new(iroh_utils::RelayPoolOptions {
+                        identity: iroh_utils::NodeIdentity::new(iroh::SecretKey::generate()),
+                        reachable: false,
+                        targets: None,
+                        hold: None,
+                    }),
+                    mdns: None,
+                    alpns: AlpnState::new(false),
+                    os_routes_tun: None,
+                },
+                Some(PolicyFiles::in_state_dir(&crate::config::state_dir(dir))),
+                PolicyDocuments::empty(),
+            );
+            let (changes_tx, config_changes) = mpsc::channel(1);
+            let shutdown = CancellationToken::new();
+            let context = ControlContext {
+                config_dir: dir.to_path_buf(),
+                node: Arc::new(RwLock::new(Some(NodeHandle {
+                    networks,
+                    policy,
+                    endpoint_id: iroh::SecretKey::generate().public(),
+                }))),
+                config_changes: changes_tx,
+            };
+            let control = spawn(context, shutdown.clone());
+            for _ in 0..100 {
+                if is_available(dir) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            Self {
+                dir: temp,
+                shutdown,
+                control,
+                config_changes,
+            }
         }
 
-        let response = request(
-            dir,
-            ControlRequest::FirewallLoad {
-                yaml: "firewall:\n  - ports: 22\n    networks: all\n".into(),
-            },
-        )
-        .await
-        .unwrap();
+        fn dir(&self) -> &Path {
+            self.dir.path()
+        }
+
+        fn grant_operator(&self) {
+            let operator = nix::unistd::Uid::current().as_raw().to_string();
+            set_operator(self.dir(), &operator).unwrap();
+        }
+
+        async fn request(&self, request: ControlRequest) -> ControlResponse {
+            super::request(self.dir(), request).await.unwrap()
+        }
+
+        async fn stop(self) {
+            self.shutdown.cancel();
+            let _ = self.control.await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn policy_load_is_authorized_persisted_and_dumpable() {
+        let daemon = TestDaemon::start().await;
+        daemon.grant_operator();
+        let yaml = "firewall:\n  - ports: 22\n    networks: all\n";
+        let response = daemon
+            .request(ControlRequest::FirewallLoad { yaml: yaml.into() })
+            .await;
         assert!(response.ok, "{}", response.message);
 
-        let dumped = request(dir, ControlRequest::FirewallDump).await.unwrap();
-        assert_eq!(
-            dumped.data.and_then(|v| v.as_str().map(ToOwned::to_owned)),
-            Some("firewall:\n  - ports: 22\n    networks: all\n".into())
-        );
+        let dumped = daemon.request(ControlRequest::FirewallDump).await;
+        assert_eq!(dumped.data, Some(yaml.into()));
         assert!(
-            crate::config::state_dir(dir)
+            crate::config::state_dir(daemon.dir())
                 .join("firewall.yaml")
                 .is_file()
         );
-
-        shutdown.cancel();
-        let _ = handle.await;
+        daemon.stop().await;
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn mutations_require_the_operator() {
-        use crate::policy::{AlpnState, PolicyRuntime, PolicyTargets};
-        use crate::{AccessControl, PolicyDocuments, Registry, networks::Networks};
-
-        let temp = tempfile::TempDir::new().unwrap();
-        let dir = temp.path();
-        let dns = Networks::load(dir).unwrap();
-        let registry = Arc::new(Registry::new());
-        let access = Arc::new(AccessControl::new(Vec::new(), Default::default()));
-        let proxy = Arc::new(
-            crate::localhost_proxy::LocalhostProxy::bind(
-                std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
-                &crate::LocalhostPorts::none(),
-            )
-            .await,
-        );
-        let policy = PolicyRuntime::new(
-            access,
-            PolicyTargets {
-                registry,
-                networks: dns.clone(),
-                proxy,
-                relay_pool: iroh_utils::RelayPool::new(iroh_utils::RelayPoolOptions {
-                    identity: iroh_utils::NodeIdentity::new(iroh::SecretKey::generate()),
-                    reachable: false,
-                    targets: None,
-                    hold: None,
-                }),
-                mdns: None,
-                alpns: AlpnState::new(false),
-                os_routes_tun: None,
-            },
-            None,
-            PolicyDocuments::empty(),
-        );
-        let shutdown = CancellationToken::new();
-        let handle = spawn(
-            ControlContext {
-                networks: dns,
-                policy,
-                endpoint_id: iroh::SecretKey::generate().public(),
-                config_dir: dir.to_path_buf(),
-            },
-            shutdown.clone(),
-        );
-        for _ in 0..100 {
-            if is_available(dir) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let daemon = TestDaemon::start().await;
+        assert!(daemon.request(ControlRequest::Info).await.ok);
+        let yaml = String::new();
+        for request in [
+            ControlRequest::FirewallLoad { yaml: yaml.clone() },
+            ControlRequest::ConfigLoad { yaml },
+            ControlRequest::ConfigDump,
+        ] {
+            let denied = daemon.request(request).await;
+            assert!(!denied.ok);
+            assert!(denied.message.contains("permission denied"));
         }
+        daemon.stop().await;
+    }
 
-        assert!(request(dir, ControlRequest::Info).await.unwrap().ok);
-        let denied = request(
-            dir,
-            ControlRequest::FirewallLoad {
-                yaml: "firewall: []\n".into(),
-            },
-        )
-        .await
-        .unwrap();
-        assert!(!denied.ok);
-        assert!(denied.message.contains("permission denied"));
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn config_load_answers_with_the_result_of_the_change() {
+        let mut daemon = TestDaemon::start().await;
+        daemon.grant_operator();
 
-        shutdown.cancel();
-        let _ = handle.await;
+        // Never reaches the daemon.
+        let invalid = daemon
+            .request(ControlRequest::ConfigLoad {
+                yaml: "mtu: many\n".into(),
+            })
+            .await;
+        assert!(!invalid.ok);
+        assert!(daemon.config_changes.try_recv().is_err());
+
+        for (applied, expected) in [
+            (Ok(ConfigApplied::Restarted), Ok("restarted")),
+            (Ok(ConfigApplied::Unchanged), Ok("no setting changed")),
+            (Err(anyhow::anyhow!("port in use")), Err("port in use")),
+        ] {
+            let request = ControlRequest::ConfigLoad {
+                yaml: "mtu: 1400\nunknown: 1\n".into(),
+            };
+            let dir = daemon.dir().to_path_buf();
+            let (response, ()) = tokio::join!(super::request(&dir, request), async {
+                let change = daemon.config_changes.recv().await.unwrap();
+                assert_eq!(change.config.mtu, 1400);
+                change.reply.send(applied).unwrap();
+            });
+            let response = response.unwrap();
+            let (ok, message) = match expected {
+                Ok(message) => (true, message),
+                Err(message) => (false, message),
+            };
+            assert_eq!(response.ok, ok);
+            assert!(response.message.contains(message), "{}", response.message);
+            assert_eq!(response.warnings.len(), usize::from(ok));
+        }
+        daemon.stop().await;
     }
 }

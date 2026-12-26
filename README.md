@@ -124,6 +124,7 @@ Create `network.yaml` with the network name (its DNS domain plus optional
 ```yaml
 domain: mymesh.peerlan
 open: false
+n0: true   # use n0's public relays and DNS
 seeds:
   - endpoint: <seed-endpoint-id-z32>
     description: Seed server
@@ -175,15 +176,16 @@ By default the import signs with the signing key in daemon state;
 
 ### 4. Configure transport and load packet policy
 
-`config.yaml` only contains endpoint/discovery settings. Edit it as root and
-restart the service when it changes. Unknown keys are ignored with a warning
+`config.yaml` only contains endpoint/discovery settings. `peerlan config load`
+replaces it and applies the new settings. Unknown keys are ignored with a warning
 (never a fatal error), so a newer config doesn't strand an older daemon. Legacy
 `firewall` / `routed_networks` / `routes` keys are warned about and ignored;
 use the policy commands below.
 
 ```bash
-sudo mkdir -p /etc/peerlan/config
-sudo vi /etc/peerlan/config/config.yaml
+peerlan config dump --out ./config.yaml   # empty file: all defaults
+vi ./config.yaml
+peerlan config load ./config.yaml
 ```
 
 ```yaml
@@ -195,8 +197,15 @@ dns_upstreams:
   - "tls://1.1.1.1"
 ```
 
-Firewall and routing rules are daemon-owned state and apply live, without a
-restart:
+If a setting changed, loading restarts the VPN inside the running daemon: the
+TUN interface and all peer connections are recreated. Open TCP connections
+through the VPN usually stall for a few seconds and then continue. The command
+returns once the VPN runs again. If the node can't start with the new settings,
+e.g. because a port is taken, it goes back to the old ones, `config.yaml` stays
+unchanged and the command fails with the reason. `peerlan config load --empty`
+goes back to the defaults.
+
+Firewall and routing rules apply live, without a restart:
 
 ```bash
 peerlan firewall load ./firewall.yaml
@@ -260,7 +269,8 @@ On Linux the flag adds `PEERLAN_CONNECTION_STATS=1` to the systemd unit; follow
 the output with `journalctl -u peerlan -f | grep 'QUIC stats'`.
 
 For debugging, or where no service manager is available, run PeerLAN in the
-foreground instead. After changing `config.yaml`, restart the service:
+foreground instead. If you edited `config.yaml` in the config directory instead
+of using `peerlan config load`, restart the service:
 
 - Linux: `sudo systemctl restart peerlan`
 - macOS: `sudo launchctl kickstart -k system/com.ensody.peerlan`

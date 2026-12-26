@@ -40,8 +40,9 @@ enum Command {
     /// mDNS, DNS upstreams, MTU and the forwarded port are read from
     /// config.yaml in the system config directory (e.g.
     /// /etc/peerlan/config/config.yaml). Use `--config` to specify an
-    /// alternate config directory. Firewall and routing policy live under
-    /// state/ and are managed with `peerlan firewall` and `peerlan route`.
+    /// alternate config directory. `peerlan config` changes these settings while
+    /// the node runs. Firewall and routing policy live under state/ and are
+    /// managed with `peerlan firewall` and `peerlan route`.
     ///
     /// # Config format
     ///
@@ -61,19 +62,29 @@ enum Command {
     ///
     /// Put it into `hidden_relays` in the network YAML, together with the
     /// relay's public addresses.  The relay itself is enabled with the `relay:`
-    /// section in config.yaml.  Must run as root.
+    /// section in config.yaml.
     RelayKey,
+
+    /// Node settings (config.yaml): discovery, DNS, MTU, ports and relay
+    ///
+    /// Loading changed settings restarts the VPN inside the running daemon,
+    /// which interrupts connections for a moment. If the node can't start with
+    /// them, it goes back to the old ones.
+    Config {
+        #[command(subcommand)]
+        command: DocumentCommand,
+    },
 
     /// Firewall policy
     Firewall {
         #[command(subcommand)]
-        command: PolicyCommand,
+        command: DocumentCommand,
     },
 
     /// Routing policy
     Route {
         #[command(subcommand)]
-        command: PolicyCommand,
+        command: DocumentCommand,
     },
 
     /// Local control access
@@ -133,18 +144,18 @@ enum Command {
     },
 }
 
-/// Commands shared by the firewall and routing policy documents.
+/// Commands shared by the documents that the daemon owns.
 #[derive(Debug, Subcommand)]
-enum PolicyCommand {
-    /// Replace the live policy from a YAML file
+enum DocumentCommand {
+    /// Replace and apply the document
     Load {
         /// YAML file (`-` reads stdin)
         file: Option<PathBuf>,
-        /// Clear the policy
+        /// Load an empty document: default settings, no rules, no routes
         #[arg(long)]
         empty: bool,
     },
-    /// Print the live policy
+    /// Print the document
     Dump {
         /// Write to this file instead of stdout
         #[arg(long)]
@@ -359,7 +370,7 @@ async fn run_cli(cli: Cli) -> Result<()> {
 }
 
 async fn run(command: Command, config_dir: &Path) -> Result<()> {
-    use commands::policy;
+    use commands::document::{self, Document};
     match command {
         Command::Serve => {
             commands::serve::run(config_dir, commands::serve::shutdown_signal()).await
@@ -374,17 +385,16 @@ async fn run(command: Command, config_dir: &Path) -> Result<()> {
         }
         Command::Info => commands::info::run(config_dir).await,
         Command::RelayKey => {
-            let state_dir = peerlan::config::state_dir(config_dir);
-            let key = peerlan::hidden_relay::load_or_create_key(&state_dir)?;
-            println!("{}", key.public().to_base64());
+            let request = peerlan::control::ControlRequest::RelayKey;
+            let key: String = commands::request_data(config_dir, request).await?;
+            println!("{key}");
             Ok(())
         }
+        Command::Config { command } => document::run(config_dir, Document::Config, command).await,
         Command::Firewall { command } => {
-            policy::run(config_dir, policy::Document::Firewall, command).await
+            document::run(config_dir, Document::Firewall, command).await
         }
-        Command::Route { command } => {
-            policy::run(config_dir, policy::Document::Routes, command).await
-        }
+        Command::Route { command } => document::run(config_dir, Document::Routes, command).await,
         Command::Operator {
             command: OperatorCommand::Set { user },
         } => commands::operator::set(config_dir, &user).await,

@@ -104,7 +104,7 @@ Each topic has one home; this file only gives the overview.
 
 Paths:
 
-- `config/config.yaml` — transport/discovery config (operator-edited, restart required)
+- `config/config.yaml` — transport/discovery config (`peerlan config load`; a manual edit needs a service restart)
 - `state/secret.key` — node identity
 - `state/relay.key` — secret key of this node's hidden relay
 - `state/network/<network-name>/root.json` — root key and self-signed root grant (unless kept offline)
@@ -114,7 +114,12 @@ Paths:
 - `state/routes.yaml` — live router/client routing policy
 - `state/operator` — local user authorized to mutate the daemon
 - `state/control.sock` — CLI/daemon control socket (system installs use the platform runtime dir)
-- `state/service.installed` — service install marker
+
+A changed `config.yaml` restarts the node inside the daemon, because most of its
+settings are fixed when the iroh endpoint and the TUN device are created. The
+control channel outlives the node. Requests wait during the restart, and
+`config load` answers once the new node runs or the old config is active again.
+The new config is only saved after the node started with it.
 
 ```yaml
 # Discovery (relays are configured per network, see custom-dns.md)

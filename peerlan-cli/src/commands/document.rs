@@ -1,25 +1,28 @@
-use crate::PolicyCommand;
+use crate::DocumentCommand;
 use anyhow::{Context, Result, bail};
 use peerlan::control::ControlRequest;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// One of the two daemon-owned policy documents.
+/// A YAML document that the daemon owns.
 #[derive(Clone, Copy)]
 pub enum Document {
+    Config,
     Firewall,
     Routes,
 }
 
-pub async fn run(config_dir: &Path, document: Document, command: PolicyCommand) -> Result<()> {
+pub async fn run(config_dir: &Path, document: Document, command: DocumentCommand) -> Result<()> {
     match command {
-        PolicyCommand::Load { file, empty } => {
+        DocumentCommand::Load { file, empty } => {
             let empty_doc = match document {
+                Document::Config => "",
                 Document::Firewall => peerlan::config::EMPTY_FIREWALL,
                 Document::Routes => peerlan::config::EMPTY_ROUTES,
             };
             let yaml = load_document(file, empty, empty_doc)?;
             let request = match document {
+                Document::Config => ControlRequest::ConfigLoad { yaml },
                 Document::Firewall => ControlRequest::FirewallLoad { yaml },
                 Document::Routes => ControlRequest::RouteLoad { yaml },
             };
@@ -30,8 +33,9 @@ pub async fn run(config_dir: &Path, document: Document, command: PolicyCommand) 
             println!("{}", response.message);
             Ok(())
         }
-        PolicyCommand::Dump { out } => {
+        DocumentCommand::Dump { out } => {
             let request = match document {
+                Document::Config => ControlRequest::ConfigDump,
                 Document::Firewall => ControlRequest::FirewallDump,
                 Document::Routes => ControlRequest::RouteDump,
             };

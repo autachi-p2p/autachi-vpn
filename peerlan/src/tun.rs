@@ -9,6 +9,7 @@ use bytes::Bytes;
 use futures::{SinkExt, StreamExt as _};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::{AbortOnDropHandle, TaskTracker};
 use tracing::{debug, error, info, trace, warn};
 use tun_rs::AsyncDevice;
 #[cfg(target_os = "linux")]
@@ -147,6 +148,20 @@ struct DnsContext {
     networks: Option<Arc<Networks>>,
     /// Bounds concurrent lookups (see [`DNS_MAX_CONCURRENT_QUERIES`]).
     in_flight: Arc<tokio::sync::Semaphore>,
+    /// Running lookups. Each holds the device, so they must end before the
+    /// interface disappears.
+    tasks: TaskTracker,
+    /// Ends the running lookups.
+    stop: CancellationToken,
+}
+
+impl DnsContext {
+    fn spawn(&self, lookup: impl Future<Output = ()> + Send + 'static) {
+        let stop = self.stop.clone();
+        self.tasks.spawn(async move {
+            stop.run_until_cancelled_owned(lookup).await;
+        });
+    }
 }
 
 /// Moves packets between the OS TUN device and the mesh.
@@ -186,6 +201,8 @@ impl TunBridge {
                 upstreams: Arc::new(DnsUpstreams::new()),
                 networks: None,
                 in_flight: Arc::new(tokio::sync::Semaphore::new(DNS_MAX_CONCURRENT_QUERIES)),
+                tasks: TaskTracker::new(),
+                stop: CancellationToken::new(),
             },
             replace_rx: None,
         }
@@ -282,6 +299,7 @@ impl TunBridge {
 
     /// Runs the reader and writer until `shutdown` is cancelled or the
     /// device stream ends. Read errors are logged and do not stop the loop.
+    /// The device is closed when this returns.
     pub async fn run(mut self, device: AsyncDevice, shutdown: CancellationToken) -> Result<()> {
         info!("TUN packet loop started");
 
@@ -290,10 +308,8 @@ impl TunBridge {
         // on the tracker's notify instead of running a timer, so an idle VPN
         // has no periodic wakeups at all.  The first tracked connection wakes
         // it, and it keeps purging every 10s until the map is empty again.
-        // The handle is intentionally dropped — the task runs until the tokio
-        // runtime shuts down, which happens via tun_handle.abort() in node.rs.
         let tracker = self.connection_tracker.clone();
-        let _purge_task = tokio::spawn(async move {
+        let _purge_task = AbortOnDropHandle::new(tokio::spawn(async move {
             loop {
                 while tracker.active_count() == 0 {
                     tracker.wait_for_connections().await;
@@ -305,7 +321,7 @@ impl TunBridge {
                     tracker.active_count()
                 );
             }
-        });
+        }));
 
         // The device is shared with DNS replies and with the writer task.
         let device = Arc::new(device);
@@ -323,6 +339,9 @@ impl TunBridge {
 
         writer.abort();
         let _ = writer.await;
+        self.dns.stop.cancel();
+        self.dns.tasks.close();
+        self.dns.tasks.wait().await;
         result
     }
 
@@ -436,7 +455,8 @@ impl TunBridge {
         if packet[6] == IPPROTO_TCP {
             if let Some(reset) = build_tcp_reset(packet) {
                 let device = Arc::clone(device);
-                tokio::spawn(async move { write_local(&device, &reset).await });
+                self.dns
+                    .spawn(async move { write_local(&device, &reset).await });
             }
             return true;
         }
@@ -483,7 +503,7 @@ impl TunBridge {
         let dns_payload = packet[48..].to_vec();
         let src = Ipv6Addr::from(src);
         let max_payload = self.link.mtu.saturating_sub(40 + 8);
-        tokio::spawn(async move {
+        self.dns.spawn(async move {
             let _permit = permit;
             // Standby recovery trigger: if the wall-clock gap since the last
             // trigger (screen-on, DNS lookup, connection attempt) exceeds 10s,

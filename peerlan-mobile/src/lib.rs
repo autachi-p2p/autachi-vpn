@@ -397,7 +397,7 @@ impl Node {
         let networks = node.networks().clone();
         let stats_task_rx = stats_rx.clone();
         let shutdown = CancellationToken::new();
-        let task = self.runtime.spawn(node.start(Some(shutdown.clone())));
+        let task = self.runtime.spawn(node.start(shutdown.clone()));
 
         // Forward stats changes to the registered listener (the app registers
         // it only while the UI is visible); exits when the node drops its

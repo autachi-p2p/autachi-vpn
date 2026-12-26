@@ -13,7 +13,7 @@
 //! |----------|-----------------|------------------------------------------|
 //! | macOS    | launchd         | `/Library/LaunchDaemons/com.ensody.peerlan.plist` |
 //! | Linux    | systemd         | `/etc/systemd/system/peerlan.service`       |
-//! | Windows  | Windows Service  | registered via `sc.exe`                  |
+//! | Windows  | Windows Service  | none, see `service/windows.rs`           |
 
 use crate::config;
 use anyhow::{Context, Result};
@@ -22,17 +22,22 @@ use std::path::Path;
 use std::path::PathBuf;
 use tracing::info;
 
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+pub use windows::{SERVICE_NAME, add_firewall_rule, remove_firewall_rule, restart_after_failures};
+
 // ── Service metadata ───────────────────────────────────────────
 
 /// Service name, following platform conventions:
 /// - macOS (launchd): reverse-domain label  → `com.ensody.peerlan`
 /// - Linux (systemd): simple unit name      → `peerlan`  (→ `peerlan.service`)
-/// - Windows (sc.exe): simple service name  → `peerlan`
+/// - Windows: simple service name           → `peerlan` (`service/windows.rs`)
 #[cfg(target_os = "macos")]
 const SERVICE_NAME: &str = "com.ensody.peerlan";
 // Unused on platforms without service installation (Android/iOS).
-#[cfg(not(target_os = "macos"))]
-#[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const SERVICE_NAME: &str = "peerlan";
 
 /// Human-readable description for service managers.
@@ -60,6 +65,9 @@ pub struct InstallResult {
 /// 5. Enables and starts the service.
 pub fn install(connection_stats: bool) -> Result<InstallResult> {
     let binary = std::env::current_exe().context("Failed to resolve current binary path")?;
+    // Windows would turn the path into a `\\?\` path, which other tools don't
+    // expect in a service registration.
+    #[cfg(not(target_os = "windows"))]
     let binary = canonicalize(&binary);
     #[cfg(target_os = "linux")]
     let binary = install_binary(binary)?;
@@ -75,10 +83,6 @@ pub fn install(connection_stats: bool) -> Result<InstallResult> {
 
     // Write platform service file.
     let unit_path = write_service_file(&binary, &config_dir, connection_stats)?;
-    // Marker that also works where the platform has no user-visible unit path
-    // (notably Windows).
-    std::fs::write(service_marker_path(), b"installed")
-        .context("Failed to write service marker")?;
 
     // Enable and start.
     start_service()?;
@@ -103,13 +107,13 @@ pub fn install(connection_stats: bool) -> Result<InstallResult> {
 /// purges the system config directory.
 pub fn uninstall(purge: bool) -> Result<()> {
     stop_service()?;
+    #[cfg(not(target_os = "windows"))]
     remove_service_file()?;
-    let _ = std::fs::remove_file(service_marker_path());
 
     if purge {
         let dir = config::system_config_dir();
         if dir.exists() {
-            std::fs::remove_dir_all(&dir).context("Failed to remove system config directory")?;
+            remove_config_dir(&dir).context("Failed to remove system config directory")?;
             info!("Purged system config directory: {}", dir.display());
         }
     }
@@ -122,20 +126,35 @@ pub fn uninstall(purge: bool) -> Result<()> {
 pub fn is_installed() -> bool {
     #[cfg(target_os = "windows")]
     {
-        service_marker_path().exists()
+        windows::is_installed()
     }
     #[cfg(not(target_os = "windows"))]
     {
-        service_file_path().exists() || service_marker_path().exists()
+        service_file_path().exists()
     }
 }
 
-fn service_marker_path() -> PathBuf {
-    config::state_dir(&config::system_config_dir()).join("service.installed")
+#[cfg(not(target_os = "windows"))]
+fn remove_config_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::remove_dir_all(dir)
+}
+
+/// The service process can hold its log file open for a moment after it
+/// reports that it stopped.
+#[cfg(target_os = "windows")]
+fn remove_config_dir(dir: &Path) -> std::io::Result<()> {
+    for _ in 0..20 {
+        if std::fs::remove_dir_all(dir).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    std::fs::remove_dir_all(dir)
 }
 
 // ── Platform-specific helpers ──────────────────────────────────
 
+#[cfg(not(target_os = "windows"))]
 fn service_file_path() -> PathBuf {
     #[cfg(target_os = "macos")]
     {
@@ -145,11 +164,7 @@ fn service_file_path() -> PathBuf {
     {
         PathBuf::from("/etc/systemd/system").join(format!("{}.service", SERVICE_NAME))
     }
-    #[cfg(target_os = "windows")]
-    {
-        PathBuf::from("C:\\Windows\\System32") // sc.exe manages this; path not directly used
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         PathBuf::from("/etc/peerlan/service")
     }
@@ -167,7 +182,10 @@ fn write_service_file(binary: &Path, config_dir: &Path, connection_stats: bool) 
     }
     #[cfg(target_os = "windows")]
     {
-        write_windows_service(binary, config_dir, connection_stats)
+        let _ = config_dir;
+        windows::register(binary, connection_stats)?;
+        // The service manager keeps the registration, not a file.
+        Ok(PathBuf::from("Windows Service"))
     }
 }
 
@@ -192,7 +210,7 @@ fn start_service() -> Result<()> {
     }
     #[cfg(target_os = "windows")]
     {
-        // Windows service is already started by sc.exe create.
+        windows::start()?;
     }
     Ok(())
 }
@@ -212,12 +230,12 @@ fn stop_service() -> Result<()> {
     }
     #[cfg(target_os = "windows")]
     {
-        sc(&["stop", SERVICE_NAME])?;
-        sc(&["delete", SERVICE_NAME])?;
+        windows::remove()?;
     }
     Ok(())
 }
 
+#[cfg(not(target_os = "windows"))]
 fn remove_service_file() -> Result<()> {
     let path = service_file_path();
     if path.exists() {
@@ -431,43 +449,7 @@ fn systemctl(args: &[&str]) -> Result<()> {
     crate::command::run("systemctl", args)
 }
 
-// ── Windows — sc.exe ───────────────────────────────────────────
-
-#[cfg(target_os = "windows")]
-fn write_windows_service(
-    binary: &Path,
-    _config_dir: &Path,
-    connection_stats: bool,
-) -> Result<PathBuf> {
-    if connection_stats {
-        anyhow::bail!(
-            "--connection-stats is not supported for Windows services; set \
-             PEERLAN_CONNECTION_STATS=1 in the service environment manually"
-        );
-    }
-    let bin = format!("\"{}\" serve", binary.display());
-
-    sc(&["create", SERVICE_NAME, "binPath=", &bin, "start=", "auto"])?;
-    sc(&["description", SERVICE_NAME, SERVICE_DESC])?;
-    sc(&[
-        "failure",
-        SERVICE_NAME,
-        "reset=",
-        "86400",
-        "actions=",
-        "restart/60000/restart/120000/restart/300000",
-    ])?;
-    sc(&["start", SERVICE_NAME])?;
-
-    // Windows services don't have a single file path we control.
-    Ok(PathBuf::from("Windows Service"))
-}
-
-#[cfg(target_os = "windows")]
-fn sc(args: &[&str]) -> Result<()> {
-    crate::command::run("sc.exe", args)
-}
-
+#[cfg(not(target_os = "windows"))]
 fn canonicalize(path: &PathBuf) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.clone())
 }
@@ -505,6 +487,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn test_service_file_path_does_not_panic() {
         let _ = service_file_path();

@@ -96,7 +96,7 @@ key.
 - On Unix it is written atomically with mode `0600`, owned by root. All other
   private state files (root and signing keys, policies) are written the same
   way. On Windows, where files inherit the permissions of their folder, the
-  daemon and `peerlan service install` restrict `%ProgramData%\peerlan\` to
+  daemon and `peerlan install` restrict `%ProgramData%\peerlan\` to
   SYSTEM and Administrators. By default every user can read folders under
   `%ProgramData%` and create new ones, so the daemon first checks that the
   folder and everything in it belong to SYSTEM or Administrators. Otherwise

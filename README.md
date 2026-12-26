@@ -88,6 +88,9 @@ On Linux, a binary outside the system directories (e.g. in `~/bin`) is copied to
 in place. To update it, run `uninstall` and `install` with the new binary's
 full path, e.g. `sudo ~/bin/peerlan install`.
 
+On Windows, use the [installer](doc/windows.md) instead of `peerlan install`. It
+also updates an installed version.
+
 If the install was not run through `sudo` from a user shell, grant the operator
 explicitly once:
 
@@ -339,6 +342,8 @@ trusted-network list as `peerlan network list`.
   node.
 - [DNS setup and troubleshooting](doc/dns-setup.md) — split DNS per platform,
   strict mode (`dns_upstreams`), manual Linux setup and cleanup.
+- [Windows installer](doc/windows.md) — building, updates, logs, signing and the
+  Microsoft Store.
 - [Security model](doc/security.md)
 - [Testing limitations](doc/testing-limitations.md)
 

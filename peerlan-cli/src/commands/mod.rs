@@ -4,6 +4,8 @@ pub mod operator;
 pub mod policy;
 pub mod serve;
 pub mod service;
+#[cfg(windows)]
+pub mod windows_service;
 
 use anyhow::{Context, Result, bail};
 use peerlan::control::{ControlRequest, ControlResponse};

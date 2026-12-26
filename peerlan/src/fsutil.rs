@@ -49,26 +49,6 @@ pub fn read_optional(path: &Path) -> Result<Option<String>> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn replaces_contents_with_owner_only_permissions() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("nested").join("secret");
-        write_private(&path, "old").unwrap();
-        write_private(&path, "new").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-    }
-}
-
 /// Owner SIDs allowed for the config folder and everything in it: SYSTEM,
 /// which runs the service, and Administrators, which owns what elevated
 /// administrators create.
@@ -193,4 +173,24 @@ fn wide(path: &Path) -> Vec<u16> {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replaces_contents_with_owner_only_permissions() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("nested").join("secret");
+        write_private(&path, "old").unwrap();
+        write_private(&path, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
 }

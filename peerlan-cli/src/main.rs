@@ -88,6 +88,25 @@ enum Command {
         command: NetworkCommand,
     },
 
+    /// Entry point of the Windows service; only the service manager can start it
+    #[cfg(windows)]
+    #[command(hide = true)]
+    Service {
+        /// SID of the user who gets operator access if nobody has it yet. The
+        /// installer passes the installing user.
+        #[arg(long, value_name = "SID")]
+        operator: Option<String>,
+    },
+
+    /// Let peers through the Windows firewall; the installer runs this
+    #[cfg(windows)]
+    #[command(hide = true)]
+    WindowsFirewall {
+        /// Remove the rule instead
+        #[arg(long)]
+        remove: bool,
+    },
+
     /// Install PeerLAN as a system service
     ///
     /// Registers PeerLAN with the platform service manager (launchd on macOS,
@@ -304,9 +323,20 @@ enum NetworkKeyGenerateCommand {
     },
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let cli = Cli::parse();
+    // The service manager starts the service on its own thread, which sets up
+    // its own runtime and logging.
+    #[cfg(windows)]
+    if let Some(Command::Service { operator }) = cli.command {
+        let config_dir = peerlan::config::config_dir(cli.config.as_deref());
+        return commands::windows_service::run(config_dir, operator);
+    }
+    run_cli(cli)
+}
+
+#[tokio::main]
+async fn run_cli(cli: Cli) -> Result<()> {
     if needs_root(&cli) {
         ensure_root();
     }
@@ -331,7 +361,17 @@ async fn main() -> Result<()> {
 async fn run(command: Command, config_dir: &Path) -> Result<()> {
     use commands::policy;
     match command {
-        Command::Serve => commands::serve::run(config_dir).await,
+        Command::Serve => {
+            commands::serve::run(config_dir, commands::serve::shutdown_signal()).await
+        }
+        #[cfg(windows)]
+        Command::Service { .. } => unreachable!("handled in main"),
+        #[cfg(windows)]
+        Command::WindowsFirewall { remove: true } => peerlan::service::remove_firewall_rule(),
+        #[cfg(windows)]
+        Command::WindowsFirewall { remove: false } => {
+            peerlan::service::add_firewall_rule(&std::env::current_exe()?)
+        }
         Command::Info => commands::info::run(config_dir).await,
         Command::RelayKey => {
             let state_dir = peerlan::config::state_dir(config_dir);
@@ -428,17 +468,23 @@ fn default_log_level() -> &'static str {
     }
 }
 
-/// Logs to stdout in tracing-subscriber's default format (with targets, no
-/// file/line or thread IDs). `RUST_LOG` replaces the default filter.
-fn init_logging() -> Result<()> {
+/// The default filter, which `RUST_LOG` replaces.
+fn log_filter() -> Result<tracing_subscriber::EnvFilter> {
     use tracing_subscriber::EnvFilter;
     let level = default_log_level();
-    let filter = EnvFilter::try_from_default_env().or_else(|_| {
+    Ok(EnvFilter::try_from_default_env().or_else(|_| {
         EnvFilter::try_new(format!(
             "peerlan={level},iroh_utils={level},netwatch={level}"
         ))
-    })?;
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    })?)
+}
+
+/// Logs to stdout in tracing-subscriber's default format (with targets, no
+/// file/line or thread IDs).
+fn init_logging() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(log_filter()?)
+        .init();
     Ok(())
 }
 

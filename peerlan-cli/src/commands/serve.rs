@@ -1,5 +1,5 @@
 //! `peerlan serve`: runs the node in the foreground until it fails or the
-//! process receives Ctrl-C or SIGTERM.
+//! process is told to stop.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -10,7 +10,8 @@ use peerlan::dns::{DnsUpstreams, MAGIC_DNS_IPV6};
 use peerlan::{VpnNode, dns_config};
 use tracing::{error, info, warn};
 
-pub async fn run(config_dir: &Path) -> Result<()> {
+/// `shutdown` completes when the node should stop and names the reason.
+pub async fn run(config_dir: &Path, shutdown: impl Future<Output = &'static str>) -> Result<()> {
     // Checked on every start: the folder may have been created or changed
     // after the installation.
     #[cfg(windows)]
@@ -39,7 +40,7 @@ pub async fn run(config_dir: &Path) -> Result<()> {
     );
     let result = tokio::select! {
         result = node.start(None) => result,
-        signal = shutdown_signal() => {
+        signal = shutdown => {
             info!("{signal} received, stopping");
             Ok(())
         }
@@ -98,7 +99,7 @@ async fn apply_dns(tun_name: &str, catch_all: bool, mut domains: Vec<String>) {
 }
 
 /// Completes on Ctrl-C or, on Unix, SIGTERM and names the signal.
-async fn shutdown_signal() -> &'static str {
+pub async fn shutdown_signal() -> &'static str {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};

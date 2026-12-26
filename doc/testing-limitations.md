@@ -17,6 +17,15 @@ ip -6 addr show <tun-interface>
 dig @200::53 server.mymesh.peerlan AAAA
 ```
 
+## Windows
+
+Wine can install, update and uninstall the MSI and start the service, but not
+run the node: it fails while listing the network adapters. Even past that point
+the installed `wintun.dll` couldn't work, because it loads a Windows kernel
+driver, which Wine can't run. Files that the service creates in Wine also don't
+belong to SYSTEM or Administrators, which the daemon refuses. Everything from
+the TUN device on needs a real Windows machine.
+
 ## What requires two nodes
 
 - Actual overlay packet flow between different EndpointIDs.

@@ -42,6 +42,40 @@ dns_upstreams:
 `base_resolver` is an IP-only resolver used to resolve the upstream hostnames.
 It defaults to Quad9/Google/Cloudflare.
 
+### Failover
+
+The first upstream in the list is preferred. The next one is asked as soon as
+one fails, or in addition when there is no answer within a second; the first
+answer wins. An upstream that failed or was overtaken is avoided for 20
+seconds (doubling up to about 5 minutes) and used only when the others fail,
+too. After that, a client's query re-tests it in the background. An error
+response such as SERVFAIL also moves on to the next upstream, but doesn't mark
+the server as failing.
+
+An upstream that rejects queries with an HTTP error, e.g. `403` or `429` when
+it limits the query rate, is avoided like a failed one, but its connection is
+kept and the query isn't retried. The rejection is logged at most once per
+minute.
+
+While no upstream is reachable, queries are held and retried for up to 6
+seconds, because after a wakeup the first queries arrive before the network is
+back. A network change drops all connections and health state and restarts the
+held queries at once.
+
+To save battery on mobile:
+
+- Nothing is sent without a client query: no health checks, no keepalives.
+  Connections are closed after 10 seconds without a query.
+- A working first upstream is the only one contacted.
+- Identical queries share one lookup. A burst of queries shares one connection
+  per DoH server, and at most four per DoT server.
+- Queries are held only at the start of an outage. Later ones fail at once, so
+  a device without a network isn't kept awake.
+
+The upstream hostnames are resolved once per day, and again when an upstream
+fails. If the base resolver doesn't answer, the last known addresses stay in
+use.
+
 ## Answer size and transport
 
 The resolver answers over UDP only. Each reply is written back into the TUN as
@@ -167,6 +201,9 @@ sudo peerlan --cleanup-dns
 
 Only trusted root domains are routed to PeerLAN. This is expected unless
 `dns_upstreams` (strict mode) is configured.
+
+In strict mode, look for `All DNS upstreams failed` in the log. The message
+lists why each upstream failed and is logged at most once per minute.
 
 ### A root domain exists but returns SERVFAIL
 

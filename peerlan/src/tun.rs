@@ -50,7 +50,7 @@ pub const DEFAULT_TUN_MTU: u16 = crate::packet::IPV6_MIN_MTU;
 /// (e.g. right after wakeup, while the network is still coming back) from
 /// piling up unbounded tasks.  Excess queries are dropped and retried by the
 /// client.
-const DNS_MAX_CONCURRENT_QUERIES: usize = 16;
+const DNS_MAX_CONCURRENT_QUERIES: usize = 64;
 
 /// Overload arrives in bursts and every shed query would otherwise log once,
 /// so the warning is limited to one per minute.

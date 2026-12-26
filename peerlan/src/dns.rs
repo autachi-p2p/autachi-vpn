@@ -15,8 +15,8 @@ use anyhow::{Context, Result};
 use hickory_proto::op::{Message, OpCode, ResponseCode};
 use hickory_proto::rr::{LowerName, RData, RecordType};
 use hickory_proto::serialize::binary::{BinEncodable, BinEncoder};
-use n0_future::FutureExt;
 use n0_future::boxed::BoxFuture;
+use n0_future::{FutureExt, FuturesUnordered, StreamExt};
 use std::collections::HashMap;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -24,8 +24,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UdpSocket;
-use tokio::sync::Notify;
-use tokio::time::timeout;
+use tokio::sync::{Notify, OnceCell, Semaphore, watch};
+use tokio::time::{Instant, timeout};
 use tracing::{debug, warn};
 
 /// The virtual IPv6 address PeerLAN's DNS server answers on.
@@ -49,42 +49,27 @@ pub const MAGIC_DNS_IPV6: Ipv6Addr = Ipv6Addr::new(0x0200, 0, 0, 0, 0, 0, 0, 0x5
 /// Private DNS (DoT/DoH) is honored.
 ///
 /// The config option `dns_upstreams` replaces that mechanism: it lists DoH /
-/// DoT servers which peerlan queries directly (no app-side proxy).  Entries are
-/// tried in order until one returns a usable answer.
+/// DoT servers which peerlan queries directly (no app-side proxy).
 ///
-/// # Negative caching
-///
-/// A transport failure marks the upstream *negative* for
-/// `NEGATIVE_CACHE_WINDOW`: lookups skip it and only use the known-working
-/// entries, so a dead server does not cost every query its timeout.  A DNS
-/// error response (SERVFAIL, REFUSED, ...) causes the next upstream to be
-/// tried but does not mark a working server negative, because the error may
-/// be query-specific; an already-negative server has its window extended.  Once
-/// a negative entry's window has passed, the next lookup re-tests it in
-/// parallel with the known-working entry and returns the first usable answer
-/// immediately; the other branches finish in the background and update the
-/// cache (recovered entries become working again, unreachable ones stay
-/// negative for another window).  Only one lookup performs that parallel
-/// re-test at a time — while it runs, other lookups use the known-working
-/// entries, or try all entries if none is known-working.
+/// Failover, connection reuse and the behavior during outages are described
+/// in doc/dns-setup.md ("Failover").
 pub struct DnsUpstreams {
     state: RwLock<UpstreamState>,
-    /// HTTP client for DoH forwarding, built lazily on first use and replaced
-    /// by [`reset_transport`] after a network change (the old client's pooled
-    /// connections are then dropped).
-    http: Mutex<Option<Arc<reqwest::Client>>>,
+    /// Bumped by [`Self::reset_transport`]. Results of exchanges that started
+    /// on the previous network are ignored, and held queries restart.
+    generation: watch::Sender<u64>,
+    timing: Timing,
+    /// DoH clients by origin, built on first use. One client per server, so
+    /// dropping a dead connection leaves the other servers' connections alone.
+    doh: Mutex<HashMap<String, Arc<DohServer>>>,
+    /// DoT connections by host and port.
+    dot: Mutex<HashMap<(String, u16), Arc<DotServer>>>,
     /// TLS configuration for DoT/DoH forwarding, built lazily on first use.
     tls: OnceLock<Arc<tokio_rustls::rustls::ClientConfig>>,
-    /// Reusable DoT connections, one per server.  A connection is taken out of
-    /// the cache for one exchange and put back afterwards, so it is never used
-    /// by two queries at once; concurrent queries (DNS is answered in spawned
-    /// tasks) simply open a second connection.
-    dot_conns: Mutex<Vec<DotConn>>,
     /// TTL-based cache of forwarded answers (bounded by [`MAX_CACHE_BYTES`]).
     cache: Mutex<DnsCache>,
-    /// How long a negative entry stays out of rotation before being re-tested
-    /// (in nanoseconds; atomic so the test-only setter needs no `&mut`).
-    negative_window_nanos: std::sync::atomic::AtomicU64,
+    /// Lookups being forwarded right now; identical queries share one.
+    in_flight: Mutex<HashMap<CacheKey, watch::Receiver<Option<LookupResult>>>>,
     /// The base resolver used to resolve the configured upstreams' hostnames,
     /// replacing the system resolver.  Set once at startup.
     base: OnceLock<Arc<BaseResolver>>,
@@ -99,43 +84,85 @@ pub struct DnsUpstreams {
     idle_task: OnceLock<()>,
 }
 
-/// The configured upstreams plus their negative-cache health state.
-#[derive(Default)]
-struct UpstreamState {
-    upstreams: Vec<DnsUpstream>,
-    /// When each upstream was last marked negative (`None` = healthy).  A
-    /// negative entry is skipped for [`DnsUpstreams::negative_window`], then
-    /// re-tested by a parallel probe.
-    negative_since: Vec<Option<SystemTime>>,
-    /// Whether a parallel re-test of expired negative entries is running.
-    /// While set, lookups use only the known-working entries.
-    probe_in_flight: bool,
+/// The answer of a finished lookup, `None` when no upstream was reachable.
+type LookupResult = Option<Arc<Vec<u8>>>;
+
+/// When to move on to the next upstream.
+#[derive(Clone, Copy)]
+struct Timing {
+    /// How long a lookup waits for an upstream before also asking the next.
+    hedge_delay: Duration,
+    /// How long an upstream is avoided after its first failure.
+    negative_window: Duration,
 }
 
-impl Default for DnsUpstreams {
+impl Default for Timing {
     fn default() -> Self {
         Self {
-            state: RwLock::new(UpstreamState::default()),
-            http: Mutex::new(None),
-            tls: OnceLock::new(),
-            dot_conns: Mutex::new(Vec::new()),
-            cache: Mutex::new(DnsCache::default()),
-            negative_window_nanos: std::sync::atomic::AtomicU64::new(
-                NEGATIVE_CACHE_WINDOW.as_nanos() as u64,
-            ),
-            base: OnceLock::new(),
-            last_used: Mutex::new(SystemTime::now()),
-            idle_notify: Notify::new(),
-            idle_task: OnceLock::new(),
+            hedge_delay: HEDGE_DELAY,
+            negative_window: NEGATIVE_CACHE_WINDOW,
         }
     }
 }
 
-/// A cached DNS-over-TLS connection for one server.
-struct DotConn {
-    hostname: String,
-    port: u16,
-    stream: Option<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>,
+/// The configured upstreams plus their health.
+#[derive(Default)]
+struct UpstreamState {
+    upstreams: Vec<DnsUpstream>,
+    /// The health of each upstream, by index.
+    health: Vec<Health>,
+    /// Whether a background re-test of negative entries is running.
+    probe_in_flight: bool,
+    /// Since when no upstream has been reachable.
+    outage_since: Option<SystemTime>,
+}
+
+#[derive(Default, Clone)]
+struct Health {
+    /// When the upstream last failed (`None` = working).
+    negative_since: Option<SystemTime>,
+    /// Consecutive failures; each one doubles the time until the re-test.
+    failures: u32,
+    /// Why it last failed, for the log.
+    last_error: String,
+}
+
+impl Health {
+    fn retest_due(&self, window: Duration) -> bool {
+        let window = window * (1 << self.failures.saturating_sub(1).min(MAX_WINDOW_DOUBLINGS));
+        self.negative_since
+            .and_then(|since| since.elapsed().ok())
+            .is_some_and(|elapsed| elapsed >= window)
+    }
+}
+
+/// The upstreams one lookup uses.
+struct LookupPlan {
+    generation: u64,
+    /// Working upstreams in configured order, then the negative ones as a
+    /// last resort.
+    order: Vec<DnsUpstream>,
+    /// Negative upstreams to re-test in the background. Non-empty only for
+    /// the lookup that claimed the probe slot.
+    probes: Vec<DnsUpstream>,
+}
+
+/// The connection to one DoH server.
+struct DohServer {
+    client: reqwest::Client,
+    /// Set once a request succeeded. Until then only one request runs, so a
+    /// burst of queries opens a single connection instead of one each.
+    connected: OnceCell<()>,
+}
+
+type DotStream = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
+
+/// The connections to one DoT server.
+struct DotServer {
+    /// Kept for reuse. A stream is taken out for the duration of an exchange.
+    idle: Mutex<Vec<DotStream>>,
+    /// Limits parallel connections, as each one serves one query at a time.
+    permits: Semaphore,
 }
 
 /// A reqwest DNS resolver for DoH requests.
@@ -146,24 +173,46 @@ struct DotConn {
 /// the magic resolver.  IP literals pass through unchanged.
 #[derive(Clone)]
 struct BaseDnsResolver {
-    upstreams: Arc<DnsUpstreams>,
+    base: Option<Arc<BaseResolver>>,
 }
 
 impl reqwest::dns::Resolve for BaseDnsResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let upstreams = self.upstreams.clone();
+        let base = self.base.clone();
         let host = name.as_str().to_string();
         Box::pin(async move {
-            let ip = upstreams.resolve_upstream_host(&host).await.ok_or_else(
-                || -> Box<dyn std::error::Error + Send + Sync> {
-                    Box::new(std::io::Error::other(format!(
-                        "base resolver could not resolve {host}"
-                    )))
-                },
-            )?;
-            let addrs: reqwest::dns::Addrs = Box::new(std::iter::once(SocketAddr::new(ip, 0)));
+            let ips = resolve_upstream_host(base.as_deref(), &host).await?;
+            let addrs: reqwest::dns::Addrs =
+                Box::new(ips.into_iter().map(|ip| SocketAddr::new(ip, 0)));
             Ok(addrs)
         })
+    }
+}
+
+/// Resolves an upstream hostname via the base resolver, never the system
+/// resolver.  IP literals are returned as they are.
+async fn resolve_upstream_host(
+    base: Option<&BaseResolver>,
+    host: &str,
+) -> std::io::Result<Vec<IpAddr>> {
+    if let Ok(ip) = host.parse() {
+        return Ok(vec![ip]);
+    }
+    let ips = match base {
+        Some(base) => base.resolve_host(host).await,
+        None => Vec::new(),
+    };
+    if ips.is_empty() {
+        return Err(std::io::Error::other(format!(
+            "base resolver could not resolve {host}"
+        )));
+    }
+    Ok(ips)
+}
+
+impl Default for DnsUpstreams {
+    fn default() -> Self {
+        Self::with_timing(Timing::default())
     }
 }
 
@@ -172,14 +221,31 @@ impl DnsUpstreams {
         Self::default()
     }
 
+    fn with_timing(timing: Timing) -> Self {
+        Self {
+            state: RwLock::default(),
+            generation: watch::Sender::new(0),
+            timing,
+            doh: Mutex::default(),
+            dot: Mutex::default(),
+            tls: OnceLock::new(),
+            cache: Mutex::default(),
+            in_flight: Mutex::default(),
+            base: OnceLock::new(),
+            last_used: Mutex::new(SystemTime::now()),
+            idle_notify: Notify::new(),
+            idle_task: OnceLock::new(),
+        }
+    }
+
     /// Replace the upstream set and reset all health state.  Entries are tried
     /// in order on failure.
     pub fn set(&self, servers: Vec<DnsUpstream>) {
         let n = servers.len();
         *self.state.write().expect("dns upstreams lock poisoned") = UpstreamState {
             upstreams: servers,
-            negative_since: vec![None; n],
-            probe_in_flight: false,
+            health: vec![Health::default(); n],
+            ..Default::default()
         };
     }
 
@@ -201,131 +267,186 @@ impl DnsUpstreams {
             .is_empty()
     }
 
-    /// Snapshot of the upstreams, their health and the probe flag for one
-    /// lookup.
-    fn snapshot(&self) -> (Vec<DnsUpstream>, Vec<Option<SystemTime>>, bool) {
-        let state = self.state.read().expect("dns upstreams lock poisoned");
-        (
-            state.upstreams.clone(),
-            state.negative_since.clone(),
-            state.probe_in_flight,
-        )
-    }
-
-    /// Marks an upstream healthy (`working`) or negative (cache window starts
-    /// now).  A no-op when the upstream is no longer configured.
-    fn mark_health(&self, upstream: &DnsUpstream, working: bool) {
+    /// Picks the upstreams for one lookup and claims the re-test of negative
+    /// entries that are due. Without a working upstream no re-test is needed:
+    /// the lookup itself tries every entry.
+    fn plan_lookup(&self) -> LookupPlan {
         let mut state = self.state.write().expect("dns upstreams lock poisoned");
-        if let Some(idx) = state.upstreams.iter().position(|u| u == upstream) {
-            state.negative_since[idx] = if working {
-                None
-            } else {
-                Some(SystemTime::now())
-            };
-        }
-    }
-
-    /// Extends the negative window of an upstream that was already negative
-    /// and just answered with a DNS error, so it is not re-probed on every
-    /// lookup.  A working upstream is left working: the error may be specific
-    /// to this query.
-    fn mark_error(&self, upstream: &DnsUpstream) {
-        let mut state = self.state.write().expect("dns upstreams lock poisoned");
-        if let Some(idx) = state.upstreams.iter().position(|u| u == upstream)
-            && state.negative_since[idx].is_some()
-        {
-            state.negative_since[idx] = Some(SystemTime::now());
-        }
-    }
-
-    /// Atomically claims the parallel re-test slot; returns `false` when a
-    /// re-test is already running (then the lookup must use the working
-    /// entries directly).
-    fn try_claim_probe(&self) -> bool {
-        let mut state = self.state.write().expect("dns upstreams lock poisoned");
-        if state.probe_in_flight {
-            return false;
-        }
-        state.probe_in_flight = true;
-        true
-    }
-
-    /// Releases the parallel re-test slot once all probe branches finished.
-    fn release_probe(&self) {
-        self.state
-            .write()
-            .expect("dns upstreams lock poisoned")
-            .probe_in_flight = false;
-    }
-
-    /// The current negative-cache window.
-    fn negative_window(&self) -> Duration {
-        use std::sync::atomic::Ordering;
-        Duration::from_nanos(self.negative_window_nanos.load(Ordering::Relaxed))
-    }
-
-    /// The shared DoH HTTP client (created on first use, replaced by
-    /// [`reset_transport`] so a network change drops the stale pooled
-    /// connections).  Hostname resolution goes through [`BaseDnsResolver`],
-    /// which resolves the DoH server's hostname via the base resolver (never
-    /// the system resolver) — so a catch-all desktop DNS cannot loop the
-    /// lookup back through the tunnel.
-    fn http_client(self: &Arc<Self>) -> Arc<reqwest::Client> {
-        let mut guard = self.http.lock().expect("dns http client lock poisoned");
-        if let Some(client) = guard.as_ref() {
-            return client.clone();
-        }
-        let mut tls = (*self.tls_config()).clone();
-        // Preconfigured TLS does not add ALPN itself; without h2 some DoH
-        // servers (e.g. Quad9) reject the HTTP/1.1 request with 505.
-        tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-        let resolver = BaseDnsResolver {
-            upstreams: self.clone(),
+        let select = |keep: &dyn Fn(&Health) -> bool| -> Vec<DnsUpstream> {
+            let entries = state.upstreams.iter().zip(&state.health);
+            entries
+                .filter(|(_, health)| keep(health))
+                .map(|(upstream, _)| upstream.clone())
+                .collect()
         };
-        let client = Arc::new(
-            reqwest::Client::builder()
-                .tls_backend_preconfigured(tls)
-                .dns_resolver(resolver)
-                // Idle pooled connections are closed after DNS_IDLE_TIMEOUT
-                // and HTTP/2 never pings idle connections, so no keepalive
-                // traffic keeps the radio busy in the background.
-                .pool_idle_timeout(DNS_IDLE_TIMEOUT)
-                .http2_keep_alive_while_idle(false)
-                .build()
-                .expect("failed to build DoH HTTP client"),
-        );
-        *guard = Some(client.clone());
-        client
+        let mut order = select(&|health| health.negative_since.is_none());
+        let probes = if order.is_empty() || state.probe_in_flight {
+            Vec::new()
+        } else {
+            select(&|health| health.retest_due(self.timing.negative_window))
+        };
+        order.extend(select(&|health| health.negative_since.is_some()));
+        state.probe_in_flight |= !probes.is_empty();
+        LookupPlan {
+            generation: *self.generation.borrow(),
+            order,
+            probes,
+        }
     }
 
-    /// Drops all cached transport state: the DoH client's pooled connections,
-    /// cached DoT streams and the upstream negative-health marks.
+    /// Updates an upstream's health after an exchange. Ignored when the
+    /// network changed since the lookup started at `generation`.
+    fn record(&self, generation: u64, upstream: &DnsUpstream, result: &ForwardResult) {
+        let mut state = self.state.write().expect("dns upstreams lock poisoned");
+        if *self.generation.borrow() != generation {
+            return;
+        }
+        let Some(idx) = state.upstreams.iter().position(|u| u == upstream) else {
+            return;
+        };
+        if !matches!(result, ForwardResult::Unreachable(_)) {
+            state.outage_since = None;
+        }
+        let health = &mut state.health[idx];
+        match result {
+            ForwardResult::Answer(_) => *health = Health::default(),
+            // The error may be specific to this query, so a working server
+            // stays working. A negative one waits for another window.
+            ForwardResult::Error(_) => {
+                if health.negative_since.is_some() {
+                    health.negative_since = Some(SystemTime::now());
+                }
+            }
+            ForwardResult::Rejected(reason) | ForwardResult::Unreachable(reason) => {
+                // A burst of failing queries counts as one failure.
+                if health.negative_since.is_none() || health.retest_due(self.timing.negative_window)
+                {
+                    health.negative_since = Some(SystemTime::now());
+                    health.failures = health.failures.saturating_add(1);
+                }
+                health.last_error.clone_from(reason);
+                drop(state);
+                // The connection to a server that rejects queries works.
+                if matches!(result, ForwardResult::Unreachable(_)) {
+                    self.disconnect(upstream);
+                }
+            }
+        }
+    }
+
+    /// Drops the connections to a failing server, which may be dead without
+    /// the OS having noticed, and has its address looked up again.
+    fn disconnect(&self, upstream: &DnsUpstream) {
+        match upstream {
+            DnsUpstream::Udp(_) => {}
+            DnsUpstream::DoT { hostname, port } => {
+                let mut dot = self.dot.lock().expect("dot lock poisoned");
+                dot.remove(&(hostname.clone(), *port));
+            }
+            DnsUpstream::DoH(url) => {
+                let mut doh = self.doh.lock().expect("doh lock poisoned");
+                doh.remove(&url.origin().ascii_serialization());
+            }
+        }
+        if let (Some(host), Some(base)) = (upstream.hostname(), self.base.get()) {
+            base.expire_host(host);
+        }
+    }
+
+    /// Releases the re-test slot, unless a network change already did.
+    fn release_probe(&self, generation: u64) {
+        let mut state = self.state.write().expect("dns upstreams lock poisoned");
+        if *self.generation.borrow() == generation {
+            state.probe_in_flight = false;
+        }
+    }
+
+    /// Whether a query that reached no upstream should be held and retried:
+    /// only at the start of an outage. Later queries fail at once, so a
+    /// device that stays offline is not kept awake.
+    fn hold_during_outage(&self) -> bool {
+        let mut state = self.state.write().expect("dns upstreams lock poisoned");
+        let since = *state.outage_since.get_or_insert_with(SystemTime::now);
+        since.elapsed().unwrap_or_default() < OUTAGE_HOLD
+    }
+
+    /// Why each negative upstream last failed, for the log.
+    fn failure_summary(&self) -> String {
+        let state = self.state.read().expect("dns upstreams lock poisoned");
+        let entries = state.upstreams.iter().zip(&state.health);
+        entries
+            .filter(|(_, health)| health.negative_since.is_some())
+            .map(|(upstream, health)| format!("{upstream}: {}", health.last_error))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    /// The connection to the DoH server at `url`, created on first use.
+    fn doh_server(&self, url: &url::Url) -> Arc<DohServer> {
+        let mut doh = self.doh.lock().expect("doh lock poisoned");
+        let server = doh
+            .entry(url.origin().ascii_serialization())
+            .or_insert_with(|| {
+                let mut tls = (*self.tls_config()).clone();
+                // Preconfigured TLS does not add ALPN itself; without h2 some
+                // DoH servers (e.g. Quad9) reject the HTTP/1.1 request with
+                // 505.
+                tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+                let client = reqwest::Client::builder()
+                    .tls_backend_preconfigured(tls)
+                    .dns_resolver(BaseDnsResolver {
+                        base: self.base.get().cloned(),
+                    })
+                    // Idle pooled connections are closed after
+                    // DNS_IDLE_TIMEOUT and HTTP/2 never pings idle
+                    // connections, so no keepalive traffic keeps the radio
+                    // busy in the background.
+                    .pool_idle_timeout(DNS_IDLE_TIMEOUT)
+                    .http2_keep_alive_while_idle(false)
+                    .build()
+                    .expect("failed to build DoH HTTP client");
+                Arc::new(DohServer {
+                    client,
+                    connected: OnceCell::new(),
+                })
+            });
+        server.clone()
+    }
+
+    /// The connections to the DoT server at `hostname:port`.
+    fn dot_server(&self, hostname: &str, port: u16) -> Arc<DotServer> {
+        let mut dot = self.dot.lock().expect("dot lock poisoned");
+        let server = dot.entry((hostname.to_string(), port)).or_insert_with(|| {
+            Arc::new(DotServer {
+                idle: Mutex::default(),
+                permits: Semaphore::new(MAX_DOT_CONNECTIONS),
+            })
+        });
+        server.clone()
+    }
+
+    /// Drops all connections and health state, and restarts held queries.
     ///
     /// Called on standby wakeup / network change (see
     /// [`crate::protocol::NetworkEvents::network_change`]): connections that
-    /// survived a sleep or a network switch are zombies — the peers closed
-    /// their side while the network was away — so the first query on them
-    /// would hang until the per-query timeout instead of reconnecting right
-    /// away.  Dropping them makes the next query start fresh, and clearing
-    /// the negative marks lets every upstream be re-tested on the new network
-    /// immediately.  The base resolver's transport is reset the same way.
-    /// The base resolver's 24h hostname cache is deliberately *not* cleared:
-    /// if the new network makes a DoH/DoT upstream fail, that failure already
-    /// clears the affected entry (see `Self::clear_base_host`).
+    /// survived a sleep or a network switch are zombies, and failures on the
+    /// old network say nothing about the new one.  The base resolver is reset
+    /// the same way, but keeps the resolved upstream addresses.
     pub fn reset_transport(&self) {
-        *self.http.lock().expect("dns http client lock poisoned") = None;
-        self.dot_conns
-            .lock()
-            .expect("dot conns lock poisoned")
-            .clear();
-        self.state
-            .write()
-            .expect("dns upstreams lock poisoned")
-            .negative_since
-            .fill(None);
         if let Some(base) = self.base.get() {
             base.upstreams.reset_transport();
         }
+        let mut state = self.state.write().expect("dns upstreams lock poisoned");
+        state.health.fill(Health::default());
+        state.probe_in_flight = false;
+        state.outage_since = None;
+        self.idle_disconnect();
+        self.in_flight
+            .lock()
+            .expect("dns in-flight lock poisoned")
+            .clear();
+        // Last, so restarted queries see the new state.
+        self.generation.send_modify(|generation| *generation += 1);
     }
 
     /// Records transport use and wakes the idle-disconnect task.  Called for
@@ -376,24 +497,11 @@ impl DnsUpstreams {
         }
     }
 
-    /// Disconnects the idle transport: drops the DoH client (closing its
-    /// pooled connections) and the cached DoT streams.  Health state is
-    /// preserved, so a healthy upstream stays healthy across idle disconnects.
+    /// Drops all DoH and DoT connections.  Health state is preserved, so a
+    /// healthy upstream stays healthy across idle disconnects.
     fn idle_disconnect(&self) {
-        *self.http.lock().expect("dns http client lock poisoned") = None;
-        self.dot_conns
-            .lock()
-            .expect("dot conns lock poisoned")
-            .clear();
-    }
-
-    /// Clears the base resolver's cached address for `host`, called when the
-    /// DoH/DoT upstream using it starts failing — a stale resolved address
-    /// can be the cause, so the next attempt re-resolves.
-    fn clear_base_host(&self, host: &str) {
-        if let Some(base) = self.base.get() {
-            base.clear_host(host);
-        }
+        self.doh.lock().expect("doh lock poisoned").clear();
+        self.dot.lock().expect("dot lock poisoned").clear();
     }
 
     /// The shared TLS configuration for DoH/DoT (created on first use).
@@ -417,60 +525,6 @@ impl DnsUpstreams {
     /// hostname-based upstream is used.
     pub fn set_base_resolver(&self, resolver: BaseResolver) {
         let _ = self.base.set(Arc::new(resolver));
-    }
-
-    /// Resolves an upstream hostname via the base resolver.  The base resolver
-    /// is IP-only, so it works safely at any time — including while the VPN is
-    /// up and the system DNS routes into the tunnel.  The system resolver is
-    /// never used.
-    ///
-    /// IP literals are returned as they are.
-    async fn resolve_upstream_host(&self, host: &str) -> Option<IpAddr> {
-        if let Ok(ip) = host.parse() {
-            return Some(ip);
-        }
-        let base = self.base.get()?;
-        base.resolve_host(host).await
-    }
-
-    /// Takes the cached connection for `hostname:port`, if any.
-    fn take_dot_conn(
-        &self,
-        hostname: &str,
-        port: u16,
-    ) -> Option<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
-        self.dot_conns
-            .lock()
-            .expect("dot conns lock poisoned")
-            .iter_mut()
-            .find(|c| c.hostname == hostname && c.port == port)
-            .and_then(|c| c.stream.take())
-    }
-
-    /// Returns a used connection for `hostname:port` to the cache.  `None`
-    /// clears the cache slot so the next query reconnects.
-    fn put_dot_conn(
-        &self,
-        hostname: &str,
-        port: u16,
-        stream: Option<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>,
-    ) {
-        let mut conns = self.dot_conns.lock().expect("dot conns lock poisoned");
-        match conns
-            .iter_mut()
-            .find(|c| c.hostname == hostname && c.port == port)
-        {
-            Some(c) => c.stream = stream,
-            None => {
-                if stream.is_some() {
-                    conns.push(DotConn {
-                        hostname: hostname.to_string(),
-                        port,
-                        stream,
-                    });
-                }
-            }
-        }
     }
 
     /// Looks up `query` in the answer cache.  On a hit the cached response is
@@ -706,6 +760,9 @@ pub fn parse_base_resolver_entry(spec: &str) -> Result<DnsUpstream, String> {
     Ok(upstream)
 }
 
+/// Resolved addresses and when they expire.
+type CachedAddrs = (Vec<IpAddr>, SystemTime);
+
 /// Our own DNS resolver used to resolve the `dns_upstreams` hostnames,
 /// replacing the system resolver.
 ///
@@ -713,23 +770,24 @@ pub fn parse_base_resolver_entry(spec: &str) -> Result<DnsUpstream, String> {
 /// [`parse_base_resolver_entry`]); resolving the configured upstream
 /// hostnames through them works at any time — even while the VPN is up and
 /// the system DNS routes into the tunnel — because the base servers never
-/// need the system resolver themselves.  Negative caching and fallback apply
-/// exactly as for the forwarding upstreams.
+/// need the system resolver themselves.  Failover works as for the forwarding
+/// upstreams.
 #[derive(Clone)]
 pub struct BaseResolver {
     upstreams: Arc<DnsUpstreams>,
-    /// Resolved upstream hostnames (→ address), cached for [`BASE_CACHE_TTL`]
-    /// regardless of the answer's TTL.  Entries survive network changes; a
-    /// failing DoH/DoT server clears its own hostname's entry (see
-    /// [`DnsUpstreams::clear_base_host`]) so the next attempt re-resolves.
+    /// Resolved upstream hostnames, cached for [`BASE_CACHE_TTL`] regardless
+    /// of the answer's TTL.  Expired addresses are kept as a fallback.
     /// Shared across clones (they resolve the same upstream hostnames).
-    cache: Arc<Mutex<HashMap<String, (IpAddr, SystemTime)>>>,
+    cache: Arc<Mutex<HashMap<String, CachedAddrs>>>,
 }
 
 impl BaseResolver {
     /// Creates a resolver over the given IP-only servers, tried in order.
     pub fn new(entries: Vec<DnsUpstream>) -> Self {
-        let upstreams = Arc::new(DnsUpstreams::new());
+        let upstreams = Arc::new(DnsUpstreams::with_timing(Timing {
+            hedge_delay: BASE_HEDGE_DELAY,
+            ..Timing::default()
+        }));
         upstreams.set(entries);
         Self {
             upstreams,
@@ -745,64 +803,59 @@ impl BaseResolver {
         self.upstreams.clone()
     }
 
-    /// Resolves `host` to an IPv4 or IPv6 address via the base servers.  An
-    /// A query is tried first, then AAAA.
+    /// Resolves `host` to its IPv4 and IPv6 addresses via the base servers;
+    /// empty when that fails.
     ///
     /// The result is cached for `BASE_CACHE_TTL`, ignoring the answer's
-    /// TTL: upstream hostnames change rarely, so re-resolving them on every
-    /// connection would keep the base connections busy for no benefit.  The
-    /// cache survives network changes and is only cleared when the DoH/DoT
-    /// server that uses the hostname starts failing.
+    /// TTL: upstream hostnames change rarely.  When the server at a cached
+    /// address fails, `expire_host` has it looked up again, but the
+    /// old addresses stay in use if the base servers don't answer in time.
     ///
-    /// Returns a boxed future: resolving goes through
-    /// `forward_to_upstream` again (on the base servers), which would
-    /// otherwise form an unboxed async-future cycle with the forwarding path
-    /// that calls back into this method.
-    pub fn resolve_host<'a>(
-        &'a self,
-        host: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<IpAddr>> + Send + 'a>> {
+    /// Returns a boxed future: resolving forwards a query again (on the base
+    /// servers), which would otherwise form an unboxed async-future cycle.
+    pub fn resolve_host(&self, host: &str) -> BoxFuture<Vec<IpAddr>> {
+        let this = self.clone();
+        let host = host.to_string();
         Box::pin(async move {
-            if let Some(ip) = self.cached_address(host) {
-                return Some(ip);
-            }
-            for qtype in [RecordType::A, RecordType::AAAA] {
-                let query = build_host_query(host, qtype)?;
-                if let Some(raw) = forward_to_upstream(&self.upstreams, &query).await
-                    && let Some(ip) = parse_host_answer(&raw, qtype)
-                {
-                    self.cache_address(host, ip);
-                    return Some(ip);
+            let cached = this.lock_cache().get(&host).cloned();
+            let stale = match cached {
+                Some((ips, expires)) if expires > SystemTime::now() => return ips,
+                Some((ips, _)) => ips,
+                None => Vec::new(),
+            };
+            let lookup = |qtype| {
+                let lookup = lookup_records(&this.upstreams, &host, qtype);
+                async move {
+                    timeout(BASE_LOOKUP_TIMEOUT, lookup)
+                        .await
+                        .unwrap_or_default()
                 }
+            };
+            let (v4, v6) = tokio::join!(lookup(RecordType::A), lookup(RecordType::AAAA));
+            let ips: Vec<IpAddr> = v4.iter().chain(&v6).filter_map(rdata_ip).collect();
+            let (ips, ttl) = if ips.is_empty() {
+                (stale, BASE_STALE_TTL)
+            } else {
+                (ips, BASE_CACHE_TTL)
+            };
+            if !ips.is_empty() {
+                let entry = (ips.clone(), SystemTime::now() + ttl);
+                this.lock_cache().insert(host, entry);
             }
-            None
+            ips
         })
     }
 
-    /// The cached address for `host`, if any (and not expired).
-    fn cached_address(&self, host: &str) -> Option<IpAddr> {
-        let now = SystemTime::now();
-        let cache = self.cache.lock().expect("base cache lock poisoned");
-        cache
-            .get(host)
-            .and_then(|(ip, expires)| (*expires > now).then_some(*ip))
+    /// Has `host` looked up again on its next use, called when the server at
+    /// the cached address fails.
+    fn expire_host(&self, host: &str) {
+        if let Some((_, expires)) = self.lock_cache().get_mut(host) {
+            *expires = SystemTime::UNIX_EPOCH;
+        }
     }
 
-    /// Stores `host → ip` for [`BASE_CACHE_TTL`].
-    fn cache_address(&self, host: &str, ip: IpAddr) {
-        self.cache
-            .lock()
-            .expect("base cache lock poisoned")
-            .insert(host.to_string(), (ip, SystemTime::now() + BASE_CACHE_TTL));
-    }
-
-    /// Clears the cached address for `host`, called when the DoH/DoT server
-    /// using it starts failing — a stale resolved address can be the cause.
-    pub(crate) fn clear_host(&self, host: &str) {
-        self.cache
-            .lock()
-            .expect("base cache lock poisoned")
-            .remove(host);
+    fn lock_cache(&self) -> std::sync::MutexGuard<'_, HashMap<String, CachedAddrs>> {
+        self.cache.lock().expect("base cache lock poisoned")
     }
 }
 
@@ -824,11 +877,6 @@ fn rdata_ip(data: &RData) -> Option<IpAddr> {
         RData::AAAA(ip) => Some(IpAddr::V6(ip.0)),
         _ => None,
     }
-}
-
-/// Extracts the first A/AAAA address of the given type from a raw DNS answer.
-fn parse_host_answer(raw: &[u8], qtype: RecordType) -> Option<IpAddr> {
-    parse_records(raw, qtype).iter().find_map(rdata_ip)
 }
 
 /// Parses all records of `qtype` from a raw DNS answer.
@@ -1020,11 +1068,14 @@ pub async fn handle_dns_payload_with_custom(
     // refuse them defensively.
     if !upstreams.is_empty() {
         debug!("Forwarding query outside trusted roots to upstream");
-        return match forward_to_upstream(upstreams, payload).await {
+        return match forward_or_hold(upstreams, payload).await {
             Some(answer) => Some(answer),
             None => {
                 if UPSTREAM_FAILURE_LOG.allow() {
-                    warn!("All DNS upstreams failed for {name}");
+                    warn!(
+                        "All DNS upstreams failed for {name}: {}",
+                        upstreams.failure_summary()
+                    );
                 }
                 response.metadata.response_code = ResponseCode::ServFail;
                 response.to_vec().ok()
@@ -1076,9 +1127,28 @@ const TUNNELED_FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
 /// While all upstreams are unreachable every lookup fails, so the aggregate
 /// warning is limited to one per minute.
 static UPSTREAM_FAILURE_LOG: RateLimit = RateLimit::new(Duration::from_secs(60));
-/// How long an upstream stays out of rotation after a failure before it is
-/// re-tested.
+/// A rate-limited upstream rejects every query, so log one per minute.
+static UPSTREAM_REJECT_LOG: RateLimit = RateLimit::new(Duration::from_secs(60));
+/// How long an upstream is avoided after its first failure before it is
+/// re-tested.  Doubles with each further failure.
 const NEGATIVE_CACHE_WINDOW: Duration = Duration::from_secs(20);
+/// Limits the doubling of [`NEGATIVE_CACHE_WINDOW`] (to about 5 minutes).
+const MAX_WINDOW_DOUBLINGS: u32 = 4;
+/// How long a lookup waits before it also asks the next upstream.  Long enough
+/// for a TLS handshake over a slow mobile link, so a healthy upstream does not
+/// cost a second connection.
+const HEDGE_DELAY: Duration = Duration::from_secs(1);
+/// [`HEDGE_DELAY`] for the base resolver.  Shorter, because its lookups are
+/// rare and have to fit into the timeout of the exchange that needs them.
+const BASE_HEDGE_DELAY: Duration = Duration::from_millis(500);
+/// How long queries are held while no upstream is reachable, e.g. until the
+/// network is back after a wakeup.
+const OUTAGE_HOLD: Duration = Duration::from_secs(6);
+/// Pause before a held query is retried; doubles up to [`MAX_RETRY_DELAY`].
+const MIN_RETRY_DELAY: Duration = Duration::from_millis(250);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(1);
+/// Parallel connections per DoT server.
+const MAX_DOT_CONNECTIONS: usize = 4;
 /// Maximum TTL for cached answers, so a misbehaving upstream cannot pin an
 /// entry in the cache forever.
 const MAX_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -1093,10 +1163,13 @@ const DNS_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a base resolver result is cached, regardless of the answer's TTL.
 /// Upstream hostnames change rarely, so re-resolving them on every connection
-/// would keep the base connections busy for no benefit.  Entries survive
-/// network changes; they are cleared only when the DoH/DoT server that uses
-/// the hostname starts failing (a stale resolved address can be the cause).
+/// would keep the base connections busy for no benefit.
 const BASE_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long an expired address is used again when it cannot be looked up.
+const BASE_STALE_TTL: Duration = Duration::from_secs(5 * 60);
+/// Limit for looking up an upstream hostname, so that enough of
+/// [`TUNNELED_FORWARD_TIMEOUT`] is left to use the address.
+const BASE_LOOKUP_TIMEOUT: Duration = Duration::from_millis(2500);
 
 /// A TTL-based cache of forwarded DNS answers.
 ///
@@ -1159,34 +1232,79 @@ fn response_ttl(response: &[u8]) -> Option<Duration> {
     Some(Duration::from_secs(ttl as u64))
 }
 
-/// Forward a raw DNS query to the configured upstreams and return the first
-/// raw answer.
+/// Forwards a client's query like [`forward_to_upstream`], but holds it for up
+/// to [`OUTAGE_HOLD`] while no upstream is reachable: after a wakeup the first
+/// queries arrive seconds before the network is back.  A network change
+/// restarts the query, as its exchanges would hang on the old network.
+async fn forward_or_hold(upstreams: &Arc<DnsUpstreams>, query: &[u8]) -> Option<Vec<u8>> {
+    let started = Instant::now();
+    let mut network = upstreams.generation.subscribe();
+    let mut delay = MIN_RETRY_DELAY;
+    loop {
+        tokio::select! {
+            answer = forward_to_upstream(upstreams, query) => {
+                if answer.is_some()
+                    || !upstreams.hold_during_outage()
+                    || started.elapsed() + delay > OUTAGE_HOLD
+                {
+                    return answer;
+                }
+            }
+            Ok(()) = network.changed(), if started.elapsed() < OUTAGE_HOLD => {
+                delay = MIN_RETRY_DELAY;
+                continue;
+            }
+        }
+        tokio::select! {
+            () = tokio::time::sleep(delay) => delay = (delay * 2).min(MAX_RETRY_DELAY),
+            Ok(()) = network.changed() => delay = MIN_RETRY_DELAY,
+        }
+    }
+}
+
+/// Answers a raw DNS query from the cache or the configured upstreams.
 ///
-/// Cached answers are served within their TTL (see [`DnsUpstreams::cache_get`]
-/// / [`DnsUpstreams::cache_put`]).  Negative entries (failed within
-/// [`NEGATIVE_CACHE_WINDOW`]) are skipped, so a dead server does not cost every
-/// query its timeout.  Once an entry's window has passed, the next lookup
-/// re-tests it in parallel with the known-working entry (see
-/// [`DnsUpstreams::parallel_probe`]) and returns the first answer immediately;
-/// only one lookup runs that re-test at a time.
-///
-/// A response with a DNS error rcode (SERVFAIL, REFUSED, ...) is not a final
-/// answer: the next upstream is tried, because the error can be specific to
-/// that server's recursion or policy.  A working server stays in rotation; an
-/// upstream that is already negative has its window extended so it is not
-/// re-probed on every lookup.  If every upstream fails, an upstream error
-/// response is returned to the client.
-///
+/// Identical queries share one lookup.  It runs in its own task, so it
+/// completes and updates cache and health even if the caller gives up.
 async fn forward_to_upstream(upstreams: &Arc<DnsUpstreams>, query: &[u8]) -> Option<Vec<u8>> {
     if let Some(answer) = upstreams.cache_get(query) {
         return Some(answer);
     }
-    let answer = forward_to_upstream_uncached(upstreams, query).await;
-    if let Some(answer) = &answer {
-        upstreams.cache_put(query, answer);
-        return Some(answer.clone());
+    let mut lookup = join_lookup(upstreams, cache_key(query)?, query);
+    let result = lookup.wait_for(Option::is_some).await.ok()?.clone();
+    let mut answer = result.flatten()?.to_vec();
+    // The lookup may have been started by a query with another id.
+    answer[..2].copy_from_slice(&query[..2]);
+    Some(answer)
+}
+
+/// Joins the running lookup for `key` or starts one.
+fn join_lookup(
+    upstreams: &Arc<DnsUpstreams>,
+    key: CacheKey,
+    query: &[u8],
+) -> watch::Receiver<Option<LookupResult>> {
+    let mut in_flight = upstreams
+        .in_flight
+        .lock()
+        .expect("dns in-flight lock poisoned");
+    // Finished lookups have closed their channel.
+    in_flight.retain(|_, lookup| lookup.has_changed().is_ok());
+    if let Some(lookup) = in_flight.get(&key) {
+        return lookup.clone();
     }
-    answer
+    let (tx, rx) = watch::channel(None);
+    in_flight.insert(key, rx.clone());
+    let upstreams = upstreams.clone();
+    let query = query.to_vec();
+    tokio::spawn(async move {
+        let answer = forward_uncached(&upstreams, &query).await;
+        if let Some(answer) = &answer {
+            upstreams.cache_put(&query, answer);
+        }
+        let _ = tx.send(Some(answer.map(Arc::new)));
+    });
+    rx
 }
 
 /// The outcome of forwarding a query to one upstream.
@@ -1197,22 +1315,23 @@ enum ForwardResult {
     /// still answer successfully, so this is not final; the response is kept
     /// in case every upstream fails.
     Error(Vec<u8>),
-    /// The exchange itself failed (timeout, connect error, no response).
-    Unreachable,
+    /// The server is reachable but doesn't want to answer (an HTTP error, e.g.
+    /// because of rate limiting), with the reason.
+    Rejected(String),
+    /// The exchange itself failed (timeout, connect error, no response), with
+    /// the reason.
+    Unreachable(String),
 }
 
 impl ForwardResult {
-    fn from_response(response: Option<Vec<u8>>) -> Self {
-        let Some(response) = response else {
-            return Self::Unreachable;
-        };
+    fn from_response(response: Vec<u8>) -> Self {
         match response_rcode(&response) {
             // NOERROR and NXDOMAIN are definitive answers.
             Some(0 | 3) => Self::Answer(response),
             // SERVFAIL, REFUSED and other server-side errors mean another
             // upstream may still resolve the query.
             Some(_) => Self::Error(response),
-            None => Self::Unreachable,
+            None => Self::Unreachable("invalid response".into()),
         }
     }
 }
@@ -1228,159 +1347,107 @@ fn response_rcode(response: &[u8]) -> Option<u8> {
     Some(response[3] & 0x0f)
 }
 
-async fn forward_to_upstream_uncached(
-    upstreams: &Arc<DnsUpstreams>,
-    query: &[u8],
-) -> Option<Vec<u8>> {
+/// Asks the upstreams in order until one gives a usable answer.
+///
+/// The next upstream is asked as soon as one fails, or in addition when none
+/// has answered within the hedge delay; the first answer wins.  When all fail,
+/// an upstream's error response is returned if there was one.
+async fn forward_uncached(upstreams: &Arc<DnsUpstreams>, query: &[u8]) -> Option<Vec<u8>> {
     // Record transport use and make sure the idle-disconnect task is running
     // (it sleeps while no connections exist, so an idle VPN has no timer).
     upstreams.ensure_idle_task();
     upstreams.touch_used();
 
-    let (list, negative_since, probe_in_flight) = upstreams.snapshot();
-    let now = SystemTime::now();
-
-    // Negative entries whose cache window has passed are due for a parallel
-    // re-test alongside the first known-working entry.
-    let expired: Vec<usize> = negative_since
-        .iter()
-        .enumerate()
-        .filter_map(|(i, since)| {
-            let passed = since
-                .and_then(|t| now.duration_since(t).ok())
-                .is_some_and(|d| d >= upstreams.negative_window());
-            passed.then_some(i)
-        })
-        .collect();
-    if !expired.is_empty() && !probe_in_flight && upstreams.try_claim_probe() {
-        return upstreams
-            .parallel_probe(list, negative_since, expired, query.to_vec())
-            .await;
+    let LookupPlan {
+        generation,
+        order,
+        probes,
+    } = upstreams.plan_lookup();
+    if !probes.is_empty() {
+        tokio::spawn(probe(upstreams.clone(), generation, probes, query.to_vec()));
     }
 
-    // Normal path: ordered fallback over the known-working entries; a failed
-    // entry becomes negative for the cache window.  When nothing is known to
-    // be working (e.g. right after a total outage, or while a parallel re-test
-    // is running), every entry is tried in order so a recovery is picked up
-    // without waiting for the re-test.  A DNS error response also falls
-    // through to the next entry: a working server stays in rotation (the
-    // error may be specific to this query), while an already-negative one has
-    // its window extended so it is not re-probed on every lookup.
-    let working: Vec<usize> = negative_since
-        .iter()
-        .enumerate()
-        .filter_map(|(i, s)| s.is_none().then_some(i))
-        .collect();
-    let candidates = if working.is_empty() {
-        (0..list.len()).collect()
-    } else {
-        working
+    let exchange = |i: usize| {
+        let upstream = &order[i];
+        async move { (i, forward_via(upstreams, upstream, query).await) }
     };
-
+    let mut running = FuturesUnordered::new();
+    let mut unanswered = Vec::new();
     let mut error_response = None;
-    for i in candidates {
-        let upstream = &list[i];
-        match forward_via(upstreams, upstream, query).await {
-            ForwardResult::Answer(answer) => {
-                upstreams.mark_health(upstream, true);
-                return Some(answer);
-            }
-            ForwardResult::Error(response) => {
-                debug!("DNS upstream {upstream:?} returned an error, trying next");
-                upstreams.mark_error(upstream);
-                error_response.get_or_insert(response);
-            }
-            ForwardResult::Unreachable => {
-                debug!("DNS upstream {upstream:?} failed, trying next");
-                upstreams.mark_health(upstream, false);
-            }
+    let mut next = 0;
+    loop {
+        if next < order.len() {
+            running.push(exchange(next));
+            unanswered.push(next);
+            next += 1;
+        } else if running.is_empty() {
+            return error_response;
         }
-    }
-    error_response
-}
-
-impl DnsUpstreams {
-    /// Re-tests expired negative entries in parallel with the first
-    /// known-working entry (if any): the first usable answer is returned to
-    /// the caller immediately, while the remaining branches finish in the
-    /// background and update the negative cache — a recovered entry becomes
-    /// working again, an unreachable one stays negative for another window.
-    /// An error response does not count as recovery, but is returned to the
-    /// caller if no branch produces an answer.  The probe slot is released
-    /// once all branches have finished.
-    async fn parallel_probe(
-        self: &Arc<Self>,
-        list: Vec<DnsUpstream>,
-        negative_since: Vec<Option<SystemTime>>,
-        expired: Vec<usize>,
-        query: Vec<u8>,
-    ) -> Option<Vec<u8>> {
-        // Candidates: the expired negative entries plus the first
-        // known-working entry (deduplicated).
-        let mut candidates: Vec<DnsUpstream> = expired.iter().map(|&i| list[i].clone()).collect();
-        if let Some(working) = negative_since
-            .iter()
-            .position(|s| s.is_none())
-            .map(|i| list[i].clone())
-            && !candidates.contains(&working)
-        {
-            candidates.push(working);
-        }
-        // Each branch forwards the query and updates its own health; results
-        // are collected by a background task that forwards the first answer
-        // to the caller and releases the probe slot when all branches are
-        // done.
-        let (first_tx, first_rx) = tokio::sync::oneshot::channel();
-        let (result_tx, mut result_rx) = tokio::sync::mpsc::unbounded_channel();
-        for upstream in candidates {
-            let this = self.clone();
-            let result_tx = result_tx.clone();
-            let query = query.clone();
-            tokio::spawn(async move {
-                let result = forward_via(&this, &upstream, &query).await;
-                match &result {
-                    ForwardResult::Answer(_) => this.mark_health(&upstream, true),
-                    ForwardResult::Unreachable => this.mark_health(&upstream, false),
-                    // The server is reachable but failed this query.  A working
-                    // server stays working; an already-negative one has its
-                    // window extended so it is not re-probed on every lookup.
-                    ForwardResult::Error(_) => this.mark_error(&upstream),
-                }
-                let _ = result_tx.send(result);
-            });
-        }
-        drop(result_tx);
-
-        let probe = self.clone();
-        tokio::spawn(async move {
-            // Forward the first usable answer to the caller immediately, then
-            // keep draining so every branch's health update lands and the
-            // probe slot is only released once all branches are done.
-            let mut first_tx = Some(first_tx);
-            let mut error_response = None;
-            while let Some(result) = result_rx.recv().await {
-                match result {
-                    ForwardResult::Answer(answer) => {
-                        if let Some(tx) = first_tx.take() {
-                            let _ = tx.send(Some(answer));
-                        }
+        // Wait until another upstream has to be asked.
+        let hedge = tokio::time::sleep(upstreams.timing.hedge_delay);
+        tokio::pin!(hedge);
+        loop {
+            let (i, result) = tokio::select! {
+                Some(finished) = running.next() => finished,
+                () = &mut hedge, if next < order.len() => break,
+            };
+            unanswered.retain(|&other| other != i);
+            upstreams.record(generation, &order[i], &result);
+            match result {
+                ForwardResult::Answer(answer) => {
+                    // Avoid the servers that were overtaken despite their
+                    // head start, so the next lookup doesn't wait for them.
+                    for &slow in unanswered.iter().filter(|&&other| other < i) {
+                        let result = ForwardResult::Unreachable("slower than the next".into());
+                        upstreams.record(generation, &order[slow], &result);
                     }
-                    ForwardResult::Error(response) => {
+                    return Some(answer);
+                }
+                ForwardResult::Error(response) => {
+                    error_response.get_or_insert(response);
+                }
+                // Not an outage, so the query must not be held and retried.
+                ForwardResult::Rejected(_) => {
+                    if let Some(response) = servfail(query) {
                         error_response.get_or_insert(response);
                     }
-                    ForwardResult::Unreachable => {}
                 }
+                ForwardResult::Unreachable(_) => {}
             }
-            if let Some(tx) = first_tx.take() {
-                // Nothing recovered; pass an upstream error through if there
-                // was one, otherwise the caller answers SERVFAIL.
-                let _ = tx.send(error_response);
+            if next < order.len() || running.is_empty() {
+                break;
             }
-            probe.release_probe();
-        });
-
-        first_rx.await.ok().flatten()
+        }
     }
+}
+
+/// A SERVFAIL response to `query`.
+fn servfail(query: &[u8]) -> Option<Vec<u8>> {
+    let query = Message::from_vec(query).ok()?;
+    let mut response = Message::response(query.metadata.id, OpCode::Query);
+    response.metadata.response_code = ResponseCode::ServFail;
+    response.queries = query.queries;
+    response.to_vec().ok()
+}
+
+/// Re-tests negative upstreams with a client's query, without delaying the
+/// client.  Tied to a query so that an idle device sends nothing.
+async fn probe(
+    upstreams: Arc<DnsUpstreams>,
+    generation: u64,
+    probes: Vec<DnsUpstream>,
+    query: Vec<u8>,
+) {
+    let mut running: FuturesUnordered<_> = probes
+        .iter()
+        .map(|upstream| async {
+            let result = forward_via(&upstreams, upstream, &query).await;
+            upstreams.record(generation, upstream, &result);
+        })
+        .collect();
+    while running.next().await.is_some() {}
+    drop(running);
+    upstreams.release_probe(generation);
 }
 
 /// Forward a raw DNS query over a single upstream.
@@ -1400,32 +1467,30 @@ async fn forward_via(
             forward_doh(upstreams, url, query).boxed(),
         ),
     };
-    let answer = match timeout(limit, forward).await {
-        Ok(Ok(answer)) => {
-            debug!("DNS upstream {upstream} answered {} bytes", answer.len());
-            Some(answer)
-        }
-        Ok(Err(e)) => {
-            debug!("DNS forward to {upstream} failed: {e:#}");
-            None
-        }
-        Err(_) => {
-            debug!("DNS forward to {upstream} timed out");
-            None
-        }
+    let result = match timeout(limit, forward).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(e)) => ForwardResult::Unreachable(format!("{e:#}")),
+        Err(_) => ForwardResult::Unreachable("timed out".into()),
     };
-    if answer.is_none()
-        && let Some(host) = upstream.hostname()
-    {
-        // The server started failing: a stale base-resolved address can be
-        // the cause, so drop it and re-resolve on the next attempt.
-        upstreams.clear_base_host(host);
+    match &result {
+        ForwardResult::Answer(answer) => {
+            debug!("DNS upstream {upstream} answered {} bytes", answer.len());
+        }
+        ForwardResult::Error(_) => debug!("DNS upstream {upstream} returned an error"),
+        ForwardResult::Rejected(reason) => {
+            if UPSTREAM_REJECT_LOG.allow() {
+                warn!("DNS upstream {upstream} rejected a query: {reason}");
+            }
+        }
+        ForwardResult::Unreachable(reason) => {
+            debug!("DNS forward to {upstream} failed: {reason}");
+        }
     }
-    ForwardResult::from_response(answer)
+    result
 }
 
 /// Forward a raw DNS query over classic UDP.
-async fn forward_udp(upstream: SocketAddr, query: &[u8]) -> Result<Vec<u8>> {
+async fn forward_udp(upstream: SocketAddr, query: &[u8]) -> Result<ForwardResult> {
     let bind = match upstream {
         SocketAddr::V4(_) => "0.0.0.0:0",
         SocketAddr::V6(_) => "[::]:0",
@@ -1436,37 +1501,45 @@ async fn forward_udp(upstream: SocketAddr, query: &[u8]) -> Result<Vec<u8>> {
     let mut buf = vec![0u8; 4096];
     let n = socket.recv(&mut buf).await.context("recv")?;
     buf.truncate(n);
-    Ok(buf)
+    Ok(ForwardResult::from_response(buf))
 }
 
-/// Forward a raw DNS query over DNS-over-TLS (RFC 7858): message framed by a
-/// two-byte length prefix.  The TLS connection is reused across queries (it is
-/// taken out of the cache for the duration of one exchange); a dead connection
-/// is dropped and the next query reconnects.
+/// Forward a raw DNS query over DNS-over-TLS (RFC 7858).  The connection is
+/// reused across queries.
 async fn forward_dot(
     upstreams: &Arc<DnsUpstreams>,
     hostname: &str,
     port: u16,
     query: &[u8],
-) -> Result<Vec<u8>> {
-    let mut stream = match upstreams.take_dot_conn(hostname, port) {
-        Some(stream) => stream,
-        None => {
-            // Hostnames are resolved via the base resolver (never the system
-            // resolver — a catch-all desktop DNS must not route this lookup
-            // back through the tunnel).
-            let ip = upstreams
-                .resolve_upstream_host(hostname)
-                .await
-                .context("could not resolve the server")?;
-            let tcp = tokio::net::TcpStream::connect(SocketAddr::new(ip, port)).await?;
-            let connector = tokio_rustls::TlsConnector::from(upstreams.tls_config());
-            let server_name =
-                tokio_rustls::rustls::pki_types::ServerName::try_from(hostname.to_string())?;
-            connector.connect(server_name, tcp).await?
-        }
-    };
+) -> Result<ForwardResult> {
+    let server = upstreams.dot_server(hostname, port);
+    let _permit = server.permits.acquire().await?;
+    let keep = |stream| server.idle.lock().expect("dot lock poisoned").push(stream);
 
+    let reused = server.idle.lock().expect("dot lock poisoned").pop();
+    if let Some(mut stream) = reused {
+        // Servers close idle connections at any time, which says nothing about
+        // their health: reconnect in that case.
+        if let Ok(answer) = dot_exchange(&mut stream, query).await {
+            keep(stream);
+            return Ok(ForwardResult::from_response(answer));
+        }
+    }
+
+    let base = upstreams.base.get().map(Arc::as_ref);
+    let ips = resolve_upstream_host(base, hostname).await?;
+    let addrs: Vec<SocketAddr> = ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
+    let tcp = tokio::net::TcpStream::connect(&addrs[..]).await?;
+    let connector = tokio_rustls::TlsConnector::from(upstreams.tls_config());
+    let server_name = tokio_rustls::rustls::pki_types::ServerName::try_from(hostname.to_string())?;
+    let mut stream = connector.connect(server_name, tcp).await?;
+    let answer = dot_exchange(&mut stream, query).await?;
+    keep(stream);
+    Ok(ForwardResult::from_response(answer))
+}
+
+/// Sends one query and reads its answer, each framed by a two-byte length.
+async fn dot_exchange(stream: &mut DotStream, query: &[u8]) -> Result<Vec<u8>> {
     let len = u16::try_from(query.len())?;
     stream.write_all(&len.to_be_bytes()).await?;
     stream.write_all(query).await?;
@@ -1476,35 +1549,50 @@ async fn forward_dot(
     stream.read_exact(&mut len_buf).await?;
     let mut answer = vec![0u8; u16::from_be_bytes(len_buf) as usize];
     stream.read_exact(&mut answer).await?;
-
-    // A healthy connection is cached for the next query; on any failure
-    // above the stream is dropped so the next query reconnects.
-    upstreams.put_dot_conn(hostname, port, Some(stream));
     Ok(answer)
 }
 
-/// Forward a raw DNS query over DNS-over-HTTPS (RFC 8484): a POST with the
-/// raw query as `application/dns-message` body, the answer returned verbatim
-/// so EDNS(0)/DNSSEC records survive.
+/// Forward a raw DNS query over DNS-over-HTTPS (RFC 8484).
 async fn forward_doh(
     upstreams: &Arc<DnsUpstreams>,
     url: &url::Url,
     query: &[u8],
-) -> Result<Vec<u8>> {
-    let response = upstreams
-        .http_client()
+) -> Result<ForwardResult> {
+    let server = upstreams.doh_server(url);
+    let mut answer = None;
+    server
+        .connected
+        .get_or_try_init(|| async {
+            answer = Some(doh_exchange(&server.client, url, query).await?);
+            anyhow::Ok(())
+        })
+        .await?;
+    match answer {
+        Some(answer) => Ok(answer),
+        None => doh_exchange(&server.client, url, query).await,
+    }
+}
+
+/// Sends one query as a POST with an `application/dns-message` body.  The
+/// answer is returned verbatim so EDNS(0)/DNSSEC records survive.
+async fn doh_exchange(
+    client: &reqwest::Client,
+    url: &url::Url,
+    query: &[u8],
+) -> Result<ForwardResult> {
+    let response = client
         .post(url.clone())
         .header("Content-Type", "application/dns-message")
         .header("Accept", "application/dns-message")
         .body(query.to_vec())
         .send()
         .await?;
-    anyhow::ensure!(
-        response.status().is_success(),
-        "returned {}",
-        response.status()
-    );
-    Ok(response.bytes().await?.to_vec())
+    if !response.status().is_success() {
+        let reason = format!("returned {}", response.status());
+        return Ok(ForwardResult::Rejected(reason));
+    }
+    let answer = response.bytes().await?.to_vec();
+    Ok(ForwardResult::from_response(answer))
 }
 
 #[cfg(test)]
@@ -1609,18 +1697,338 @@ mod tests {
         assert_eq!(ttl, Duration::from_secs(30));
     }
 
-    #[test]
-    fn parse_host_answer_extracts_addresses() {
-        let mut msg = Message::new(0, MessageType::Response, OpCode::Query);
-        msg.answers.push(Record::from_rdata(
-            Name::from_ascii("example.com.").unwrap(),
-            60,
-            RData::A("192.0.2.9".parse().unwrap()),
-        ));
-        let raw = msg.to_vec().unwrap();
-        assert_eq!(
-            parse_host_answer(&raw, RecordType::A),
-            Some(IpAddr::V4("192.0.2.9".parse().unwrap()))
+    /// What a [`FakeServer`] does with a query.
+    #[derive(Clone, Copy, Debug)]
+    enum Reply {
+        Ok,
+        ServFail,
+        Silent,
+    }
+
+    /// A local UDP DNS server that counts its queries.
+    struct FakeServer {
+        upstream: DnsUpstream,
+        reply: Arc<Mutex<Reply>>,
+        queries: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl FakeServer {
+        async fn start(reply: Reply) -> Self {
+            Self::start_at("127.0.0.1:0".parse().unwrap(), reply).await
+        }
+
+        async fn start_at(addr: SocketAddr, reply: Reply) -> Self {
+            let socket = UdpSocket::bind(addr).await.unwrap();
+            let server = Self {
+                upstream: DnsUpstream::Udp(socket.local_addr().unwrap()),
+                reply: Arc::new(Mutex::new(reply)),
+                queries: Arc::default(),
+            };
+            let (reply, queries) = (server.reply.clone(), server.queries.clone());
+            tokio::spawn(async move {
+                let mut buf = [0; 1500];
+                while let Ok((n, from)) = socket.recv_from(&mut buf).await {
+                    queries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let reply = *reply.lock().unwrap();
+                    let query = Message::from_vec(&buf[..n]).unwrap();
+                    let mut msg = Message::response(query.metadata.id, OpCode::Query);
+                    msg.metadata.response_code = match reply {
+                        Reply::Ok => ResponseCode::NoError,
+                        Reply::ServFail => ResponseCode::ServFail,
+                        Reply::Silent => continue,
+                    };
+                    msg.add_query(query.queries[0].clone());
+                    // Lets concurrent queries overlap.
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    socket.send_to(&msg.to_vec().unwrap(), from).await.unwrap();
+                }
+            });
+            server
+        }
+
+        fn set(&self, reply: Reply) {
+            *self.reply.lock().unwrap() = reply;
+        }
+
+        fn take_queries(&self) -> usize {
+            self.queries.swap(0, std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    const TEST_TIMING: Timing = Timing {
+        hedge_delay: Duration::from_millis(200),
+        negative_window: Duration::from_millis(600),
+    };
+
+    fn upstreams(servers: &[&FakeServer]) -> Arc<DnsUpstreams> {
+        let upstreams = Arc::new(DnsUpstreams::with_timing(TEST_TIMING));
+        upstreams.set(servers.iter().map(|s| s.upstream.clone()).collect());
+        upstreams
+    }
+
+    /// The rcode a client gets for `name`, `None` if every upstream failed.
+    async fn ask(upstreams: &Arc<DnsUpstreams>, name: &str) -> Option<u8> {
+        let raw = forward_or_hold(upstreams, &query(name, HickoryRecordType::A)).await?;
+        response_rcode(&raw)
+    }
+
+    #[tokio::test]
+    async fn failover_asks_only_the_servers_it_needs() {
+        use Reply::{Ok, ServFail, Silent};
+        // (replies, rcode, queries for the first lookup, for the second)
+        let cases = [
+            ([Ok, Ok, Ok], 0, [1, 0, 0], [1, 0, 0]),
+            ([Silent, Ok, Ok], 0, [1, 1, 0], [0, 1, 0]),
+            ([Silent, Silent, Ok], 0, [1, 1, 1], [0, 0, 1]),
+            ([ServFail, Ok, Ok], 0, [1, 1, 0], [1, 1, 0]),
+            ([ServFail; 3], 2, [1; 3], [1; 3]),
+        ];
+        for (replies, rcode, first, second) in cases {
+            let mut servers = Vec::new();
+            for reply in replies {
+                servers.push(FakeServer::start(reply).await);
+            }
+            let upstreams = upstreams(&servers.iter().collect::<Vec<_>>());
+            for (name, expected) in [("a.example.", first), ("b.example.", second)] {
+                let result = ask(&upstreams, name).await;
+                assert_eq!(result, Some(rcode), "{replies:?} {name}");
+                let queries: Vec<_> = servers.iter().map(FakeServer::take_queries).collect();
+                assert_eq!(queries, expected, "{replies:?} {name}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn avoided_server_is_the_last_resort() {
+        let (a, b) = tokio::join!(
+            FakeServer::start(Reply::Silent),
+            FakeServer::start(Reply::Ok)
         );
+        let upstreams = upstreams(&[&a, &b]);
+        assert_eq!(ask(&upstreams, "a.example.").await, Some(0));
+        a.set(Reply::Ok);
+        b.set(Reply::Silent);
+        let started = Instant::now();
+        assert_eq!(ask(&upstreams, "b.example.").await, Some(0));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn avoided_server_is_retested_without_delaying_queries() {
+        let (a, b) = tokio::join!(
+            FakeServer::start(Reply::Silent),
+            FakeServer::start(Reply::Ok)
+        );
+        let upstreams = upstreams(&[&a, &b]);
+        assert_eq!(ask(&upstreams, "a.example.").await, Some(0));
+        a.take_queries();
+        tokio::time::sleep(TEST_TIMING.negative_window).await;
+        a.set(Reply::Ok);
+        assert_eq!(ask(&upstreams, "b.example.").await, Some(0));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(a.take_queries(), 1, "re-tested");
+        b.take_queries();
+        assert_eq!(ask(&upstreams, "c.example.").await, Some(0));
+        assert_eq!((a.take_queries(), b.take_queries()), (1, 0), "preferred");
+    }
+
+    #[test]
+    fn failures_back_off_once_per_window() {
+        let upstreams = DnsUpstreams::new();
+        let server = DnsUpstream::parse("192.0.2.1").unwrap();
+        upstreams.set(vec![server.clone()]);
+        let failures = || upstreams.state.read().unwrap().health[0].failures;
+        let failed = ForwardResult::Unreachable(String::new());
+        for _ in 0..5 {
+            upstreams.record(0, &server, &failed);
+        }
+        assert_eq!(failures(), 1, "burst");
+        let past = SystemTime::now() - NEGATIVE_CACHE_WINDOW;
+        upstreams.state.write().unwrap().health[0].negative_since = Some(past);
+        upstreams.record(0, &server, &failed);
+        assert_eq!(failures(), 2, "failed re-test");
+        upstreams.reset_transport();
+        upstreams.record(0, &server, &failed);
+        assert_eq!(failures(), 0, "failure on the old network");
+    }
+
+    #[tokio::test]
+    async fn queries_are_held_only_at_the_start_of_an_outage() {
+        let addr = {
+            let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            socket.local_addr().unwrap()
+        };
+        let upstreams = Arc::new(DnsUpstreams::new());
+        upstreams.set(vec![DnsUpstream::Udp(addr)]);
+        let (answer, server) = tokio::join!(ask(&upstreams, "a.example."), async {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            FakeServer::start_at(addr, Reply::Ok).await
+        });
+        assert_eq!(answer, Some(0), "held until the server is back");
+        assert_eq!(server.take_queries(), 1);
+
+        let dead = DnsUpstream::Udp("127.0.0.1:1".parse().unwrap());
+        upstreams.set(vec![dead]);
+        upstreams.state.write().unwrap().outage_since = Some(SystemTime::now() - OUTAGE_HOLD);
+        let started = Instant::now();
+        assert_eq!(ask(&upstreams, "b.example.").await, None);
+        assert!(started.elapsed() < Duration::from_millis(200), "not held");
+    }
+
+    #[tokio::test]
+    async fn network_change_restarts_a_stuck_query() {
+        let server = FakeServer::start(Reply::Silent).await;
+        let upstreams = upstreams(&[&server]);
+        let started = Instant::now();
+        let (answer, ()) = tokio::join!(ask(&upstreams, "a.example."), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            server.set(Reply::Ok);
+            upstreams.reset_transport();
+        });
+        assert_eq!(answer, Some(0));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn identical_queries_share_one_lookup() {
+        let server = FakeServer::start(Reply::Ok).await;
+        let upstreams = upstreams(&[&server]);
+        let ask = |id: u16| {
+            let mut raw = query("a.example.", HickoryRecordType::A);
+            raw[..2].copy_from_slice(&id.to_be_bytes());
+            let upstreams = &upstreams;
+            async move { forward_or_hold(upstreams, &raw).await.unwrap() }
+        };
+        let (a, b, c) = tokio::join!(ask(1), ask(2), ask(3));
+        for (id, raw) in [(1, a), (2, b), (3, c)] {
+            assert_eq!(Message::from_vec(&raw).unwrap().metadata.id, id);
+        }
+        assert_eq!(server.take_queries(), 1);
+    }
+
+    #[tokio::test]
+    async fn expired_upstream_address_is_a_fallback() {
+        let dead = DnsUpstream::Udp("127.0.0.1:1".parse().unwrap());
+        let base = BaseResolver::new(vec![dead]);
+        let ip: IpAddr = "192.0.2.9".parse().unwrap();
+        let expires = SystemTime::now() + BASE_CACHE_TTL;
+        base.lock_cache()
+            .insert("dns.example".into(), (vec![ip], expires));
+        base.expire_host("dns.example");
+        assert_eq!(base.resolve_host("dns.example").await, [ip]);
+        assert!(base.resolve_host("other.example").await.is_empty());
+    }
+
+    /// A local TLS server that counts its connections. DoT queries get an
+    /// empty answer, DoH ones a `403 Forbidden`.
+    struct TlsServer {
+        addr: SocketAddr,
+        connections: Arc<std::sync::atomic::AtomicUsize>,
+        /// Whether the connections opened so far stay open but dead, like
+        /// after a NAT lost its state (`true`), or get closed (`false`).
+        stop: watch::Sender<bool>,
+    }
+
+    impl TlsServer {
+        async fn start(doh: bool) -> Self {
+            let (_, config) = iroh_relay::server::testing::self_signed_tls_certs_and_config();
+            let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let server = Self {
+                addr: listener.local_addr().unwrap(),
+                connections: Arc::default(),
+                stop: watch::Sender::new(false),
+            };
+            let (count, stop) = (server.connections.clone(), server.stop.clone());
+            tokio::spawn(async move {
+                while let Ok((tcp, _)) = listener.accept().await {
+                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let mut stop = stop.subscribe();
+                    let acceptor = acceptor.clone();
+                    tokio::spawn(async move {
+                        let mut stream = acceptor.accept(tcp).await?;
+                        tokio::select! {
+                            result = Self::serve(&mut stream, doh) => result,
+                            _ = stop.changed() => {
+                                if *stop.borrow() {
+                                    std::future::pending::<()>().await;
+                                }
+                                Ok(())
+                            }
+                        }
+                    });
+                }
+            });
+            server
+        }
+
+        async fn serve(
+            stream: &mut tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+            doh: bool,
+        ) -> std::io::Result<()> {
+            loop {
+                if doh {
+                    let mut buf = [0; 4096];
+                    if stream.read(&mut buf).await? == 0 {
+                        return Ok(());
+                    }
+                    let reply = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+                    stream.write_all(reply).await?;
+                } else {
+                    let mut query = vec![0; stream.read_u16().await?.into()];
+                    stream.read_exact(&mut query).await?;
+                    query[2] |= 0x80;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    stream.write_u16(query.len() as u16).await?;
+                    stream.write_all(&query).await?;
+                }
+                stream.flush().await?;
+            }
+        }
+
+        fn upstreams(&self, spec: &str) -> Arc<DnsUpstreams> {
+            let upstreams = Arc::new(DnsUpstreams::new());
+            let spec = spec.replace("ADDR", &self.addr.to_string());
+            upstreams.set(vec![DnsUpstream::parse(&spec).unwrap()]);
+            let tls = iroh::tls::CaTlsConfig::insecure_skip_verify()
+                .client_config(iroh::tls::default_provider())
+                .unwrap();
+            upstreams.tls.set(Arc::new(tls)).unwrap();
+            upstreams
+        }
+
+        fn take_connections(&self) -> usize {
+            self.connections
+                .swap(0, std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[tokio::test]
+    async fn dot_connections_are_reused_and_replaced() {
+        let server = TlsServer::start(false).await;
+        let upstreams = server.upstreams("tls://ADDR");
+        let names: Vec<_> = (0..20).map(|i| format!("{i}.example.")).collect();
+        let burst: FuturesUnordered<_> = names.iter().map(|name| ask(&upstreams, name)).collect();
+        let answers: Vec<_> = burst.collect().await;
+        assert_eq!(answers, [Some(0); 20]);
+        assert_eq!(server.take_connections(), MAX_DOT_CONNECTIONS, "burst");
+
+        for (case, dead) in [("closed", false), ("dead", true)] {
+            server.stop.send(dead).unwrap();
+            assert_eq!(ask(&upstreams, case).await, Some(0), "{case}");
+            assert_eq!(server.take_connections(), 1, "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rejected_queries_are_not_retried() {
+        let server = TlsServer::start(true).await;
+        let upstreams = server.upstreams("https://ADDR");
+        let started = Instant::now();
+        for name in ["a.example.", "b.example."] {
+            assert_eq!(ask(&upstreams, name).await, Some(2), "{name}");
+        }
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(server.take_connections(), 1);
     }
 }

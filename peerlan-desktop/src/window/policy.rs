@@ -40,7 +40,7 @@ pub fn edit_relays(ui: &mut Ui, config: &mut NetworkConfig) {
     if let Some(index) = removed {
         config.relay_sets.remove(index);
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui.button("Add relays").clicked() {
             config.relay_sets.push(NetworkRelaySet {
                 relays: vec![new_relay()],

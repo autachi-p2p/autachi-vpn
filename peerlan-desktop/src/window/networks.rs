@@ -12,7 +12,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
         ui.label(app.service.summary());
         return;
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if theme::primary_button(ui, "Join network") {
             app.join = Some(join::JoinDialog::default());
         }
@@ -38,7 +38,7 @@ fn network_card(ui: &mut Ui, app: &mut App, zone: &ZoneInfo) {
     if !zone.valid_now {
         ui.colored_label(ui.visuals().error_fg_color, "The root key has expired");
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui.button("Manage").clicked() {
             network::load(app, zone.domain.clone());
         }

@@ -68,7 +68,7 @@ impl Document for FirewallConfig {
 fn edit_ports(ui: &mut Ui, OneOrMany(ports): &mut OneOrMany) {
     let mut all = matches!(ports.as_slice(), [port] if port.trim().eq_ignore_ascii_case("all"));
     let was_all = all;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 24.0;
         theme::radio(ui, &mut all, true, "All ports");
         theme::radio(ui, &mut all, false, "Only these");
@@ -83,7 +83,7 @@ fn edit_ports(ui: &mut Ui, OneOrMany(ports): &mut OneOrMany) {
         let mut removed = None;
         for (index, spec) in ports.iter_mut().enumerate() {
             ui.push_id(index, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     edit_port(ui, spec);
                     if theme::text_button(ui, "Remove") {
                         removed = Some(index);

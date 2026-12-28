@@ -101,7 +101,7 @@ impl CreateForm {
             }
         });
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if theme::primary_button(ui, "Create") {
                 self.submit(app);
             }

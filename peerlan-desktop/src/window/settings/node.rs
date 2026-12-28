@@ -52,7 +52,7 @@ fn edit_dns(config: &mut VpnConfig, ui: &mut Ui) {
         "Without any, this device uses its normal DNS for everything except your networks. With servers, it sends all DNS queries to them, in this order. https:// and tls:// are encrypted, a plain IP address isn't.",
     );
     edit_servers(ui, "servers", &mut config.dns_upstreams);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (name, url) in DNS_SERVERS {
             let is_new = !config.dns_upstreams.iter().any(|server| server == url);
             if is_new && ui.button(format!("Add {name}")).clicked() {
@@ -82,7 +82,7 @@ fn edit_connections(config: &mut VpnConfig, ui: &mut Ui) {
         &mut config.mdns,
         "Find members in the local network (mDNS)",
     );
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label("Largest packet size (MTU)");
         // IPv6 needs at least 1280.
         ui.add(DragValue::new(&mut config.mtu).range(1280..=u16::MAX));
@@ -97,7 +97,7 @@ fn edit_connections(config: &mut VpnConfig, ui: &mut Ui) {
         },
     );
     if let Some(port) = enabled {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Port on the Internet router");
             port_field(ui, &mut port.external);
             ui.label("Port on this device");
@@ -122,7 +122,7 @@ fn edit_relay(config: &mut VpnConfig, ui: &mut Ui, app: &mut App) {
         },
     );
     if let Some(relay) = relay {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("UDP port, reachable from the Internet");
             port_field(ui, &mut relay.port);
             if ui.button("Copy relay key").clicked() {
@@ -141,7 +141,7 @@ fn edit_relay(config: &mut VpnConfig, ui: &mut Ui, app: &mut App) {
         },
     );
     if let Some(proxy) = proxy {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("UDP port on 127.0.0.1");
             port_field(ui, &mut proxy.port);
         });

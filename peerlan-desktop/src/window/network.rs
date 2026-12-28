@@ -161,7 +161,7 @@ impl NetworkPage {
             );
         }
         let mut deliver: Option<fn(&mut App, String, &str)> = None;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if theme::primary_button(ui, "Save invite") {
                 deliver = Some(save_invite);
             }
@@ -284,7 +284,7 @@ impl NetworkPage {
         let mut cancelled = false;
         let modal = theme::dialog(ctx, "Renew signing key", |ui| {
             ui.label("This creates a new signing key. Other devices that manage this network need it too: export it here and add it there.");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 theme::radio(ui, &mut renewal.expires, true, "Valid for this many days:");
                 let days = DragValue::new(&mut renewal.days).range(1..=36500);
                 ui.add_enabled(renewal.expires, days);
@@ -529,7 +529,7 @@ impl Editor {
     }
 
     fn buttons(&mut self, ui: &mut Ui, app: &mut App) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(self.has_changes(), |ui| {
                 if theme::primary_button(ui, "Save") {
                     self.save(app);
@@ -671,7 +671,7 @@ fn edit_record(ui: &mut Ui, record: &mut DnsRecord) {
             [record.weight, record.port] = [None; 2];
             return;
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             optional_number(ui, "Preference", &mut record.preference, is_mx);
             optional_number(ui, "Priority", &mut record.priority, is_srv);
             optional_number(ui, "Weight", &mut record.weight, is_srv);

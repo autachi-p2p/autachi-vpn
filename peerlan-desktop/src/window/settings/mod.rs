@@ -108,7 +108,7 @@ impl<T: Document> Section<T> {
     }
 
     fn buttons(&mut self, ui: &mut Ui, app: &mut App) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(self.has_changes(), |ui| {
                 if theme::primary_button(ui, "Save") {
                     self.save(app);

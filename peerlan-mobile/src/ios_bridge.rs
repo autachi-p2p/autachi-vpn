@@ -178,3 +178,17 @@ pub extern "C" fn vpn_bridge_dns_remove(
             .map_err(|error| error.to_string()),
     )
 }
+
+/// Reads, checks and writes the settings documents for the app's forms, see the
+/// settings module.  Works while the tunnel runs, too.  The caller owns the
+/// returned string.
+#[unsafe(no_mangle)]
+pub extern "C" fn vpn_bridge_settings_request(
+    config_dir: *const c_char,
+    request: *const c_char,
+) -> *mut c_char {
+    let (Some(dir), Some(request)) = (cstr_to_string(config_dir), cstr_to_string(request)) else {
+        return json_response(Err("missing config dir or request".into()));
+    };
+    into_buffer(&crate::settings::respond(Path::new(&dir), &request))
+}

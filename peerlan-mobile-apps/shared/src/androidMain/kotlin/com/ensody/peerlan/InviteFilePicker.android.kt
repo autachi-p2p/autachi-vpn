@@ -25,7 +25,7 @@ public actual fun rememberInviteFilePicker(
                         .openInputStream(uri)
                         ?.bufferedReader()
                         ?.use { it.readText() }
-                        ?: error("could not open the selected file")
+                        ?: error("no access")
                 }
                 onPicked(text)
             } catch (t: Throwable) {

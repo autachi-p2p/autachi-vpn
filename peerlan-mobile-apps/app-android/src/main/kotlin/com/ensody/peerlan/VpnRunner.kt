@@ -15,15 +15,10 @@ import uniffi.peerlan_mobile.VpnException
 class VpnRunnerImpl(configDir: String) : VpnRunner {
     private val node: Node = Node(configDir)
 
-    override suspend fun start(
-        endpointConfigYaml: String,
-        firewallYaml: String,
-        routesYaml: String,
-        tunFd: Int,
-    ) {
+    override suspend fun start(documents: SettingsDocuments, tunFd: Int) {
         withContext(dispatchers.io) {
             try {
-                node.start(endpointConfigYaml, firewallYaml, routesYaml, tunFd)
+                node.start(documents.endpoint, documents.firewall, documents.routes, tunFd)
             } catch (e: VpnException) {
                 throw VpnStartException(e.message ?: e.toString())
             }
@@ -80,6 +75,9 @@ class VpnRunnerImpl(configDir: String) : VpnRunner {
         node.routedRanges(routesYaml).map { it.toCommon() }
 
     override fun dnsEntries(): List<String> = node.dnsEntries()
+
+    override suspend fun settingsRequest(request: String): String =
+        withContext(dispatchers.io) { node.settingsRequest(request) }
 
     override suspend fun listNetworks(): List<NetworkInfo> = withContext(dispatchers.io) {
         try {

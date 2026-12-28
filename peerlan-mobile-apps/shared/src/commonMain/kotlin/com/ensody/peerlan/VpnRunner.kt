@@ -22,9 +22,7 @@ public data class RoutedRange(
  * Controls the platform's PeerLAN core (Rust).
  *
  * A single runner exists per process (it owns the tokio runtime behind the
- * FFI).  The config is handed to [start] as a plain YAML string, so the UI
- * layer is free to model and serialize whatever config representation it wants
- * on top; nothing about the config format leaks into the Kotlin API.
+ * FFI).  Only the core knows the format of the settings, see [Settings].
  *
  * The platform binding (Android: UniFFI over JNA; iOS: the PacketTunnelProvider
  * extension via the UniFFI Swift bindings) lives in the app module; this
@@ -34,19 +32,14 @@ public interface VpnRunner {
     /**
      * Build the node around the given TUN fd and run it in the background.
      *
-     * @param endpointConfigYaml discovery, relays, DNS upstreams, MTU and port settings.
-     * @param firewallYaml the firewall document.
-     * @param routesYaml the routing document.
      * @param tunFd the OS-created tunnel descriptor, detached and owned by the
      *   core from here on.
      * @throws VpnStartException when a document is invalid or startup fails.
      */
-    public suspend fun start(
-        endpointConfigYaml: String,
-        firewallYaml: String,
-        routesYaml: String,
-        tunFd: Int,
-    )
+    public suspend fun start(documents: SettingsDocuments, tunFd: Int)
+
+    /** Lets the core read, check or write settings, see [readSettings]. */
+    public suspend fun settingsRequest(request: String): String
 
     /**
      * Stop the node: the tunnel fd is closed and relay sessions are shut

@@ -1,5 +1,7 @@
 package com.ensody.peerlan
 
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CPointer
 import kotlinx.coroutines.CoroutineScope
@@ -30,8 +32,6 @@ import platform.NetworkExtension.NEVPNStatusConnected
 import platform.NetworkExtension.NEVPNStatusConnecting
 import platform.NetworkExtension.NEVPNStatusDidChangeNotification
 import platform.NetworkExtension.NEVPNStatusReasserting
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /**
  * The App Group shared by the app and the `PacketTunnelProvider` extension, so
@@ -59,23 +59,18 @@ private object VpnPrefs {
 
     private val defaults: NSUserDefaults = NSUserDefaults(suiteName = APP_GROUP)
 
-    // The initial editors are empty; the core's defaults apply.
-    const val DEFAULT_CONFIG = ""
-
-    fun endpointConfig(): String =
-        defaults.stringForKey(KEY_ENDPOINT_CONFIG) ?: DEFAULT_CONFIG
-
-    fun firewallConfig(): String =
-        defaults.stringForKey(KEY_FIREWALL_CONFIG) ?: DEFAULT_CONFIG
-
-    fun routesConfig(): String =
-        defaults.stringForKey(KEY_ROUTES_CONFIG) ?: DEFAULT_CONFIG
-
-    fun setConfig(endpointConfig: String, firewallConfig: String, routesConfig: String) {
-        defaults.setObject(endpointConfig, forKey = KEY_ENDPOINT_CONFIG)
-        defaults.setObject(firewallConfig, forKey = KEY_FIREWALL_CONFIG)
-        defaults.setObject(routesConfig, forKey = KEY_ROUTES_CONFIG)
-    }
+    // With an empty document, the core's defaults apply.
+    var documents: SettingsDocuments
+        get() = SettingsDocuments(
+            endpoint = defaults.stringForKey(KEY_ENDPOINT_CONFIG).orEmpty(),
+            firewall = defaults.stringForKey(KEY_FIREWALL_CONFIG).orEmpty(),
+            routes = defaults.stringForKey(KEY_ROUTES_CONFIG).orEmpty(),
+        )
+        set(value) {
+            defaults.setObject(value.endpoint, forKey = KEY_ENDPOINT_CONFIG)
+            defaults.setObject(value.firewall, forKey = KEY_FIREWALL_CONFIG)
+            defaults.setObject(value.routes, forKey = KEY_ROUTES_CONFIG)
+        }
 }
 
 /**
@@ -101,12 +96,8 @@ internal object IosVpnController : VpnController {
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 16)
     override val errors: SharedFlow<String> = _errors.asSharedFlow()
 
-    private val _endpointConfig = MutableStateFlow("")
-    override val endpointConfig: StateFlow<String> = _endpointConfig.asStateFlow()
-    private val _firewallConfig = MutableStateFlow("")
-    override val firewallConfig: StateFlow<String> = _firewallConfig.asStateFlow()
-    private val _routesConfig = MutableStateFlow("")
-    override val routesConfig: StateFlow<String> = _routesConfig.asStateFlow()
+    private val _documents = MutableStateFlow(VpnPrefs.documents)
+    override val documents: StateFlow<SettingsDocuments> = _documents.asStateFlow()
 
     /** The VPN manager we last touched; used to filter status notifications. */
     private var currentManager: NETunnelProviderManager? = null
@@ -119,9 +110,6 @@ internal object IosVpnController : VpnController {
             ?.let { "$it/vpn" }
 
     init {
-        _endpointConfig.value = VpnPrefs.endpointConfig()
-        _firewallConfig.value = VpnPrefs.firewallConfig()
-        _routesConfig.value = VpnPrefs.routesConfig()
         // Mirror the system VPN state: the tunnel may have been started by a
         // previous app session, and status changes arrive via this
         // notification whenever the app is running.
@@ -202,7 +190,7 @@ internal object IosVpnController : VpnController {
 
     override suspend fun refreshNetwork(root: String): NetworkRefreshResult {
         if (!isTunnelConnected()) {
-            throw VpnNetworkException("start the tunnel to refresh networks")
+            throw VpnNetworkException("Start the VPN to refresh networks")
         }
         val response = providerRequest(networkRequest("refresh", root = root))
         return response.networkSync()
@@ -226,8 +214,9 @@ internal object IosVpnController : VpnController {
      * must go through it while the tunnel is up.
      */
     private suspend fun providerRequest(request: String): NetworkResponse {
+        val noAnswer = "The VPN doesn't answer"
         val session = currentManager?.connection as? NETunnelProviderSession
-            ?: throw VpnNetworkException("VPN session unavailable")
+            ?: throw VpnNetworkException(noAnswer)
         val response = withTimeout(IMPORT_TIMEOUT_MILLIS) {
             suspendCancellableCoroutine<NSData?> { cont ->
                 try {
@@ -238,14 +227,14 @@ internal object IosVpnController : VpnController {
                     )
                     if (!sent && cont.isActive) {
                         cont.resumeWithException(
-                            VpnNetworkException("could not reach the tunnel"),
+                            VpnNetworkException(noAnswer),
                         )
                     }
                 } catch (t: Throwable) {
                     if (cont.isActive) cont.resumeWithException(t)
                 }
             }
-        } ?: throw VpnNetworkException("the tunnel returned no response")
+        } ?: throw VpnNetworkException(noAnswer)
         return parseNetworkResponse(response.toUtf8String())
     }
 
@@ -272,11 +261,7 @@ internal object IosVpnController : VpnController {
             val manager = currentManager ?: loadAllManagers().firstOrNull()
                 ?: NETunnelProviderManager()
             currentManager = manager
-            manager.protocolConfiguration = newProtocol(
-                _endpointConfig.value,
-                _firewallConfig.value,
-                _routesConfig.value,
-            )
+            manager.protocolConfiguration = newProtocol(_documents.value)
             manager.localizedDescription = "PeerLAN"
             manager.enabled = true
             // iOS apps can't start at boot. With this rule, iOS itself brings
@@ -306,15 +291,16 @@ internal object IosVpnController : VpnController {
         (manager.connection as? NETunnelProviderSession)?.stopVPNTunnel()
     }
 
-    override suspend fun saveConfig(
-        endpointConfig: String,
-        firewallConfig: String,
-        routesConfig: String,
-    ) = withContext(Dispatchers.Main) {
-        VpnPrefs.setConfig(endpointConfig, firewallConfig, routesConfig)
-        _endpointConfig.value = endpointConfig
-        _firewallConfig.value = firewallConfig
-        _routesConfig.value = routesConfig
+    override suspend fun settingsRequest(request: String): String {
+        val dir = configDir() ?: throw VpnNetworkException("App Group container unavailable")
+        return withContext(Dispatchers.Default) {
+            withBridgeString(peerlanBridge.vpn_bridge_settings_request(dir, request)) { it }
+        }
+    }
+
+    override suspend fun saveDocuments(documents: SettingsDocuments) = withContext(Dispatchers.Main) {
+        VpnPrefs.documents = documents
+        _documents.value = documents
         if (_isRunning.value || _isStarting.value) {
             // Restart the tunnel so the new config takes effect; the
             // extension reads the config from the providerConfiguration on
@@ -324,18 +310,14 @@ internal object IosVpnController : VpnController {
         }
     }
 
-    /** A fresh tunnel protocol carrying the three documents for the extension. */
-    private fun newProtocol(
-        endpointConfig: String,
-        firewallConfig: String,
-        routesConfig: String,
-    ) = NETunnelProviderProtocol().apply {
+    /** A fresh tunnel protocol carrying the settings for the extension. */
+    private fun newProtocol(documents: SettingsDocuments) = NETunnelProviderProtocol().apply {
         providerBundleIdentifier = PROVIDER_BUNDLE_ID
         serverAddress = SERVER_ADDRESS
         providerConfiguration = mapOf(
-            "endpoint_config" to endpointConfig,
-            "firewall" to firewallConfig,
-            "routes" to routesConfig,
+            "endpoint_config" to documents.endpoint,
+            "firewall" to documents.firewall,
+            "routes" to documents.routes,
         )
         disconnectOnSleep = false
     }
@@ -348,26 +330,26 @@ internal object IosVpnController : VpnController {
         }
 
     /** Returns whether saving succeeded; failures are already reported. */
-    private suspend fun saveManager(manager: NETunnelProviderManager): Boolean =
-        suspendCancellableCoroutine { cont ->
-            manager.saveToPreferencesWithCompletionHandler { error ->
-                if (error != null) {
-                    reportError("VPN configuration could not be saved: $error")
-                }
-                cont.resume(error == null)
-            }
+    private suspend fun saveManager(manager: NETunnelProviderManager): Boolean {
+        val error = suspendCancellableCoroutine { cont ->
+            manager.saveToPreferencesWithCompletionHandler { cont.resume(it) }
         }
+        if (error != null) {
+            reportError("The VPN configuration couldn't be saved: ${error.localizedDescription}")
+        }
+        return error == null
+    }
 
     private suspend fun startTunnel(manager: NETunnelProviderManager) {
         val session = manager.connection as? NETunnelProviderSession
         if (session == null) {
-            reportError("No NETunnelProviderSession available")
+            reportError("The VPN couldn't start")
             return
         }
         // The synchronous variant only validates the request; the tunnel comes
         // up asynchronously and its state arrives via the status notification.
         if (!session.startVPNTunnelWithOptions(null, andReturnError = null)) {
-            reportError("VPN start failed")
+            reportError("The VPN couldn't start")
         }
     }
 

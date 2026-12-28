@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
@@ -19,9 +20,9 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.edit
 import com.ensody.peerlan.app.android.R
-import kotlinx.coroutines.runBlocking
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlinx.coroutines.runBlocking
 
 /**
  * Foreground [VpnService] that captures the phone's DNS and mesh traffic and
@@ -127,7 +128,7 @@ class VpnTunnelService : VpnService() {
         // config that fails to parse cannot start the node anyway, so a
         // failure here just leaves the routes out.
         val routedRanges = runCatching {
-            runner.routedRanges(VpnPrefs.routesConfig(applicationContext))
+            runner.routedRanges(VpnPrefs.documents(applicationContext).routes)
         }.getOrDefault(emptyList())
 
         // When the config declares DoH/DoT upstream servers, the core resolves
@@ -137,7 +138,7 @@ class VpnTunnelService : VpnService() {
         // DNS, so foreign lookups keep working while the VPN is up; the
         // loopback proxy forwards through the platform resolver, so Private
         // DNS (DoT/DoH) is honored.
-        val hasConfigDnsUpstreams = VpnPrefs.endpointConfig(applicationContext)
+        val hasConfigDnsUpstreams = VpnPrefs.documents(applicationContext).endpoint
             .lineSequence()
             .any { it.trimStart().startsWith("dns_upstreams:") }
         if (hasConfigDnsUpstreams) {
@@ -161,7 +162,7 @@ class VpnTunnelService : VpnService() {
             null
         }
         if (pfd == null) {
-            handleBringUpFailure("establish() returned null or Builder threw (VPN slot unavailable?)")
+            handleBringUpFailure("no VPN interface")
             return
         }
         tunnel = pfd
@@ -172,12 +173,7 @@ class VpnTunnelService : VpnService() {
         // fd, so tunnel?.close() on stop is a harmless no-op.
         try {
             runBlocking {
-                runner.start(
-                    VpnPrefs.endpointConfig(applicationContext),
-                    VpnPrefs.firewallConfig(applicationContext),
-                    VpnPrefs.routesConfig(applicationContext),
-                    pfd.detachFd(),
-                )
+                runner.start(VpnPrefs.documents(applicationContext), pfd.detachFd())
             }
             Log.i(TAG, "VpnRunner.start succeeded")
             AndroidVpnController.setRunning(true)
@@ -208,13 +204,13 @@ class VpnTunnelService : VpnService() {
             registerScreenReceiver(runner)
         } catch (t: Throwable) {
             Log.e(TAG, "VpnRunner.start failed", t)
-            handleBringUpFailure("VpnRunner.start() threw")
+            handleBringUpFailure(t.message ?: t.toString())
         }
     }
 
     /** Builds (and establishes) the VPN interface with the current route set. */
     private fun tunMtu(runner: VpnRunner): Int =
-        runner.tunMtu(VpnPrefs.endpointConfig(applicationContext))
+        runner.tunMtu(VpnPrefs.documents(applicationContext).endpoint)
 
     private fun establishTunnel(
         nodeV6: String,
@@ -284,7 +280,7 @@ class VpnTunnelService : VpnService() {
         // A queued network callback can run after the tunnel was stopped.
         if (tunnel == null) return
         val routedRanges = runCatching {
-            runner.routedRanges(VpnPrefs.routesConfig(applicationContext))
+            runner.routedRanges(VpnPrefs.documents(applicationContext).routes)
         }.getOrDefault(emptyList())
         val needed = needsIpv6Fallback(routedRanges)
         if (needed == ipv6FallbackRouteActive) return
@@ -318,7 +314,7 @@ class VpnTunnelService : VpnService() {
             // The old interface is already gone, so the node cannot keep
             // running; tear it down instead of leaving it on a dead fd.
             stopTunnel()
-            handleBringUpFailure("could not replace the TUN fd after an IPv6 route change")
+            handleBringUpFailure("no VPN interface after an IPv6 route change")
         }
     }
 
@@ -388,7 +384,7 @@ class VpnTunnelService : VpnService() {
         tunnel = null
         ipv6FallbackRouteActive = false
         AndroidVpnController.setRunning(false)
-        AndroidVpnController.reportError(reason)
+        AndroidVpnController.reportError("The VPN couldn't start: $reason")
         networkMonitor?.stop()
         networkMonitor = null
         unregisterScreenReceiver()
@@ -466,7 +462,7 @@ class VpnTunnelService : VpnService() {
             CHANNEL_ID,
             "PeerLAN VPN",
             NotificationManager.IMPORTANCE_LOW,
-        ).apply { description = "PeerLAN tunnel status" }
+        )
         nm.createNotificationChannel(channel)
 
         val openIntent = PendingIntent.getActivity(
@@ -478,7 +474,7 @@ class VpnTunnelService : VpnService() {
 
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("PeerLAN")
-            .setContentText("Tunnel active")
+            .setContentText("VPN active")
             .setSmallIcon(R.drawable.ic_shield)
             .setOngoing(true)
             .setContentIntent(openIntent)
@@ -512,44 +508,29 @@ object VpnPrefs {
     private const val KEY_FIREWALL_CONFIG = "firewall_yaml"
     private const val KEY_ROUTES_CONFIG = "routes_yaml"
 
-    // The initial editors are empty; the core's defaults apply and the user
-    // edits each document in the app.
-    const val DEFAULT_CONFIG = ""
+    private fun prefs(context: Context): SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun isEnabled(context: android.content.Context): Boolean =
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
-            .getBoolean(KEY_ENABLED, false)
+    fun isEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLED, false)
 
-    fun setEnabled(context: android.content.Context, value: Boolean) {
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
-            .edit { putBoolean(KEY_ENABLED, value) }
+    fun setEnabled(context: Context, value: Boolean) {
+        prefs(context).edit { putBoolean(KEY_ENABLED, value) }
     }
 
-    fun endpointConfig(context: android.content.Context): String = read(context, KEY_ENDPOINT_CONFIG)
+    // With an empty document, the core's defaults apply.
+    fun documents(context: Context): SettingsDocuments = with(prefs(context)) {
+        SettingsDocuments(
+            endpoint = getString(KEY_ENDPOINT_CONFIG, null).orEmpty(),
+            firewall = getString(KEY_FIREWALL_CONFIG, null).orEmpty(),
+            routes = getString(KEY_ROUTES_CONFIG, null).orEmpty(),
+        )
+    }
 
-    fun firewallConfig(context: android.content.Context): String = read(context, KEY_FIREWALL_CONFIG)
-
-    fun routesConfig(context: android.content.Context): String = read(context, KEY_ROUTES_CONFIG)
-
-    private fun read(context: android.content.Context, key: String): String =
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
-            .getString(key, DEFAULT_CONFIG)!!
-
-    fun setConfig(
-        context: android.content.Context,
-        endpointConfig: String,
-        firewallConfig: String,
-        routesConfig: String,
-    ) {
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
-            .edit {
-                putString(KEY_ENDPOINT_CONFIG, endpointConfig)
-                putString(KEY_FIREWALL_CONFIG, firewallConfig)
-                putString(KEY_ROUTES_CONFIG, routesConfig)
-            }
+    fun setDocuments(context: Context, documents: SettingsDocuments) {
+        prefs(context).edit {
+            putString(KEY_ENDPOINT_CONFIG, documents.endpoint)
+            putString(KEY_FIREWALL_CONFIG, documents.firewall)
+            putString(KEY_ROUTES_CONFIG, documents.routes)
+        }
     }
 }

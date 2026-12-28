@@ -31,6 +31,10 @@ const char *vpn_bridge_dns_inspect_invite(const char *config_dir, const char *bu
 // an error envelope.
 const char *vpn_bridge_dns_remove(const char *config_dir, const char *root);
 
+// Reads, checks and writes the settings documents. Takes and returns JSON, see
+// peerlan-mobile/src/settings.rs.
+const char *vpn_bridge_settings_request(const char *config_dir, const char *request);
+
 // Frees a string returned by one of the functions above.
 void vpn_bridge_free_string(char *ptr);
 

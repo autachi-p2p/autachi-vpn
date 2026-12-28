@@ -46,7 +46,7 @@ private class InviteDocumentPickerDelegate : NSObject(), UIDocumentPickerDelegat
         val access = url.startAccessingSecurityScopedResource()
         try {
             val data: NSData = NSData.create(contentsOfURL = url)
-                ?: error("could not read the selected file")
+                ?: error("no access")
             onPicked(data.toUtf8String())
         } catch (t: Throwable) {
             onError(t)

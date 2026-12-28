@@ -5665,6 +5665,7 @@ dependencies = [
  "tracing-android",
  "tracing-subscriber",
  "uniffi",
+ "yaml_serde",
 ]
 
 [[package]]

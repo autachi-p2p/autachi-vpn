@@ -20,6 +20,7 @@
 
 #[cfg(target_os = "ios")]
 mod ios_bridge;
+mod settings;
 
 #[cfg(target_os = "android")]
 mod android_jni {
@@ -681,6 +682,12 @@ impl Node {
     pub fn tun_mtu(&self, endpoint_config_yaml: String) -> u16 {
         parse_endpoint_config(&endpoint_config_yaml)
             .map_or(peerlan::DEFAULT_TUN_MTU, |config| config.value.mtu)
+    }
+
+    /// Reads, checks and writes the settings documents for the app's forms, see
+    /// the settings module.
+    pub fn settings_request(&self, request: String) -> String {
+        settings::respond(&self.config_dir, &request)
     }
 
     /// The trusted root domains currently served by this node.

@@ -62,6 +62,11 @@ There are forms for the [firewall](networking.md), DNS servers, connections, the
 document as text. Saving a form rewrites the document, so comments that you wrote
 into the YAML get lost; saving the text keeps them.
 
+The mobile apps have the same settings under *Settings*. There, *Paste YAML*
+replaces settings with the YAML in the clipboard: a text with only `firewall:`
+changes the firewall and keeps the rest. *Copy as YAML* copies all of them, e.g.
+for another device.
+
 ## A stored key can't be used
 
 Two networks can have the same name but different root keys, e.g. when someone

@@ -27,7 +27,7 @@ class MainActivity : AppCompatActivity() {
             if (result.resultCode == RESULT_OK) {
                 AndroidVpnController.startVpn()
             } else {
-                AndroidVpnController.reportError("VPN consent denied")
+                AndroidVpnController.reportError("PeerLAN needs your permission to create a VPN connection")
             }
         }
 
@@ -71,7 +71,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     IncomingInvites.open(readInvite(uri))
                 } catch (e: Exception) {
-                    AndroidVpnController.reportError("Could not read the invite: ${e.message}")
+                    AndroidVpnController.reportError("Can't read the file: ${e.message}")
                 }
             }
             intent.action == Intent.ACTION_SEND && !text.isNullOrBlank() -> IncomingInvites.open(text)
@@ -90,8 +90,8 @@ class MainActivity : AppCompatActivity() {
     private fun readInvite(uri: Uri): String {
         val bytes = contentResolver.openInputStream(uri)?.use { input ->
             input.readNBytesCompat(MAX_INVITE_BYTES + 1)
-        } ?: error("cannot open the file")
-        if (bytes.size > MAX_INVITE_BYTES) error("the file is too large to be an invite")
+        } ?: error("no access")
+        if (bytes.size > MAX_INVITE_BYTES) error("too large for an invite")
         return bytes.decodeToString()
     }
 

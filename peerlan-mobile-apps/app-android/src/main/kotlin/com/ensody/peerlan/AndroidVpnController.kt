@@ -33,12 +33,8 @@ object AndroidVpnController : VpnController {
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 16)
     override val errors: SharedFlow<String> = _errors.asSharedFlow()
 
-    private val _endpointConfig = MutableStateFlow("")
-    override val endpointConfig: StateFlow<String> = _endpointConfig.asStateFlow()
-    private val _firewallConfig = MutableStateFlow("")
-    override val firewallConfig: StateFlow<String> = _firewallConfig.asStateFlow()
-    private val _routesConfig = MutableStateFlow("")
-    override val routesConfig: StateFlow<String> = _routesConfig.asStateFlow()
+    private val _documents = MutableStateFlow(SettingsDocuments())
+    override val documents: StateFlow<SettingsDocuments> = _documents.asStateFlow()
 
     private var appContext: Context? = null
 
@@ -48,9 +44,7 @@ object AndroidVpnController : VpnController {
 
     fun init(context: Context) {
         appContext = context.applicationContext
-        _endpointConfig.value = VpnPrefs.endpointConfig(context)
-        _firewallConfig.value = VpnPrefs.firewallConfig(context)
-        _routesConfig.value = VpnPrefs.routesConfig(context)
+        _documents.value = VpnPrefs.documents(context)
     }
 
     override fun nodeId(): String {
@@ -170,16 +164,15 @@ object AndroidVpnController : VpnController {
         )
     }
 
-    override suspend fun saveConfig(
-        endpointConfig: String,
-        firewallConfig: String,
-        routesConfig: String,
-    ) {
+    override suspend fun settingsRequest(request: String): String {
+        val context = checkNotNull(appContext) { "app context unavailable" }
+        return VpnRunnerHolder.get(context).settingsRequest(request)
+    }
+
+    override suspend fun saveDocuments(documents: SettingsDocuments) {
         val context = appContext ?: return
-        VpnPrefs.setConfig(context, endpointConfig, firewallConfig, routesConfig)
-        _endpointConfig.value = endpointConfig
-        _firewallConfig.value = firewallConfig
-        _routesConfig.value = routesConfig
+        VpnPrefs.setDocuments(context, documents)
+        _documents.value = documents
         if (_isRunning.value) {
             // Restart the tunnel so the new config takes effect. Both intents
             // run on the service's single-thread executor, so the teardown

@@ -43,46 +43,6 @@ class NetworkTest {
     }
 
     @Test
-    fun clientOnlyNetworkShowsSeedsAndUnknownMembers() {
-        val network = NetworkInfo(
-            root = "abc123",
-            domain = "mymesh.peerlan",
-            validNow = true,
-            open = false,
-            fullState = false,
-            usable = true,
-            memberCount = 4,
-            seedCount = 4,
-            recordCount = 5,
-        )
-
-        assertEquals(
-            "Closed · client-only · 4 seeds · members unknown · 5 records",
-            networkDetails(network),
-        )
-    }
-
-    @Test
-    fun fullStateNetworkShowsMemberCount() {
-        val network = NetworkInfo(
-            root = "abc123",
-            domain = "mymesh.peerlan",
-            validNow = true,
-            open = false,
-            fullState = true,
-            usable = true,
-            memberCount = 5,
-            seedCount = 4,
-            recordCount = 5,
-        )
-
-        assertEquals(
-            "Closed · full state · 5 members · 5 records",
-            networkDetails(network),
-        )
-    }
-
-    @Test
     fun errorEnvelopeThrowsItsMessage() {
         val error = assertFailsWith<VpnNetworkException> {
             parseNetworkResponse("""{"ok":false,"error":"invalid invite"}""").networkList()

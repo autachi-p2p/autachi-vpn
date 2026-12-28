@@ -3,18 +3,16 @@ package com.ensody.peerlan
 import com.ensody.reactivestate.derived
 import com.ensody.reactivestate.dispatchers
 import com.ensody.reactivestate.get
-import com.ensody.reactivestate.stateOnDemand
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
 
 /**
  * ViewModel for the PeerLAN tunnel: start/stop, the resulting state and the
- * editable tunnel config.
+ * editable settings.
  *
  * The platform work lives behind [VpnController]; this ViewModel only owns the
- * state the UI renders (running flag, node id, config draft, joined networks)
+ * state the UI renders (running flag, node id, settings, joined networks)
  * and the user actions.  Errors are events, not state: exceptions from the
  * actions are routed through `launch`'s default error handling and async
  * tunnel failures are forwarded the same way, so both end up at the UI's
@@ -34,60 +32,24 @@ public class VpnViewModel(
     public val nodeId: String = service.nodeId()
 
     /**
-     * A warning when strict Private DNS would break trusted-domain resolution:
-     * with a fixed DoT server, all queries (including trusted domains) go encrypted to that
-     * server and never reach PeerLAN's resolver.
-     *
-     * `stateOnDemand` keeps the platform's private-DNS observation (a
-     * callback on Android) active only while this flow is collected; the
-     * getter maps the service's current value, so `.value` works even when
-     * nobody is collecting.
+     * The device's Private DNS. In strict mode, the names in the trusted
+     * networks don't work. Android only watches it while this is collected.
      */
-    public val privateDnsWarning: StateFlow<String?> =
-        service.privateDns
-            .map { privateDns -> privateDnsWarningFor(privateDns) }
-            .stateOnDemand { privateDnsWarningFor(service.privateDns.value) }
+    public val privateDns: StateFlow<PrivateDnsInfo> = service.privateDns
 
     /** Live connection stats (established connections + in-progress dials). */
     public val connectionStats: StateFlow<ConnectionStats> = service.connectionStats
 
-    private fun privateDnsWarningFor(privateDns: PrivateDnsInfo): String? =
-        if (privateDns.mode == PrivateDnsMode.Strict) {
-            "Private DNS (${privateDns.hostname ?: "fixed server"}) is enabled — " +
-                "Trusted domains won't resolve through the tunnel. Use Automatic mode " +
-                "or disable Private DNS."
-        } else {
-            null
-        }
+    /** The settings as last saved; null if they couldn't be read. */
+    private val savedSettings = MutableStateFlow<Settings?>(null)
 
-    /** The persisted endpoint/discovery config, as last saved. */
-    public val savedEndpointConfig: StateFlow<String> = service.endpointConfig
+    private val _settings = MutableStateFlow<Settings?>(null)
 
-    /** The persisted firewall document, as last saved. */
-    public val savedFirewallConfig: StateFlow<String> = service.firewallConfig
+    /** The settings in the forms, with the user's unsaved changes; null while loading. */
+    public val settings: StateFlow<Settings?> = _settings
 
-    /** The persisted routing document, as last saved. */
-    public val savedRoutesConfig: StateFlow<String> = service.routesConfig
-
-    private val _endpointDraft = MutableStateFlow("")
-    private val _firewallDraft = MutableStateFlow("")
-    private val _routesDraft = MutableStateFlow("")
-
-    /** The endpoint/discovery config currently in the editor. */
-    public val endpointDraft: StateFlow<String> = _endpointDraft
-
-    /** The firewall document currently in the editor. */
-    public val firewallDraft: StateFlow<String> = _firewallDraft
-
-    /** The routing document currently in the editor. */
-    public val routesDraft: StateFlow<String> = _routesDraft
-
-    /** Whether any draft differs from what is saved. */
-    public val isDirty: StateFlow<Boolean> = derived {
-        get(_endpointDraft) != get(savedEndpointConfig) ||
-            get(_firewallDraft) != get(savedFirewallConfig) ||
-            get(_routesDraft) != get(savedRoutesConfig)
-    }
+    /** Whether the forms differ from what is saved. */
+    public val hasChanges: StateFlow<Boolean> = derived { get(_settings) != get(savedSettings) }
 
     /** All joined networks. */
     public val networks: MutableStateFlow<List<NetworkInfo>> = MutableStateFlow(emptyList())
@@ -109,9 +71,6 @@ public class VpnViewModel(
     }
 
     init {
-        _endpointDraft.value = service.endpointConfig.value
-        _firewallDraft.value = service.firewallConfig.value
-        _routesDraft.value = service.routesConfig.value
         onInit.observe {
             // Forward async tunnel failures (e.g. VPN slot taken) as error
             // events, the same channel `launch` uses for exceptions.
@@ -122,6 +81,8 @@ public class VpnViewModel(
             launch {
                 networks.value = service.listNetworks()
             }
+
+            launch { loadSettings() }
         }
     }
 
@@ -135,37 +96,62 @@ public class VpnViewModel(
         launch { service.stop() }
     }
 
-    /** Update the endpoint/discovery editor. */
-    public fun updateEndpointDraft(text: String) {
-        _endpointDraft.value = text
-    }
-
-    /** Update the firewall editor. */
-    public fun updateFirewallDraft(text: String) {
-        _firewallDraft.value = text
-    }
-
-    /** Update the routing editor. */
-    public fun updateRoutesDraft(text: String) {
-        _routesDraft.value = text
-    }
-
-    /** Persist the drafts and (when running) restart the tunnel with them. */
-    public fun save() {
-        launch {
-            service.saveConfig(
-                _endpointDraft.value,
-                _firewallDraft.value,
-                _routesDraft.value,
-            )
+    private suspend fun loadSettings() {
+        try {
+            val settings = service.readSettings(service.documents.value)
+            savedSettings.value = settings
+            _settings.value = settings
+        } catch (e: SettingsException) {
+            // Saving replaces the broken settings with the defaults.
+            _settings.value = service.readSettings(SettingsDocuments())
+            throw e
         }
     }
 
-    /** Discard unsaved edits and restore the saved documents. */
-    public fun cancel() {
-        _endpointDraft.value = service.endpointConfig.value
-        _firewallDraft.value = service.firewallConfig.value
-        _routesDraft.value = service.routesConfig.value
+    /** The user edited the forms. */
+    public fun updateSettings(settings: Settings) {
+        _settings.value = settings
+    }
+
+    /** Check and persist the settings and (when running) restart the tunnel with them. */
+    public fun saveSettings() {
+        val settings = _settings.value ?: return
+        launch {
+            service.saveDocuments(service.writeSettings(settings))
+            loadSettings()
+            _message.value = "Saved the settings"
+        }
+    }
+
+    /** Discard unsaved changes. */
+    public fun revertSettings() {
+        launch { loadSettings() }
+    }
+
+    /** Put the parts of the settings that [yaml] contains into the forms. */
+    public fun pasteSettings(yaml: String) {
+        val settings = _settings.value ?: return
+        launch {
+            _settings.value = service.replaceSettings(settings, yaml)
+            _message.value = "Pasted the settings. Check them and tap Save."
+        }
+    }
+
+    /** Hand the settings in the forms to [copy] as YAML. */
+    public fun copySettings(copy: (String) -> Unit) {
+        val settings = _settings.value ?: return
+        launch {
+            copy(service.writeSettings(settings).yaml)
+            _message.value = "Copied the settings"
+        }
+    }
+
+    /** Hand the public key of this device's hidden relay to [copy]. */
+    public fun copyRelayKey(copy: (String) -> Unit) {
+        launch {
+            copy(service.relayKey())
+            _message.value = "Copied the relay key. Enter it for this relay in the network's settings."
+        }
     }
 
     private val _inviteToConfirm = MutableStateFlow<PendingInvite?>(null)
@@ -214,7 +200,7 @@ public class VpnViewModel(
             try {
                 val network = service.importInvite(invite)
                 reloadNetworks()
-                _message.value = "Imported ${network.domain}"
+                _message.value = "You joined ${network.domain}"
             } finally {
                 importing.value = false
             }
@@ -225,17 +211,17 @@ public class VpnViewModel(
     public fun refreshNetwork(root: String) {
         launch {
             if (root in busyNetworks.value) return@launch
-            val domain = networks.value.firstOrNull { it.root == root }?.domain ?: "network"
             busyNetworks.value = busyNetworks.value + root
             try {
                 val result = service.refreshNetwork(root)
+                val refreshed = "Seeds and servers reached: ${result.succeeded} of ${result.attempted}"
                 if (result.succeeded == 0) {
                     throw VpnNetworkException(
-                        result.errors.firstOrNull() ?: "no seed answered the refresh",
+                        (listOf(refreshed) + result.errors).joinToString("\n"),
                     )
                 }
                 reloadNetworks()
-                _message.value = "Refreshed $domain"
+                _message.value = refreshed
             } finally {
                 busyNetworks.value = busyNetworks.value - root
             }
@@ -246,12 +232,12 @@ public class VpnViewModel(
     public fun removeNetwork(root: String) {
         launch {
             if (root in busyNetworks.value) return@launch
-            val domain = networks.value.firstOrNull { it.root == root }?.domain ?: "network"
+            val domain = networks.value.firstOrNull { it.root == root }?.domain ?: root
             busyNetworks.value = busyNetworks.value + root
             try {
                 service.removeNetwork(root)
                 reloadNetworks()
-                _message.value = "Removed $domain"
+                _message.value = "You left $domain"
             } finally {
                 busyNetworks.value = busyNetworks.value - root
             }

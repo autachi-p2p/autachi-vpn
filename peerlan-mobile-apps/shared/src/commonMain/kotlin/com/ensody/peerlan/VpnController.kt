@@ -54,14 +54,8 @@ public interface VpnController {
     /** One-time failure events (e.g. VPN slot taken, consent denied). */
     public val errors: SharedFlow<String>
 
-    /** The saved endpoint/discovery config (YAML), for display/editing. */
-    public val endpointConfig: StateFlow<String>
-
-    /** The saved firewall document (YAML), for display/editing. */
-    public val firewallConfig: StateFlow<String>
-
-    /** The saved routing document (YAML), for display/editing. */
-    public val routesConfig: StateFlow<String>
+    /** The saved settings. */
+    public val documents: StateFlow<SettingsDocuments>
 
     /** This node's stable z32 EndpointID. */
     public fun nodeId(): String
@@ -111,12 +105,11 @@ public interface VpnController {
     /** Tear the tunnel down. */
     public suspend fun stop()
 
-    /** Persist the three documents; restarts the tunnel when it is running or starting. */
-    public suspend fun saveConfig(
-        endpointConfig: String,
-        firewallConfig: String,
-        routesConfig: String,
-    )
+    /** Persist the settings; restarts the tunnel when it is running or starting. */
+    public suspend fun saveDocuments(documents: SettingsDocuments)
+
+    /** Lets the core read, check or write settings, see [readSettings]. */
+    public suspend fun settingsRequest(request: String): String
 }
 
 /**

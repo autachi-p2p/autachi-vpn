@@ -18,9 +18,15 @@ const DNS_SERVERS: [(&str, &str); 3] = [
 ];
 
 impl Document for VpnConfig {
-    const TITLE: &'static str = "DNS and connections";
-    const HELP: &'static str = "Saving restarts the VPN for a moment.";
     const DUMP: ControlRequest = ControlRequest::ConfigDump;
+
+    fn title() -> &'static str {
+        "DNS and connections"
+    }
+
+    fn help() -> &'static str {
+        "Saving restarts the VPN for a moment."
+    }
 
     fn load_request(yaml: String) -> ControlRequest {
         ControlRequest::ConfigLoad { yaml }
@@ -40,12 +46,10 @@ impl Document for VpnConfig {
 }
 
 fn edit_dns(config: &mut VpnConfig, ui: &mut Ui) {
-    ui.strong("DNS servers");
+    theme::subtitle(ui, "DNS servers");
     theme::hint(
         ui,
-        "Without any, this device uses its normal DNS for everything except your networks. \
-             With servers, it sends all DNS queries to them, in this order. https:// and tls:// \
-             are encrypted, a plain IP address isn't.",
+        "Without any, this device uses its normal DNS for everything except your networks. With servers, it sends all DNS queries to them, in this order. https:// and tls:// are encrypted, a plain IP address isn't.",
     );
     edit_servers(ui, "servers", &mut config.dns_upstreams);
     ui.horizontal(|ui| {
@@ -63,11 +67,7 @@ fn edit_dns(config: &mut VpnConfig, ui: &mut Ui) {
         return;
     }
     ui.collapsing("Finding the DNS servers", |ui| {
-        theme::hint(
-            ui,
-            "These servers look up the names of the DNS servers above, so they need IP \
-             addresses. Without any, PeerLAN uses Quad9, Google and Cloudflare.",
-        );
+        theme::hint(ui, "These servers look up the names of the DNS servers above, so they need IP addresses. Without any, PeerLAN uses Quad9, Google and Cloudflare.");
         edit_servers(ui, "resolvers", &mut config.base_resolver);
         if ui.button("Add").clicked() {
             config.base_resolver.push(String::new());
@@ -76,8 +76,12 @@ fn edit_dns(config: &mut VpnConfig, ui: &mut Ui) {
 }
 
 fn edit_connections(config: &mut VpnConfig, ui: &mut Ui) {
-    ui.strong("Connections");
-    ui.checkbox(&mut config.mdns, "Find members in the local network (mDNS)");
+    theme::subtitle(ui, "Connections");
+    theme::switch(
+        ui,
+        &mut config.mdns,
+        "Find members in the local network (mDNS)",
+    );
     ui.horizontal(|ui| {
         ui.label("Largest packet size (MTU)");
         // IPv6 needs at least 1280.
@@ -103,11 +107,10 @@ fn edit_connections(config: &mut VpnConfig, ui: &mut Ui) {
 }
 
 fn edit_relay(config: &mut VpnConfig, ui: &mut Ui, app: &mut App) {
-    ui.strong("Hidden relay");
+    theme::subtitle(ui, "Hidden relay");
     theme::hint(
         ui,
-        "A relay helps members connect when they can't reach each other directly. This one \
-         only answers members and is invisible to everyone else.",
+        "A relay helps members connect when they can't reach each other directly. This one only answers members and is invisible to everyone else.",
     );
     let relay = optional(
         ui,
@@ -151,14 +154,14 @@ fn edit_servers(ui: &mut Ui, id: &str, servers: &mut Vec<String>) {
             text_field(
                 ui,
                 server,
-                "https://…/dns-query, tls://1.1.1.1 or 1.1.1.1",
+                "https://…/dns-query, tls://1.1.1.1, 1.1.1.1",
                 380.0,
             );
         });
     });
 }
 
-/// A checkbox that turns a setting on, starting with `default`, or off.
+/// A switch that turns a setting on, starting with `default`, or off.
 fn optional<'a, T>(
     ui: &mut Ui,
     value: &'a mut Option<T>,
@@ -166,7 +169,7 @@ fn optional<'a, T>(
     default: impl FnOnce() -> T,
 ) -> Option<&'a mut T> {
     let mut enabled = value.is_some();
-    if ui.checkbox(&mut enabled, label).changed() {
+    if theme::switch(ui, &mut enabled, label) {
         *value = enabled.then(default);
     }
     value.as_mut()

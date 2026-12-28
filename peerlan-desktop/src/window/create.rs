@@ -62,7 +62,7 @@ impl CreateForm {
     }
 
     pub fn show(&mut self, ui: &mut Ui, app: &mut App) {
-        ui.heading("Create network");
+        theme::title(ui, "Create network");
         theme::section(ui, "Name", |ui| {
             ui.label("Network name, which is also its DNS domain:");
             ui.add(TextEdit::singleline(&mut self.config.domain).hint_text("home.peerlan"));
@@ -78,24 +78,22 @@ impl CreateForm {
             ui.label("Whoever has the root key controls the network. It can't be replaced.");
             theme::hint(
                 ui,
-                "Changing seeds, relays and the open setting needs it, changing servers and \
-                 clients doesn't.",
+                "Changing seeds, relays and the open setting needs it, changing servers and clients doesn't.",
             );
-            ui.radio_value(
+            theme::radio(
+                ui,
                 &mut self.offline_root,
                 false,
                 "Keep it on this device (you can still back it up later)",
             );
-            ui.radio_value(
+            theme::radio(
+                ui,
                 &mut self.offline_root,
                 true,
                 "Save it to a file that I keep somewhere safe",
             );
             let mut has_password = self.root_password.is_some();
-            if ui
-                .checkbox(&mut has_password, "Protect it with a password")
-                .changed()
-            {
+            if theme::switch(ui, &mut has_password, "Protect it with a password") {
                 self.root_password = has_password.then(NewPassword::default);
             }
             if let Some(password) = &mut self.root_password {
@@ -107,7 +105,7 @@ impl CreateForm {
             if theme::primary_button(ui, "Create") {
                 self.submit(app);
             }
-            if ui.button("Cancel").clicked() {
+            if theme::text_button(ui, "Cancel") {
                 app.open(Screen::Networks);
             }
         });
@@ -120,7 +118,7 @@ impl CreateForm {
         let password = match &self.root_password {
             Some(password) => match password.check() {
                 Ok(password) => Some(password),
-                Err(e) => return app.show_error(format!("Root key: {e}")),
+                Err(e) => return app.show_error(format!("{}: {e}", "Root key")),
             },
             None => None,
         };
@@ -152,26 +150,29 @@ fn device_name(device: &str, network: &str) -> String {
 
 impl ThisDevice {
     fn edit(&mut self, ui: &mut Ui, network: &str) {
-        ui.checkbox(
+        theme::switch(
+            ui,
             &mut self.is_seed,
             "Seed: tells the other devices about changes",
         );
         theme::hint(
             ui,
-            "Good for a device that is always on. Being a seed alone doesn't let it connect to \
-             the others, so also choose:",
+            "Good for a device that is always on. Being a seed alone doesn't let it connect to the others, so also choose:",
         );
-        ui.radio_value(
+        theme::radio(
+            ui,
             &mut self.role,
             Role::Client,
             "Client: connects to servers, but nobody can connect to it",
         );
-        ui.radio_value(
+        theme::radio(
+            ui,
             &mut self.role,
             Role::Server,
             "Server: the others can reach it by its name",
         );
-        ui.radio_value(
+        theme::radio(
+            ui,
             &mut self.role,
             Role::NoMember,
             "Neither: it can't connect to the others and only manages the network",
@@ -180,7 +181,7 @@ impl ThisDevice {
             ui.label("Name of this device in the network:");
             ui.add(TextEdit::singleline(&mut self.name).hint_text("laptop"));
             if !network.is_empty() && !self.name.is_empty() {
-                let name = format!("It is {}.", device_name(&self.name, network));
+                let name = format!("Full name: {}", device_name(&self.name, network));
                 theme::hint(ui, &name);
             }
         }
@@ -193,10 +194,12 @@ impl ThisDevice {
     fn check(&self) -> Result<()> {
         ensure!(
             self.is_seed || self.role == Role::Server,
+            "{}",
             "This device has to be a seed or a server: the others get the network's changes from it"
         );
         ensure!(
             self.role != Role::Server || !self.name.trim().is_empty(),
+            "{}",
             "Give this server a name"
         );
         Ok(())
@@ -235,13 +238,13 @@ async fn create(
         // Replacing the file could destroy another network's root key.
         ensure!(
             !path.exists(),
-            "{} already exists; choose a new file for the root key",
+            "{} already exists. Choose a new file for the root key.",
             path.display()
         );
     }
     let info: InfoResponse = request_data(dir, ControlRequest::Info).await?;
     device.add_to(&mut config, info.endpoint_id);
-    let config = policy::validate(&config).context("the network can't be created")?;
+    let config = policy::validate(&config).context("The network can't be created")?;
     manage::create_network(dir, &config, root_storage).await?;
     Ok(config.domain)
 }

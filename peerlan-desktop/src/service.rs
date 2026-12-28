@@ -34,8 +34,7 @@ impl ServiceState {
             Self::Available(DaemonStatus { node: None }) => "Paused".into(),
             Self::Available(DaemonStatus { node: Some(node) }) => match node.connected {
                 0 => "Running, no open connections".into(),
-                1 => "Connected to 1 peer".into(),
-                peers => format!("Connected to {peers} peers"),
+                peers => format!("Connected devices: {peers}"),
             },
         }
     }

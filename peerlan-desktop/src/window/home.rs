@@ -7,9 +7,9 @@ use eframe::egui::Ui;
 use peerlan::control::{ControlRequest, DaemonStatus, NodeStatus, request_ok};
 
 pub fn show(ui: &mut Ui, app: &mut App) {
-    ui.heading("Overview");
+    theme::title(ui, "Overview");
     theme::card(ui, |ui| {
-        ui.strong(app.service.summary());
+        theme::subtitle(ui, &app.service.summary());
         match app.service.clone() {
             ServiceState::Unknown => {}
             ServiceState::Unavailable(reason) => unavailable(ui, &reason),
@@ -21,7 +21,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
             }
             ServiceState::Available(DaemonStatus { node: Some(node) }) => {
                 if node.connecting > 0 {
-                    theme::hint(ui, &format!("Connecting to {} more…", node.connecting));
+                    theme::hint(ui, &format!("Still connecting: {}", node.connecting));
                 }
                 if ui.button("Pause").clicked() {
                     set_paused(app, true);
@@ -46,9 +46,7 @@ fn set_paused(app: &mut App, paused: bool) {
 fn unavailable(ui: &mut Ui, reason: &str) {
     ui.label(reason);
     if cfg!(windows) {
-        ui.label(
-            "Start the service \"PeerLAN\" in the Windows services, or install PeerLAN again.",
-        );
+        ui.label("Start the service “PeerLAN” in the Windows services, or install PeerLAN again.");
         return;
     }
     let command = "sudo peerlan install";
@@ -82,7 +80,7 @@ fn device(ui: &mut Ui, node: &NodeStatus) {
 
 fn start_at_login(ui: &mut Ui, app: &mut App) {
     let label = "Show the PeerLAN icon when I log in";
-    if ui.checkbox(&mut app.autostart, label).changed()
+    if theme::switch(ui, &mut app.autostart, label)
         && let Err(e) = autostart::set_enabled(app.autostart)
     {
         app.show_error(format!("Can't change this setting: {e:#}"));

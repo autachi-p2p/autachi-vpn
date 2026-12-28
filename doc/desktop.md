@@ -17,6 +17,9 @@ app doesn't stop it.
 - **Window** — a second process of the same program, written with
   [egui](https://github.com/emilk/egui). Closing the window ends it, which frees
   its memory. The tray sends it messages through stdin.
+- **Look** — Material 3 with the same colors as the mobile apps, light or dark
+  like your system. `window/material.rs` only styles egui's normal widgets, so
+  the forms need no other UI library.
 - **One instance** — starting the program again, e.g. by opening a `.peerlan`
   file, tells the running tray to open the window. Linux desktops without tray
   icons (e.g. GNOME without an extension) only get the window.

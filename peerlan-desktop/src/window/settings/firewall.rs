@@ -9,18 +9,26 @@ use peerlan::config::{FirewallConfig, FirewallEntry, NetworkSelectionSpec, OneOr
 use peerlan::control::ControlRequest;
 
 /// The suffixes of a port in the YAML and what they mean.
-const PROTOCOLS: [(&str, &str); 3] = [("", "TCP and UDP"), ("/tcp", "TCP"), ("/udp", "UDP")];
-const TARGETS: [(&str, &str); 3] = [
+const PROTOCOLS: [Choice; 3] = [("", "TCP and UDP"), ("/tcp", "TCP"), ("/udp", "UDP")];
+const TARGETS: [Choice; 3] = [
     ("", "Normal service"),
     ("/localhost_v4", "Service on 127.0.0.1"),
     ("/localhost_v6", "Service on ::1"),
 ];
 
+/// A suffix and its label.
+type Choice = (&'static str, &'static str);
+
 impl Document for FirewallConfig {
-    const TITLE: &'static str = "Firewall";
-    const HELP: &'static str = "Which ports of this device the members of your networks can \
-                                reach. Without a rule, they can't reach any.";
     const DUMP: ControlRequest = ControlRequest::FirewallDump;
+
+    fn title() -> &'static str {
+        "Firewall"
+    }
+
+    fn help() -> &'static str {
+        "Which ports of this device the members of your networks can reach. Without a rule, they can't reach any."
+    }
 
     fn load_request(yaml: String) -> ControlRequest {
         ControlRequest::FirewallLoad { yaml }
@@ -39,7 +47,7 @@ impl Document for FirewallConfig {
                     edit_ports(ui, &mut rule.ports);
                     ui.label("Who can reach them");
                     edit_networks(ui, &mut rule.networks, &app.networks);
-                    if ui.button("Remove rule").clicked() {
+                    if theme::text_button(ui, "Remove rule") {
                         removed = Some(index);
                     }
                 });
@@ -61,8 +69,9 @@ fn edit_ports(ui: &mut Ui, OneOrMany(ports): &mut OneOrMany) {
     let mut all = matches!(ports.as_slice(), [port] if port.trim().eq_ignore_ascii_case("all"));
     let was_all = all;
     ui.horizontal(|ui| {
-        ui.radio_value(&mut all, true, "All ports");
-        ui.radio_value(&mut all, false, "Only these:");
+        ui.spacing_mut().item_spacing.x = 24.0;
+        theme::radio(ui, &mut all, true, "All ports");
+        theme::radio(ui, &mut all, false, "Only these");
     });
     if all != was_all {
         *ports = vec![if all { "all".into() } else { String::new() }];
@@ -76,7 +85,7 @@ fn edit_ports(ui: &mut Ui, OneOrMany(ports): &mut OneOrMany) {
             ui.push_id(index, |ui| {
                 ui.horizontal(|ui| {
                     edit_port(ui, spec);
-                    if ui.button("Remove").clicked() {
+                    if theme::text_button(ui, "Remove") {
                         removed = Some(index);
                     }
                 });
@@ -96,17 +105,14 @@ fn edit_port(ui: &mut Ui, spec: &mut String) {
     let (rest, mut target) = split_suffix(spec, &TARGETS);
     let (port, mut protocol) = split_suffix(rest, &PROTOCOLS);
     let mut port = port.to_string();
-    text_field(ui, &mut port, "443 or 8000-9000", 130.0);
+    text_field(ui, &mut port, "8000-9000", 130.0);
     choose(ui, "protocol", &mut protocol, &PROTOCOLS);
     choose(ui, "target", &mut target, &TARGETS);
     *spec = format!("{}{protocol}{target}", port.trim());
 }
 
 /// Splits off the suffix that `choices` has, if any.
-fn split_suffix<'a>(
-    spec: &'a str,
-    choices: &[(&'static str, &'static str)],
-) -> (&'a str, &'static str) {
+fn split_suffix<'a>(spec: &'a str, choices: &[Choice]) -> (&'a str, &'static str) {
     let mut suffixes = choices.iter().map(|(suffix, _)| *suffix);
     suffixes
         .find_map(|suffix| {
@@ -116,12 +122,7 @@ fn split_suffix<'a>(
         .unwrap_or((spec, ""))
 }
 
-fn choose(
-    ui: &mut Ui,
-    id: &str,
-    value: &mut &'static str,
-    choices: &[(&'static str, &'static str)],
-) {
+fn choose(ui: &mut Ui, id: &str, value: &mut &'static str, choices: &[Choice]) {
     let label = choices.iter().find(|(suffix, _)| suffix == value);
     ComboBox::from_id_salt(id)
         .selected_text(label.map_or("", |(_, label)| label))

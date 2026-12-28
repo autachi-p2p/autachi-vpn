@@ -37,12 +37,12 @@ impl App {
             egui::ScrollArea::vertical()
                 .max_height(120.0)
                 .show(ui, |ui| ui.add(text.desired_width(f32::INFINITY)));
-            ui.horizontal(|ui| {
+            theme::dialog_buttons(ui, |ui| {
                 ui.add_enabled_ui(!dialog.text.trim().is_empty(), |ui| {
                     join = theme::primary_button(ui, "Join");
                 });
-                choose_file = ui.button("Choose file…").clicked();
-                cancelled = ui.button("Cancel").clicked();
+                choose_file = ui.button("Choose file").clicked();
+                cancelled = theme::text_button(ui, "Cancel");
             });
         });
         if join {
@@ -72,10 +72,7 @@ impl App {
         self.question = Some(Question {
             title: format!("Join {}?", root.scope.name),
             text: format!(
-                "This network takes over the DNS domain {} and all its subdomains. Names under \
-                 it will only be resolved by this network's owner, not by the Internet's DNS. \
-                 Only join if you trust whoever sent you this invite with that domain.\n\n\
-                 Root ID: {id}",
+                "This network takes over the DNS domain {} and all its subdomains. Names under it will only be resolved by this network's owner, not by the Internet's DNS. Only join if you trust whoever sent you this invite with that domain.\n\nRoot ID: {id}",
                 root.scope.domain
             ),
             button: "Join",
@@ -93,7 +90,7 @@ impl App {
         };
         let task = async move { request_ok(&dir, request).await };
         self.run("Joining…", task, move |app, _| {
-            app.show_message(format!("Joined {name}"));
+            app.show_message(format!("You joined {name}"));
             app.reload_networks();
             app.open(Screen::Networks);
         });
@@ -101,14 +98,14 @@ impl App {
 }
 
 fn read_invite(path: &Path) -> Result<String> {
-    let failed = || format!("can't read {}", path.display());
+    let failed = || format!("Can't read {}", path.display());
     let size = std::fs::metadata(path).with_context(failed)?.len();
-    ensure!(size <= MAX_FILE_BYTES, "this isn't a PeerLAN invite");
+    ensure!(size <= MAX_FILE_BYTES, "This isn't a PeerLAN invite");
     let bytes = std::fs::read(path).with_context(failed)?;
-    String::from_utf8(bytes).context("this isn't a PeerLAN invite")
+    String::from_utf8(bytes).context("This isn't a PeerLAN invite")
 }
 
 fn parse_invite(text: &str) -> Result<Invite> {
-    ensure!(Invite::split(text).is_some(), "this isn't a PeerLAN invite");
+    ensure!(Invite::split(text).is_some(), "This isn't a PeerLAN invite");
     Invite::parse(text)
 }

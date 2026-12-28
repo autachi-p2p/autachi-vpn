@@ -3,6 +3,7 @@
 mod create;
 mod home;
 mod join;
+mod material;
 mod network;
 mod networks;
 mod password;
@@ -70,8 +71,8 @@ pub fn run(config_dir: PathBuf, file: Option<PathBuf>, has_tray: bool) -> Result
         .with_title("PeerLAN")
         .with_app_id("com.ensody.peerlan")
         .with_icon(icon)
-        .with_inner_size([860.0, 640.0])
-        .with_min_inner_size([620.0, 420.0]);
+        .with_inner_size([900.0, 680.0])
+        .with_min_inner_size([800.0, 420.0]);
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()
@@ -154,7 +155,7 @@ struct Question {
 
 impl App {
     fn new(config_dir: PathBuf, ctx: &egui::Context) -> Result<Self> {
-        theme::apply(ctx);
+        material::apply(ctx);
         let (sender, updates) = mpsc::channel();
         let app = Self {
             config_dir,
@@ -298,8 +299,11 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
-        ui.add_space(8.0);
-        ui.heading("PeerLAN");
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            ui.heading("PeerLAN");
+        });
         ui.add_space(12.0);
         let mut go: Option<fn(&mut Self)> = None;
         let is_home = matches!(self.screen, Screen::Home);
@@ -339,16 +343,7 @@ impl App {
         }
         let mut dismissed = false;
         if let Some(notice) = &self.notice {
-            let color = if notice.is_error {
-                ui.visuals().error_fg_color
-            } else {
-                ui.visuals().text_color()
-            };
-            egui::Sides::new().shrink_left().wrap().show(
-                ui,
-                |ui| ui.colored_label(color, &notice.text),
-                |ui| dismissed = ui.button("Dismiss").clicked(),
-            );
+            dismissed = theme::snackbar(ui, &notice.text, notice.is_error);
         }
         if dismissed {
             self.notice = None;
@@ -363,10 +358,9 @@ impl App {
         let mut cancelled = false;
         let modal = theme::dialog(ctx, &question.title, |ui| {
             ui.label(&question.text);
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
+            theme::dialog_buttons(ui, |ui| {
                 confirmed = theme::primary_button(ui, question.button);
-                cancelled = ui.button("Cancel").clicked();
+                cancelled = theme::text_button(ui, "Cancel");
             });
         });
         if confirmed {
@@ -410,10 +404,12 @@ impl App {
 
         egui::Panel::left("navigation")
             .resizable(false)
-            .exact_size(150.0)
+            .show_separator_line(false)
+            .exact_size(180.0)
             .show(ui, |ui| self.sidebar(ui));
         if self.task.is_some() || self.notice.is_some() {
-            egui::Panel::bottom("notices").show(ui, |ui| {
+            let panel = egui::Panel::bottom("notices").show_separator_line(false);
+            panel.show(ui, |ui| {
                 ui.add_space(6.0);
                 self.notices(ui);
                 ui.add_space(6.0);

@@ -34,10 +34,10 @@ struct Section<T> {
 }
 
 trait Document: Clone + PartialEq + Serialize + DeserializeOwned + Send + 'static {
-    const TITLE: &'static str;
-    const HELP: &'static str;
     const DUMP: ControlRequest;
 
+    fn title() -> &'static str;
+    fn help() -> &'static str;
     fn load_request(yaml: String) -> ControlRequest;
     fn section(page: &mut SettingsPage) -> &mut Section<Self>;
     fn edit(&mut self, ui: &mut Ui, app: &mut App);
@@ -64,7 +64,7 @@ impl SettingsPage {
     }
 
     pub fn show(&mut self, ui: &mut Ui, app: &mut App) {
-        ui.heading("Settings");
+        theme::title(ui, "Settings");
         self.firewall.show(ui, app);
         self.node.show(ui, app);
         self.routes.show(ui, app);
@@ -94,9 +94,9 @@ impl<T: Document> Section<T> {
     }
 
     fn show(&mut self, ui: &mut Ui, app: &mut App) {
-        ui.push_id(T::TITLE, |ui| {
-            theme::section(ui, T::TITLE, |ui| {
-                theme::hint(ui, T::HELP);
+        ui.push_id(T::title(), |ui| {
+            theme::section(ui, T::title(), |ui| {
+                theme::hint(ui, T::help());
                 match &mut self.yaml {
                     Some(yaml) => theme::code_editor(ui, yaml, 10),
                     None => self.draft.edit(ui, app),
@@ -162,7 +162,7 @@ impl<T: Document> Section<T> {
             if let Screen::Settings(page) = &mut app.screen {
                 *T::section(page) = section;
             }
-            let mut lines = vec![format!("Saved: {}", T::TITLE)];
+            let mut lines = vec!["Saved the settings".to_string()];
             lines.extend(warnings);
             app.show_message(lines.join("\n"));
         });
@@ -173,7 +173,7 @@ impl<T: Document> Section<T> {
 fn edit_networks(ui: &mut Ui, selection: &mut NetworkSelectionSpec, joined: &[ZoneInfo]) {
     let NetworkSelectionSpec(selection) = selection;
     let mut all = *selection == NetworkSelection::All;
-    if ui.checkbox(&mut all, "All networks").changed() {
+    if theme::checkbox(ui, &mut all, "All networks") {
         *selection = if all {
             NetworkSelection::All
         } else {
@@ -190,7 +190,7 @@ fn edit_networks(ui: &mut Ui, selection: &mut NetworkSelectionSpec, joined: &[Zo
                 NetworkSelector::Name(name) => *name == zone.domain,
             };
             let mut enabled = selected.iter().any(is_zone);
-            if ui.checkbox(&mut enabled, &zone.domain).changed() {
+            if theme::checkbox(ui, &mut enabled, &zone.domain) {
                 selected.retain(|selector| !is_zone(selector));
                 if enabled {
                     selected.push(NetworkSelector::Name(zone.domain.clone()));
@@ -207,7 +207,7 @@ fn edit_networks(ui: &mut Ui, selection: &mut NetworkSelectionSpec, joined: &[Zo
                 return true;
             }
             let mut enabled = true;
-            ui.checkbox(&mut enabled, format!("{name} (not joined)"));
+            theme::checkbox(ui, &mut enabled, &format!("{name} (not joined)"));
             enabled
         });
     });

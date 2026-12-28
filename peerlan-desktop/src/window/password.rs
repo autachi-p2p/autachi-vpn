@@ -43,8 +43,8 @@ impl NewPassword {
     }
 
     pub fn check(&self) -> Result<String> {
-        ensure!(!self.password.is_empty(), "Enter a password");
-        ensure!(self.password == self.repeated, "The passwords differ");
+        ensure!(!self.password.is_empty(), "{}", "Enter a password");
+        ensure!(self.password == self.repeated, "{}", "The passwords differ");
         Ok(self.password.clone())
     }
 }
@@ -52,7 +52,7 @@ impl NewPassword {
 impl PasswordDialog {
     fn check(&self) -> Result<Passwords> {
         let is_missing = self.current.as_ref().is_some_and(String::is_empty);
-        ensure!(!is_missing, "Enter the current password");
+        ensure!(!is_missing, "{}", "Enter the current password");
         Ok(Passwords {
             current: self.current.clone(),
             new: self.new.as_ref().map(NewPassword::check).transpose()?,
@@ -79,10 +79,9 @@ impl App {
             if let Some(error) = &dialog.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            theme::dialog_buttons(ui, |ui| {
                 confirmed = theme::primary_button(ui, dialog.button);
-                cancelled = ui.button("Cancel").clicked();
+                cancelled = theme::text_button(ui, "Cancel");
             });
             confirmed |= ui.input(|input| input.key_pressed(Key::Enter));
         });

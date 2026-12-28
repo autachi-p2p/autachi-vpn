@@ -1,0 +1,7 @@
+// To sign the app without selecting your team in Xcode again after each
+// generate-project.sh, create Signing.local.xcconfig (ignored by git) with:
+//
+//   DEVELOPMENT_TEAM = ABCDE12345
+//
+// The ? makes the file optional.
+#include? "Signing.local.xcconfig"

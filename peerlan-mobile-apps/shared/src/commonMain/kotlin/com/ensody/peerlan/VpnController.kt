@@ -131,9 +131,6 @@ public object VpnControllerProvider {
         this.service = service
     }
 
-    // Named `obtain` (not `get`) because Swift export maps the object's
-    // singleton accessor to `<name>_get` in C, which would collide with a
-    // method of the same name.
-    public fun obtain(): VpnController =
+    public fun get(): VpnController =
         checkNotNull(service) { "VpnController not registered" }
 }

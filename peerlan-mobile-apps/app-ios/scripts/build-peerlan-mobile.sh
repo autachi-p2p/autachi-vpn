@@ -19,9 +19,9 @@ BINDINGS_DIR="$APP_IOS/Sources/PeerLanMobile"
 export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:/usr/bin:$PATH"
 unset SDKROOT
 
-# Kotlin/Native's Swift export and the app both target iOS 18+; the Rust core
-# also needs a modern deployment target (aws-lc's ___chkstk_darwin is not
-# available on the default iOS 10 min).
+# The Rust core needs a modern deployment target (aws-lc's ___chkstk_darwin is
+# not available on the default iOS 10 min), but not a newer one than the app's
+# (see project.yml).
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
 
 # Skip when up to date: the xcframework exists and no Rust source that feeds

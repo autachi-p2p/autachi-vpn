@@ -33,7 +33,7 @@ private func openInvite(_ url: URL) {
 /// app uses) in a `UIViewController`.
 private struct ComposeView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController {
-        MainViewController()
+        MainViewControllerKt.MainViewController()
     }
 
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}

@@ -1,7 +1,4 @@
-@file:OptIn(org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi::class)
-
 import com.ensody.buildlogic.setupBuildLogic
-import org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile
 
 plugins {
     id("com.ensody.build-logic.androidlib")
@@ -9,15 +6,6 @@ plugins {
     id("com.ensody.build-logic.compose")
     alias(libs.plugins.kotlin.serialization)
 }
-
-// The Swift export bridge (Kotlin 2.4.20) compiles *generated* Kotlin code
-// that still trips warnings (kotlinx.coroutines opt-in, redundant elvis).
-// Those aren't ours to fix, so relax the strict -Werror only for the
-// SwiftExport compilations; everything else stays warnings-as-errors.
-tasks.matching { it.name.startsWith("compileSwiftExportMainKotlin") }
-    .configureEach {
-        (this as KotlinNativeCompile).compilerOptions.allWarningsAsErrors.set(false)
-    }
 
 setupBuildLogic {
     kotlin {
@@ -39,30 +27,17 @@ setupBuildLogic {
             implementation(libs.androidx.activity.compose)
         }
 
-        // Deprecated in favor of `export { swift { } }`, but with that one
-        // Kotlin 2.5.0 generates Swift code for androidx.lifecycle that
-        // doesn't compile.
-        @Suppress("DEPRECATION")
-        swiftExport {
-            moduleName = "Shared"
-
-            flattenPackage = "com.ensody.peerlan"
-        }
-
-        // C bridge into libpeerlan_mobile for the app process (node identity +
-        // DNS entries; the tunnel itself runs in the PacketTunnelProvider
-        // extension via the UniFFI Swift bindings).  The symbols are provided
-        // by the iOS app target.
-        iosArm64 {
-            compilations.getByName("main") {
-                cinterops.create("peerlanBridge") {
-                    packageName("peerlanBridge")
-                    header("src/iosMain/cinterop/vpn_bridge.h")
-                }
+        listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
+            // Not Swift export, because that needs iOS 18.
+            target.binaries.framework {
+                baseName = "Shared"
+                isStatic = true
             }
-        }
-        iosSimulatorArm64 {
-            compilations.getByName("main") {
+            // C bridge into libpeerlan_mobile for the app process (node
+            // identity + DNS entries; the tunnel itself runs in the
+            // PacketTunnelProvider extension via the UniFFI Swift bindings).
+            // The symbols are provided by the iOS app target.
+            target.compilations.getByName("main") {
                 cinterops.create("peerlanBridge") {
                     packageName("peerlanBridge")
                     header("src/iosMain/cinterop/vpn_bridge.h")

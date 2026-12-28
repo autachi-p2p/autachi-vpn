@@ -60,7 +60,7 @@ public fun MainUi() {
 @Composable
 private fun VpnScreen(snackbarHostState: SnackbarHostState, modifier: Modifier = Modifier) {
     val viewModel by buildViewModel {
-        VpnViewModel(scope, VpnControllerProvider.obtain())
+        VpnViewModel(scope, VpnControllerProvider.get())
     }
     val errorDisplay = LocalErrorDisplay.current
     val isRunning by viewModel.isRunning.collectAsStateWithLifecycle()

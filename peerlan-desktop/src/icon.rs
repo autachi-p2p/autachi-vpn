@@ -45,6 +45,12 @@ const DEVICES: [Point; 2] = [[36.0, 62.0], [64.0, 35.0]];
 const DEVICE_RADIUS: f32 = 11.8;
 const LINK_RADIUS: f32 = 4.6;
 
+/// Most of the shield's area is in its wide upper part, so it looks too high
+/// when its top and tip are equally far from the edges. With the center of its
+/// area in the middle (2.6) it looks too low. On a background it is lowered by
+/// half of that.
+const LOWERED: f32 = 1.3;
+
 impl Icon {
     /// The shield in a circle; gray while the VPN doesn't run.
     pub fn colored(size: u32, active: bool) -> Self {
@@ -64,7 +70,8 @@ impl Icon {
         };
         let outline = outline();
         Self::draw(size, |point, coverage| {
-            let mark = mark(&outline, point, scale, &coverage);
+            let on_shield = [point[0], point[1] - LOWERED * scale];
+            let mark = mark(&outline, on_shield, scale, &coverage);
             let color = std::array::from_fn(|i| {
                 let (from, to) = (f32::from(color[i]), f32::from(WHITE[i]));
                 (from + (to - from) * mark).round() as u8

@@ -41,7 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
 public fun MainUi() {
-    MaterialTheme {
+    PeerLanTheme {
         val snackbarHostState = remember { SnackbarHostState() }
         val scope = rememberCoroutineScope()
         val errorDisplay = remember { SnackbarErrorDisplay(snackbarHostState, scope) }

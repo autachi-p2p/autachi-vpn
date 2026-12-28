@@ -32,15 +32,11 @@ use tracing::{debug, error, info, trace, warn};
 pub const ALPN: &[u8] = b"peerlan/1";
 
 /// How often the connection pool is swept for connections that iroh has
-/// already closed. Open connections are never evicted for idleness: the QUIC
-/// connection stays alive through keepalives, so removing only our pool entry
-/// would drop the return path for outbound-only peers until the connection is
-/// reset and accepted again.
+/// already closed. The sweep never evicts an open connection: removing only
+/// our pool entry would drop the return path for outbound-only peers. Idle
+/// connections are closed by their reader, and only on mobile (see
+/// [`ProtocolConfig::close_idle_after`]).
 const CONNECTION_CLEANUP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
-
-/// Minimum interval between activity-timestamp updates on a busy connection.
-/// The idle-eviction timeout is much larger, so a coarse timestamp is enough.
-const ACTIVITY_TOUCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Backstop for a connection that iroh never reports as closed.
 ///
@@ -128,8 +124,6 @@ impl fmt::Display for PeerIdDisplay {
 struct ConnectionEntry {
     conn: iroh::endpoint::Connection,
     last_activity: SystemTime,
-    /// Monotonic time of the last `last_activity` update.
-    last_touch: Instant,
     /// When `last_udp_rx` was sampled.
     last_rx_sample: SystemTime,
     /// The connection's received-datagram counter at the last sample.
@@ -158,7 +152,6 @@ impl ConnectionEntry {
         Self {
             conn,
             last_activity: now,
-            last_touch: Instant::now(),
             last_rx_sample: now,
             last_udp_rx,
             last_rx_change: now,
@@ -169,11 +162,7 @@ impl ConnectionEntry {
     }
 
     fn touch(&mut self) {
-        let now = Instant::now();
-        if now.duration_since(self.last_touch) >= ACTIVITY_TOUCH_INTERVAL {
-            self.last_touch = now;
-            self.last_activity = SystemTime::now();
-        }
+        self.last_activity = SystemTime::now();
     }
 }
 
@@ -333,9 +322,9 @@ impl Drop for DialGuard<'_> {
 /// that fails evicts the stale entry and retries the packet exactly once
 /// on a fresh connection.
 /// Closed connections are swept out periodically.  Open connections are kept
-/// even when the application is idle: keepalives keep the QUIC connection
-/// alive, and an evicted pool entry would silently break return traffic to
-/// outbound-only peers.  Dead connections are detected by iroh's own idle
+/// on desktop even when the application is idle.  Mobile closes them after
+/// [`ProtocolConfig::close_idle_after`], because their keepalives would keep
+/// the radio awake.  Dead connections are detected by iroh's own idle
 /// timeout ([`crate::node::QUIC_IDLE_TIMEOUT`]) and reappear as
 /// `close_reason`.
 pub struct VpnProtocol {
@@ -352,8 +341,7 @@ pub struct VpnProtocol {
     /// peers closed while the network was away are dropped.
     dns_upstreams: Arc<DnsUpstreams>,
     /// Shared wakeup detection: sampled by event-driven triggers (screen-on,
-    /// first DNS lookup / connection attempt after a sleep); a wall-clock gap
-    /// of more than 10s between samples means the device slept.
+    /// first DNS lookup / connection attempt after a sleep).
     wakeup: StandbyDetector,
     /// mDNS lookup, re-bound to the current interface set on network change
     /// (None when mDNS is disabled).
@@ -372,6 +360,11 @@ pub struct ProtocolConfig {
     pub mdns: Option<MdnsLookup>,
     pub networks: Arc<Networks>,
     pub access: Arc<AccessControl>,
+    /// Closes connections that carried no packets for this long, so their
+    /// keepalives don't drain a phone's battery. The next packet reconnects,
+    /// but the peer can't reach an outbound-only node until then. `None` keeps
+    /// them open.
+    pub close_idle_after: Option<std::time::Duration>,
 }
 
 /// Delivery of received packets to the TUN, shared by all connections.
@@ -405,6 +398,8 @@ struct Shared {
     dns: Arc<Networks>,
     /// Firewall and router member rules.
     access: Arc<AccessControl>,
+    /// See [`ProtocolConfig::close_idle_after`].
+    close_idle_after: Option<std::time::Duration>,
 }
 
 /// An authenticated sender as seen by its datagram reader.
@@ -448,20 +443,30 @@ impl NetworkEvents {
     /// protocol at the start of DNS lookups and connection attempts — the
     /// first activity after a gap is exactly when stale state would be used,
     /// so recovery runs lazily on demand instead of on a background timer.
-    /// The gap is measured against the previous trigger of any kind (10s
-    /// threshold, shared [`StandbyDetector`]), so a burst of triggers around
-    /// one wakeup recovers at most once.
+    /// All triggers share one [`StandbyDetector`], which counts only the time
+    /// the device really slept since the previous trigger, so a burst of
+    /// triggers around one wakeup recovers at most once.
     pub async fn wakeup_check(&self) {
         if self.wakeup.check() {
             self.standby_recovery().await;
         }
     }
 
+    /// Reports that the phone's screen was turned on or off.  Turning it on is
+    /// a wakeup.  While it is off, DNS lookups are tried less often during an
+    /// outage (see [`DnsUpstreams::set_in_background`]).
+    pub async fn screen_changed(&self, on: bool) {
+        self.dns_upstreams.set_in_background(!on);
+        if on {
+            self.wakeup_check().await;
+        }
+    }
+
     /// Full standby recovery: close pooled connections that survived the
     /// sleep (zombies — the peer closed its side, and iroh's remote state
-    /// keeps a stale selected path), then run [`Self::network_change`] so the
-    /// next packet reconnects via fresh discovery (direct + freshly reopened
-    /// relays).
+    /// keeps a stale selected path), then recover like after a network change,
+    /// so the next packet reconnects via fresh discovery (direct + freshly
+    /// reopened relays).
     pub async fn standby_recovery(&self) {
         info!("Standby detected, closing zombie connections");
         let zombie_count = self.stats.connections.len();
@@ -471,7 +476,8 @@ impl NetworkEvents {
         self.stats.connections.clear();
         self.stats.publish();
         debug!("Closed {zombie_count} zombie connection(s) after standby");
-        self.network_change().await;
+        self.dns_upstreams.reset_after_standby();
+        self.reconnect().await;
     }
 
     /// Notifies the protocol that the underlying network may have changed.
@@ -495,9 +501,14 @@ impl NetworkEvents {
     /// zombies after the switch and would otherwise make the first queries
     /// hang until their timeout.
     pub async fn network_change(&self) {
+        self.dns_upstreams.reset_transport();
+        self.reconnect().await;
+    }
+
+    /// Recovers everything but the DNS upstreams.
+    async fn reconnect(&self) {
         self.dial_cooldowns.clear();
         self.relay_pool.on_network_change();
-        self.dns_upstreams.reset_transport();
         // The mDNS responder re-binds to the current set of acceptable
         // interfaces (its sockets are tied to interfaces that may have
         // appeared or vanished with the network change).
@@ -523,6 +534,7 @@ impl VpnProtocol {
                 dial_cooldowns: Arc::new(DashMap::new()),
                 dns: config.networks,
                 access: config.access,
+                close_idle_after: config.close_idle_after,
             },
             to_network_rx: config.to_network_rx,
             peer_tx: Arc::new(DashMap::new()),
@@ -820,8 +832,7 @@ impl VpnProtocol {
 
     /// Evicts connections that iroh has closed underneath us, and prunes
     /// expired dial cooldowns so unreachable peers don't grow that map
-    /// forever.  Open idle connections are deliberately kept; their QUIC
-    /// connection is alive via keepalives.
+    /// forever.
     fn spawn_connection_cleanup(&self) -> AbortOnDropHandle<()> {
         let stats = self.shared.stats.clone();
         let dial_cooldowns = self.shared.dial_cooldowns.clone();
@@ -873,7 +884,7 @@ impl VpnProtocol {
     /// stale state — an OS wakeup event (screen-on), the start of a DNS
     /// lookup (TUN packet path) or a connection attempt
     /// ([`Self::send_loop`]) — calls [`NetworkEvents::wakeup_check`], which
-    /// recovers when the wall-clock gap since the last trigger exceeds 10s
+    /// recovers when the device slept for more than 10s since the last trigger
     /// (see the shared [`StandbyDetector`]).  `Instant` freezes during
     /// sleep (Apple Silicon, Android), so iroh's own wakeup detection
     /// never fires.  The relay pool is recovered through
@@ -888,10 +899,9 @@ impl VpnProtocol {
     ///
     /// Desktop additionally runs a periodic watchdog: there are no OS
     /// wakeup events wired up, and battery is not a concern, so the 5s
-    /// sampler detects the sleep proactively and keeps consecutive samples
-    /// close together during idle-but-awake periods (preventing quiet
-    /// pauses from counting as standby).  Mobile is purely event-driven —
-    /// the app reports wakeup events, so no background sampling.
+    /// sampler detects the sleep proactively.  Windows needs it, too, to tell
+    /// a sleep from a quiet pause.  Mobile is purely event-driven — the app
+    /// reports wakeup events, so no background sampling.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn spawn_standby_watchdog(&self) -> AbortOnDropHandle<()> {
         let events = self.events();
@@ -933,8 +943,8 @@ impl VpnProtocol {
                 // standby before the dial, so it never uses zombie
                 // connections or a stale NAT-mapped address.  This is the
                 // connection-establishment trigger: recovery runs only when
-                // the wall-clock gap since the last trigger (screen-on, DNS
-                // lookup, previous dial) exceeds 10s.
+                // the device slept for more than 10s since the last trigger
+                // (screen-on, DNS lookup, previous dial).
                 self.events().wakeup_check().await;
 
                 // Make sure the relay pool has discovered our NAT-mapped
@@ -1579,9 +1589,17 @@ impl Shared {
             access,
             dns,
             packets,
+            close_idle_after,
             ..
         } = &self;
         let registry = &packets.registry;
+        // Checked often, because this timer stands still while a phone sleeps.
+        let mut idle_check = close_idle_after.map(|after| {
+            let mut check = tokio::time::interval(after / 12);
+            check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            (check, after)
+        });
+        let mut last_received = SystemTime::now();
         // Cache the connection on its first datagram so the send path can
         // reuse it for return traffic. Outbound-initiated connections are
         // already in the pool and pass their relay gate in.
@@ -1631,6 +1649,30 @@ impl Shared {
                     reassembler.expire(Instant::now());
                     continue;
                 }
+                after = async {
+                    match &mut idle_check {
+                        Some((check, after)) => {
+                            check.tick().await;
+                            *after
+                        }
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    // Traffic over another connection to this peer counts,
+                    // too. This one stays then, as the peer may send over it.
+                    let last_used = stats
+                        .connections
+                        .get(&peer_id)
+                        .map_or(last_received, |entry| entry.last_activity);
+                    if last_used.elapsed().unwrap_or_default() < after {
+                        continue;
+                    }
+                    info!("Closing idle connection to {base32_id}");
+                    conn.close(noq::VarInt::from(0u32), b"idle");
+                    stats.connections.remove(&peer_id);
+                    stats.publish();
+                    break;
+                }
                 changed = access_changes.changed() => {
                     if changed.is_err() {
                         break;
@@ -1646,6 +1688,7 @@ impl Shared {
             if count == 0 {
                 continue;
             }
+            last_received = SystemTime::now();
 
             // The accepted connection carries return traffic for this peer
             // (critical for outbound-only peers, which can never be dialed

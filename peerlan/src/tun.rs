@@ -505,9 +505,9 @@ impl TunBridge {
         let max_payload = self.link.mtu.saturating_sub(40 + 8);
         self.dns.spawn(async move {
             let _permit = permit;
-            // Standby recovery trigger: if the wall-clock gap since the last
-            // trigger (screen-on, DNS lookup, connection attempt) exceeds 10s,
-            // the device likely slept — recover before answering, so the query
+            // Standby recovery trigger: if the device slept since the last
+            // trigger (screen-on, DNS lookup, connection attempt), recover
+            // before answering, so the query
             // never uses stale DoH/DoT connections or zombie sessions.
             if let Some(events) = events {
                 events.wakeup_check().await;

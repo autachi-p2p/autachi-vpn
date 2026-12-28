@@ -209,8 +209,8 @@ The per-peer task drains up to 32 packets, then does, per batch:
    `fragment::encode`. Peer IDs are formatted as z32 only through a lazy
    `Display` wrapper, so log arguments are not allocated on the normal path.
 5. One `conn.send_many_datagrams(&batch)` call.
-6. One `connections.get_mut(&dest)` and `entry.touch()`; the wall-clock
-   timestamp is updated at most once per second.
+6. One `connections.get_mut(&dest)` and `entry.touch()`, which stores the
+   wall-clock time.
 
 `DashMap` uses the default `RandomState` (SipHash 1-3) for all of these maps,
 including the 40-byte flow key.
@@ -226,8 +226,7 @@ including the 40-byte flow key.
    create a `ConnectionEntry` on the first datagram.
 2. Once per batch: `connections.contains_key(&peer_id)` and
    `connections.get_mut(&peer_id)` plus `entry.touch()`, and one atomic load
-   of the relay policy. The wall-clock timestamp is updated at
-   most once per second.
+   of the relay policy.
 3. Per datagram, `FragmentReassembler::accept`: whole IP packets pass through
    unchanged; a fragment is copied into a bounded per-connection assembly and
    returned only when complete.

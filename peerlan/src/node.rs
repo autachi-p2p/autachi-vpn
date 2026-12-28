@@ -3,7 +3,7 @@ use crate::config::RuntimeConfig;
 use crate::dns::{BaseResolver, DnsUpstreams, VpnResolver};
 use crate::firewall::ConnectionTracker;
 use crate::mapping::Registry;
-use crate::networks::Networks;
+use crate::networks::{IS_MOBILE, Networks};
 use crate::policy::{AlpnState, PolicyFiles, PolicyRuntime, PolicyTargets, resolve_routes};
 use crate::protocol::{NetworkEvents, PacketPath, ProtocolConfig, VpnProtocol};
 use crate::tun::{TunBridge, TunChannels, TunLink};
@@ -58,6 +58,10 @@ const DATAGRAM_RECEIVE_BUFFER: usize = 4 * 1024 * 1024;
 /// notices, while full TUN packets are fragmented below IP until the path is
 /// proven large enough.
 const INITIAL_QUIC_MTU: u16 = 1200;
+
+/// How long a phone keeps a connection without packets open. Long enough for
+/// apps that send something every minute to stay reachable for their server.
+const MOBILE_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// QUIC transport: start from the minimum UDP payload budget and let PMTUD
 /// probe upward. Packets larger than the current datagram limit are
@@ -377,6 +381,7 @@ impl VpnNode {
             mdns: mdns_lookup,
             networks: networks.clone(),
             access: access.clone(),
+            close_idle_after: IS_MOBILE.then_some(MOBILE_IDLE_TIMEOUT),
         });
 
         // DNS lookups in the TUN path share the protocol's network events so

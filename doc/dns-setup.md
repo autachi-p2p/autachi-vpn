@@ -62,6 +62,13 @@ seconds, because after a wakeup the first queries arrive before the network is
 back. A network change drops all connections and health state and restarts the
 held queries at once.
 
+If the outage goes on and at least three different names have failed, only one
+query at a time is sent to the upstreams. The others wait for its result and
+fail with SERVFAIL if it does. The next attempt follows after 10 seconds. While
+an Android phone's screen is off, the pause is 20 seconds at first and doubles
+up to about 5 minutes. The limit ends with the first answer, a network change
+or when the screen turns on. Cached names are answered all the time.
+
 To save battery on mobile:
 
 - Nothing is sent without a client query: no health checks, no keepalives.
@@ -69,8 +76,10 @@ To save battery on mobile:
 - A working first upstream is the only one contacted.
 - Identical queries share one lookup. A burst of queries shares one connection
   per DoH server, and at most four per DoT server.
-- Queries are held only at the start of an outage. Later ones fail at once, so
-  a device without a network isn't kept awake.
+- During an outage hardly anything is sent, so a phone in a pocket without
+  reception isn't kept awake.
+- Looking up an upstream's hostname stops asking further base resolvers after
+  2.5 seconds.
 
 The upstream hostnames are resolved once per day, and again when an upstream
 fails. If the base resolver doesn't answer, the last known addresses stay in

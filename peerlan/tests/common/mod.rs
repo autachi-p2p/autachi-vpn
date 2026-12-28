@@ -24,13 +24,13 @@ use peerlan::networks::{
 };
 use peerlan::packet::{OutboundPacket, Packet};
 use peerlan::ports::LocalhostPorts;
-use peerlan::protocol::{PacketPath, ProtocolConfig, VpnProtocol};
+use peerlan::protocol::{ConnectionStats, PacketPath, ProtocolConfig, VpnProtocol};
 use peerlan::tun::{TunBridge, TunChannels, TunLink};
 use std::net::Ipv6Addr;
 use std::sync::Arc;
 use std::time::Duration;
 use time::OffsetDateTime;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
@@ -264,6 +264,7 @@ pub struct TestNode {
     pub access: Arc<AccessControl>,
     pub tracker: Arc<ConnectionTracker>,
     pub mtu: u16,
+    pub connections: watch::Receiver<ConnectionStats>,
     _dir: tempfile::TempDir,
     _shutdown: CancellationToken,
     _handle: tokio::task::JoinHandle<()>,
@@ -346,8 +347,7 @@ pub async fn build_node(
         bundle,
         firewall,
         routed_networks,
-        DEFAULT_TUN_MTU,
-        None,
+        NodeOptions::default(),
     )
     .await
 }
@@ -359,7 +359,11 @@ pub async fn build_node_with_mtu(
     routed_networks: NetworkSelection,
     mtu: u16,
 ) -> TestNode {
-    build_node_with_options(secret, bundle, firewall, routed_networks, mtu, None).await
+    let options = NodeOptions {
+        mtu,
+        ..Default::default()
+    };
+    build_node_with_options(secret, bundle, firewall, routed_networks, options).await
 }
 
 pub async fn build_node_with_transport(
@@ -375,20 +379,43 @@ pub async fn build_node_with_transport(
         bundle,
         firewall,
         routed_networks,
-        mtu,
-        Some(transport),
+        NodeOptions {
+            mtu,
+            transport: Some(transport),
+            ..Default::default()
+        },
     )
     .await
 }
 
-async fn build_node_with_options(
+pub struct NodeOptions {
+    pub mtu: u16,
+    pub transport: Option<QuicTransportConfig>,
+    pub close_idle_after: Option<Duration>,
+}
+
+impl Default for NodeOptions {
+    fn default() -> Self {
+        Self {
+            mtu: DEFAULT_TUN_MTU,
+            transport: None,
+            close_idle_after: None,
+        }
+    }
+}
+
+pub async fn build_node_with_options(
     secret: SecretKey,
     bundle: &TestBundle,
     firewall: Vec<FirewallRule>,
     routed_networks: NetworkSelection,
-    mtu: u16,
-    transport: Option<QuicTransportConfig>,
+    options: NodeOptions,
 ) -> TestNode {
+    let NodeOptions {
+        mtu,
+        transport,
+        close_idle_after,
+    } = options;
     let dir = tempfile::TempDir::new().unwrap();
     let dns = Networks::load(dir.path()).unwrap();
     dns.import_bundle(&bundle.servers, Some(&bundle.clients), None, None)
@@ -429,7 +456,9 @@ async fn build_node_with_options(
         mdns: None,
         networks: dns.clone(),
         access: access.clone(),
+        close_idle_after,
     });
+    let connections = protocol.stats_receiver();
     let shutdown = CancellationToken::new();
     let protocol_shutdown = shutdown.clone();
     let handle = tokio::spawn(async move {
@@ -450,6 +479,7 @@ async fn build_node_with_options(
         access,
         tracker,
         mtu,
+        connections,
         _dir: dir,
         _shutdown: shutdown,
         _handle: handle,

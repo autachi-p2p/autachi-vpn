@@ -14,6 +14,7 @@ import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.edit
@@ -56,10 +57,10 @@ class VpnTunnelService : VpnService() {
     // Android); null while the tunnel is down.
     private var networkMonitor: NetworkChangeMonitor? = null
 
-    // Delivers screen-on events to the core so a wakeup from sleep (or Doze
-    // exit) recovers stale connections promptly; null while the tunnel is
-    // down.
-    private var screenOnReceiver: BroadcastReceiver? = null
+    // Reports to the core whether the screen is on, so it recovers stale
+    // connections after a sleep and saves battery while the phone isn't used;
+    // null while the tunnel is down.
+    private var screenReceiver: BroadcastReceiver? = null
 
     // Whether the established tunnel currently carries the temporary 2000::
     // host route (only while the underlying network has no global IPv6).
@@ -204,7 +205,7 @@ class VpnTunnelService : VpnService() {
             // Reconcile with the monitor's first sample: the network may have
             // changed between the initial route decision and the VPN coming up.
             refreshIpv6FallbackRoute(runner)
-            registerScreenOnReceiver(runner)
+            registerScreenReceiver(runner)
         } catch (t: Throwable) {
             Log.e(TAG, "VpnRunner.start failed", t)
             handleBringUpFailure("VpnRunner.start() threw")
@@ -322,26 +323,24 @@ class VpnTunnelService : VpnService() {
     }
 
     /**
+     * Reports the screen state to the core, now and on every change.
+     *
      * A screen-on is the most reliable "device woke up" signal: it fires on
-     * every interactive wakeup, including when Doze exits.  The core's
-     * [wakeupCheck] recovers only when a real sleep was detected — a
-     * wall-clock gap of more than 10s since the last trigger — so
-     * notification glances that briefly turn the screen on don't churn
-     * sessions.
+     * every interactive wakeup, including when Doze exits.  The core then
+     * closes its connections only if the phone really slept for more than
+     * 10s, so notification glances that briefly turn the screen on don't
+     * churn sessions.
      */
-    private fun registerScreenOnReceiver(runner: VpnRunner) {
-        if (screenOnReceiver != null) return
+    private fun registerScreenReceiver(runner: VpnRunner) {
+        if (screenReceiver != null) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action != Intent.ACTION_SCREEN_ON) return
+                val on = intent.action == Intent.ACTION_SCREEN_ON
                 // The FFI call blocks briefly on the core runtime; keep it
                 // off the broadcast thread.
                 nodeExecutor.execute {
-                    try {
-                        runner.wakeupCheck()
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "wakeupCheck() failed", t)
-                    }
+                    reportScreen(runner, on)
+                    if (!on) return@execute
                     try {
                         // Network callbacks can be missed while the device
                         // sleeps; re-check the route after a wakeup.
@@ -354,15 +353,25 @@ class VpnTunnelService : VpnService() {
         }
         registerReceiver(
             receiver,
-            IntentFilter(Intent.ACTION_SCREEN_ON),
+            IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) },
             Context.RECEIVER_NOT_EXPORTED,
         )
-        screenOnReceiver = receiver
+        screenReceiver = receiver
+        // Always-on VPN starts the service while the screen may be off.
+        reportScreen(runner, on = getSystemService(PowerManager::class.java).isInteractive)
     }
 
-    private fun unregisterScreenOnReceiver() {
-        val receiver = screenOnReceiver ?: return
-        screenOnReceiver = null
+    private fun reportScreen(runner: VpnRunner, on: Boolean) {
+        try {
+            runner.screenChanged(on)
+        } catch (t: Throwable) {
+            Log.w(TAG, "screenChanged() failed", t)
+        }
+    }
+
+    private fun unregisterScreenReceiver() {
+        val receiver = screenReceiver ?: return
+        screenReceiver = null
         try {
             unregisterReceiver(receiver)
         } catch (_: IllegalArgumentException) {
@@ -382,7 +391,7 @@ class VpnTunnelService : VpnService() {
         AndroidVpnController.reportError(reason)
         networkMonitor?.stop()
         networkMonitor = null
-        unregisterScreenOnReceiver()
+        unregisterScreenReceiver()
         try {
             dnsProxy?.stop()
         } catch (t: Throwable) {
@@ -417,7 +426,7 @@ class VpnTunnelService : VpnService() {
         ipv6FallbackRouteActive = false
         networkMonitor?.stop()
         networkMonitor = null
-        unregisterScreenOnReceiver()
+        unregisterScreenReceiver()
         try {
             dnsProxy?.stop()
         } catch (t: Throwable) {

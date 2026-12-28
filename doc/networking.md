@@ -186,9 +186,20 @@ firewall:
 - Accepted connections enter the pool on their first datagram and are
   re-inserted if their pool entry disappeared while the connection stayed
   alive, so the return path for outbound-only peers survives.
-- Open pooled connections are not evicted for idleness. Only connections iroh
-  has closed are swept (every 15 seconds); keepalives keep an idle QUIC
-  connection alive.
+- Desktop keeps idle connections open; keepalives every 5 seconds keep them
+  alive. Only connections iroh has closed are swept (every 15 seconds).
+- Mobile closes a connection after 90 seconds without packets, because the
+  keepalives would keep the phone's radio awake. The next packet to the peer
+  reconnects. Until then the peer can't reach an outbound-only phone. An app
+  that waits for messages from a server therefore has to send something at
+  least once a minute, e.g. a WebSocket ping or a TCP keepalive. Without it, a
+  reply that takes longer than 90 seconds only arrives after the app sends
+  again.
+- After a standby, connections are closed and reopened on demand, because the
+  peers have given up on them. Standby means that the device slept for more
+  than 10 seconds: the wall clock advanced, but the clock that stops during a
+  sleep didn't. Mobile checks this when the screen turns on, on a DNS query and
+  before a dial; desktop also checks every 5 seconds.
 - Dead connections are detected by iroh's QUIC idle timeout (15 seconds); the
   send path reconnects when `close_reason()` reports the close. A 30-second
   no-received-packet backstop (sampled once per second) covers a missed close

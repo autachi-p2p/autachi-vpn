@@ -17,7 +17,7 @@ virtual networks for access-rights management. Connect to other computers as if 
   Updates can be triggered from any seed or server.
   There is no central coordinator and everything is designed to be redundant.
   Note: Within your LAN, mDNS is used, so discovery and state update works even without Internet access (though limited to your LAN of course).
-- **Minimal power consumption** — the mobile app only opens connections on demand and stays completely offline otherwise, except when it serves a network as a server.
+- **Minimal power consumption** — the mobile app only opens connections on demand, closes them after 90 seconds without traffic and stays completely offline otherwise, except when it serves a network as a server.
   Even the Iroh relay connection is closed, so there is no battery drain in the background.
 - **Virtual networks** — the VPN is split into virtual networks.
   Peers must be members of the same network in order to allow communication.

@@ -17,9 +17,10 @@ use hickory_proto::rr::{LowerName, RData, RecordType};
 use hickory_proto::serialize::binary::{BinEncodable, BinEncoder};
 use n0_future::boxed::BoxFuture;
 use n0_future::{FutureExt, FuturesUnordered, StreamExt};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -70,6 +71,10 @@ pub struct DnsUpstreams {
     cache: Mutex<DnsCache>,
     /// Lookups being forwarded right now; identical queries share one.
     in_flight: Mutex<HashMap<CacheKey, watch::Receiver<Option<LookupResult>>>>,
+    /// Held by the only lookup that may ask the upstreams during a long outage.
+    outage_attempt: tokio::sync::Mutex<()>,
+    /// Whether nobody is using the device (the phone's screen is off).
+    in_background: AtomicBool,
     /// The base resolver used to resolve the configured upstreams' hostnames,
     /// replacing the system resolver.  Set once at startup.
     base: OnceLock<Arc<BaseResolver>>,
@@ -94,6 +99,8 @@ struct Timing {
     hedge_delay: Duration,
     /// How long an upstream is avoided after its first failure.
     negative_window: Duration,
+    /// After this long a lookup asks no further upstreams.
+    ask_limit: Duration,
 }
 
 impl Default for Timing {
@@ -101,6 +108,7 @@ impl Default for Timing {
         Self {
             hedge_delay: HEDGE_DELAY,
             negative_window: NEGATIVE_CACHE_WINDOW,
+            ask_limit: Duration::MAX,
         }
     }
 }
@@ -113,8 +121,45 @@ struct UpstreamState {
     health: Vec<Health>,
     /// Whether a background re-test of negative entries is running.
     probe_in_flight: bool,
-    /// Since when no upstream has been reachable.
-    outage_since: Option<SystemTime>,
+    /// Set while no upstream is reachable.
+    outage: Option<Outage>,
+}
+
+/// A time during which no upstream has been reachable.
+struct Outage {
+    since: SystemTime,
+    /// The names that couldn't be looked up, up to [`OUTAGE_NAMES`].
+    names: HashSet<String>,
+    /// Lookups that were tried since the outage is a long one.
+    attempts: u32,
+    last_attempt: SystemTime,
+}
+
+impl Outage {
+    /// Whether lookups are limited. A few different names must have failed, as
+    /// a single one may only have an unreachable name server.
+    fn is_long(&self) -> bool {
+        elapsed(self.since) >= OUTAGE_HOLD && self.names.len() >= OUTAGE_NAMES
+    }
+
+    fn attempt_due(&self, in_background: bool) -> bool {
+        let pause = if in_background {
+            backoff(NEGATIVE_CACHE_WINDOW, self.attempts)
+        } else {
+            OUTAGE_RETRY
+        };
+        self.attempts == 0 || elapsed(self.last_attempt) >= pause
+    }
+}
+
+/// The wall-clock time since `time`, zero if the clock was set back.
+fn elapsed(time: SystemTime) -> Duration {
+    time.elapsed().unwrap_or_default()
+}
+
+/// `window`, doubled with each failure after the first.
+fn backoff(window: Duration, failures: u32) -> Duration {
+    window * (1 << failures.saturating_sub(1).min(MAX_WINDOW_DOUBLINGS))
 }
 
 #[derive(Default, Clone)]
@@ -129,10 +174,8 @@ struct Health {
 
 impl Health {
     fn retest_due(&self, window: Duration) -> bool {
-        let window = window * (1 << self.failures.saturating_sub(1).min(MAX_WINDOW_DOUBLINGS));
         self.negative_since
-            .and_then(|since| since.elapsed().ok())
-            .is_some_and(|elapsed| elapsed >= window)
+            .is_some_and(|since| elapsed(since) >= backoff(window, self.failures))
     }
 }
 
@@ -231,6 +274,8 @@ impl DnsUpstreams {
             tls: OnceLock::new(),
             cache: Mutex::default(),
             in_flight: Mutex::default(),
+            outage_attempt: tokio::sync::Mutex::default(),
+            in_background: AtomicBool::new(false),
             base: OnceLock::new(),
             last_used: Mutex::new(SystemTime::now()),
             idle_notify: Notify::new(),
@@ -305,7 +350,7 @@ impl DnsUpstreams {
             return;
         };
         if !matches!(result, ForwardResult::Unreachable(_)) {
-            state.outage_since = None;
+            state.outage = None;
         }
         let health = &mut state.health[idx];
         match result {
@@ -361,13 +406,67 @@ impl DnsUpstreams {
         }
     }
 
-    /// Whether a query that reached no upstream should be held and retried:
-    /// only at the start of an outage. Later queries fail at once, so a
-    /// device that stays offline is not kept awake.
-    fn hold_during_outage(&self) -> bool {
+    /// Notes that no upstream was reachable to look up `name`. Ignored when
+    /// the network changed since the lookup started at `generation`.
+    fn record_outage(&self, generation: u64, name: String) {
         let mut state = self.state.write().expect("dns upstreams lock poisoned");
-        let since = *state.outage_since.get_or_insert_with(SystemTime::now);
-        since.elapsed().unwrap_or_default() < OUTAGE_HOLD
+        if *self.generation.borrow() != generation {
+            return;
+        }
+        let outage = state.outage.get_or_insert_with(|| Outage {
+            since: SystemTime::now(),
+            names: HashSet::new(),
+            attempts: 0,
+            last_attempt: SystemTime::now(),
+        });
+        if outage.names.len() < OUTAGE_NAMES {
+            outage.names.insert(name);
+        }
+    }
+
+    /// Whether a query that reached no upstream should be held and retried:
+    /// only at the start of an outage, so a device that stays offline is not
+    /// kept awake.
+    fn hold_during_outage(&self) -> bool {
+        let state = self.state.read().expect("dns upstreams lock poisoned");
+        let outage = state.outage.as_ref();
+        outage.is_none_or(|outage| elapsed(outage.since) < OUTAGE_HOLD)
+    }
+
+    fn in_long_outage(&self) -> bool {
+        let state = self.state.read().expect("dns upstreams lock poisoned");
+        state.outage.as_ref().is_some_and(Outage::is_long)
+    }
+
+    /// Whether another lookup may be tried now in a long outage. If so, the
+    /// pause until the next one starts.
+    fn claim_outage_attempt(&self) -> bool {
+        let in_background = self.in_background.load(Ordering::Relaxed);
+        let mut state = self.state.write().expect("dns upstreams lock poisoned");
+        let Some(outage) = &mut state.outage else {
+            return true;
+        };
+        let due = outage.attempt_due(in_background);
+        if due {
+            outage.attempts = outage.attempts.saturating_add(1);
+            outage.last_attempt = SystemTime::now();
+        }
+        due
+    }
+
+    /// Sets whether nobody is using the device (the phone's screen is off).
+    /// Lookups are then tried less often during an outage. Once the device is
+    /// used again, an ongoing outage counts as a new one, so the next queries
+    /// are tried at once.
+    pub fn set_in_background(&self, in_background: bool) {
+        self.in_background.store(in_background, Ordering::Relaxed);
+        if !in_background {
+            let mut state = self.state.write().expect("dns upstreams lock poisoned");
+            state.outage = None;
+        }
+        if let Some(base) = self.base.get() {
+            base.upstreams.set_in_background(in_background);
+        }
     }
 
     /// Why each negative upstream last failed, for the log.
@@ -427,19 +526,32 @@ impl DnsUpstreams {
 
     /// Drops all connections and health state, and restarts held queries.
     ///
-    /// Called on standby wakeup / network change (see
+    /// Called on a network change (see
     /// [`crate::protocol::NetworkEvents::network_change`]): connections that
-    /// survived a sleep or a network switch are zombies, and failures on the
-    /// old network say nothing about the new one.  The base resolver is reset
-    /// the same way, but keeps the resolved upstream addresses.
+    /// survived a network switch are zombies, and failures on the old network
+    /// say nothing about the new one.  The base resolver is reset the same
+    /// way, but keeps the resolved upstream addresses.
     pub fn reset_transport(&self) {
+        self.reset(false);
+    }
+
+    /// Like [`Self::reset_transport`], after a standby.  An outage goes on if
+    /// the device only woke up in the background: a phone without reception
+    /// does that all the time.
+    pub fn reset_after_standby(&self) {
+        self.reset(self.in_background.load(Ordering::Relaxed));
+    }
+
+    fn reset(&self, keep_outage: bool) {
         if let Some(base) = self.base.get() {
-            base.upstreams.reset_transport();
+            base.upstreams.reset(keep_outage);
         }
         let mut state = self.state.write().expect("dns upstreams lock poisoned");
         state.health.fill(Health::default());
         state.probe_in_flight = false;
-        state.outage_since = None;
+        if !keep_outage {
+            state.outage = None;
+        }
         self.idle_disconnect();
         self.in_flight
             .lock()
@@ -786,6 +898,7 @@ impl BaseResolver {
     pub fn new(entries: Vec<DnsUpstream>) -> Self {
         let upstreams = Arc::new(DnsUpstreams::with_timing(Timing {
             hedge_delay: BASE_HEDGE_DELAY,
+            ask_limit: BASE_LOOKUP_TIMEOUT,
             ..Timing::default()
         }));
         upstreams.set(entries);
@@ -823,16 +936,18 @@ impl BaseResolver {
                 Some((ips, _)) => ips,
                 None => Vec::new(),
             };
-            let lookup = |qtype| {
-                let lookup = lookup_records(&this.upstreams, &host, qtype);
-                async move {
-                    timeout(BASE_LOOKUP_TIMEOUT, lookup)
-                        .await
-                        .unwrap_or_default()
-                }
+            // Asks even during a long outage: the lookup that needs the
+            // address is limited already.
+            let (upstreams, name) = (&this.upstreams, &host);
+            let lookup = |qtype| async move {
+                let query = build_host_query(name, qtype)?;
+                let lookup = ask_upstreams(upstreams, &query);
+                let raw = timeout(BASE_LOOKUP_TIMEOUT, lookup).await.ok()??;
+                Some(parse_records(&raw, qtype))
             };
             let (v4, v6) = tokio::join!(lookup(RecordType::A), lookup(RecordType::AAAA));
-            let ips: Vec<IpAddr> = v4.iter().chain(&v6).filter_map(rdata_ip).collect();
+            let records = v4.iter().chain(&v6).flatten();
+            let ips: Vec<IpAddr> = records.filter_map(rdata_ip).collect();
             let (ips, ttl) = if ips.is_empty() {
                 (stale, BASE_STALE_TTL)
             } else {
@@ -1142,8 +1257,13 @@ const HEDGE_DELAY: Duration = Duration::from_secs(1);
 /// rare and have to fit into the timeout of the exchange that needs them.
 const BASE_HEDGE_DELAY: Duration = Duration::from_millis(500);
 /// How long queries are held while no upstream is reachable, e.g. until the
-/// network is back after a wakeup.
+/// network is back after a wakeup.  A longer outage limits the lookups.
 const OUTAGE_HOLD: Duration = Duration::from_secs(6);
+/// How many different names must have failed before an outage limits lookups.
+const OUTAGE_NAMES: usize = 3;
+/// Pause between lookups in a long outage while somebody uses the device.  In
+/// the background it starts at [`NEGATIVE_CACHE_WINDOW`] and doubles.
+const OUTAGE_RETRY: Duration = Duration::from_secs(10);
 /// Pause before a held query is retried; doubles up to [`MAX_RETRY_DELAY`].
 const MIN_RETRY_DELAY: Duration = Duration::from_millis(250);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -1264,9 +1384,31 @@ async fn forward_or_hold(upstreams: &Arc<DnsUpstreams>, query: &[u8]) -> Option<
 
 /// Answers a raw DNS query from the cache or the configured upstreams.
 ///
+/// During a long outage only one lookup at a time asks the upstreams, with
+/// growing pauses, so a phone without reception saves its battery.  The other
+/// queries wait for that lookup and fail if it does.
+async fn forward_to_upstream(upstreams: &Arc<DnsUpstreams>, query: &[u8]) -> Option<Vec<u8>> {
+    if upstreams.in_long_outage() {
+        if let Some(answer) = upstreams.cache_get(query) {
+            return Some(answer);
+        }
+        let _attempt = upstreams.outage_attempt.lock().await;
+        // The previous attempt may have ended the outage.
+        if upstreams.in_long_outage() {
+            if !upstreams.claim_outage_attempt() {
+                return None;
+            }
+            return ask_upstreams(upstreams, query).await;
+        }
+    }
+    ask_upstreams(upstreams, query).await
+}
+
+/// Like [`forward_to_upstream`], but without a limit during outages.
+///
 /// Identical queries share one lookup.  It runs in its own task, so it
 /// completes and updates cache and health even if the caller gives up.
-async fn forward_to_upstream(upstreams: &Arc<DnsUpstreams>, query: &[u8]) -> Option<Vec<u8>> {
+async fn ask_upstreams(upstreams: &Arc<DnsUpstreams>, query: &[u8]) -> Option<Vec<u8>> {
     if let Some(answer) = upstreams.cache_get(query) {
         return Some(answer);
     }
@@ -1294,13 +1436,15 @@ fn join_lookup(
         return lookup.clone();
     }
     let (tx, rx) = watch::channel(None);
-    in_flight.insert(key, rx.clone());
+    in_flight.insert(key.clone(), rx.clone());
+    let generation = *upstreams.generation.borrow();
     let upstreams = upstreams.clone();
     let query = query.to_vec();
     tokio::spawn(async move {
         let answer = forward_uncached(&upstreams, &query).await;
-        if let Some(answer) = &answer {
-            upstreams.cache_put(&query, answer);
+        match &answer {
+            Some(answer) => upstreams.cache_put(&query, answer),
+            None => upstreams.record_outage(generation, key.0),
         }
         let _ = tx.send(Some(answer.map(Arc::new)));
     });
@@ -1351,7 +1495,8 @@ fn response_rcode(response: &[u8]) -> Option<u8> {
 ///
 /// The next upstream is asked as soon as one fails, or in addition when none
 /// has answered within the hedge delay; the first answer wins.  When all fail,
-/// an upstream's error response is returned if there was one.
+/// an upstream's error response is returned if there was one.  No further
+/// upstream is asked once the ask limit is over.
 async fn forward_uncached(upstreams: &Arc<DnsUpstreams>, query: &[u8]) -> Option<Vec<u8>> {
     // Record transport use and make sure the idle-disconnect task is running
     // (it sleeps while no connections exist, so an idle VPN has no timer).
@@ -1375,8 +1520,10 @@ async fn forward_uncached(upstreams: &Arc<DnsUpstreams>, query: &[u8]) -> Option
     let mut unanswered = Vec::new();
     let mut error_response = None;
     let mut next = 0;
+    let started = Instant::now();
+    let may_ask = |next| next < order.len() && started.elapsed() < upstreams.timing.ask_limit;
     loop {
-        if next < order.len() {
+        if may_ask(next) {
             running.push(exchange(next));
             unanswered.push(next);
             next += 1;
@@ -1389,7 +1536,7 @@ async fn forward_uncached(upstreams: &Arc<DnsUpstreams>, query: &[u8]) -> Option
         loop {
             let (i, result) = tokio::select! {
                 Some(finished) = running.next() => finished,
-                () = &mut hedge, if next < order.len() => break,
+                () = &mut hedge, if may_ask(next) => break,
             };
             unanswered.retain(|&other| other != i);
             upstreams.record(generation, &order[i], &result);
@@ -1414,7 +1561,7 @@ async fn forward_uncached(upstreams: &Arc<DnsUpstreams>, query: &[u8]) -> Option
                 }
                 ForwardResult::Unreachable(_) => {}
             }
-            if next < order.len() || running.is_empty() {
+            if may_ask(next) || running.is_empty() {
                 break;
             }
         }
@@ -1758,6 +1905,7 @@ mod tests {
     const TEST_TIMING: Timing = Timing {
         hedge_delay: Duration::from_millis(200),
         negative_window: Duration::from_millis(600),
+        ask_limit: Duration::MAX,
     };
 
     fn upstreams(servers: &[&FakeServer]) -> Arc<DnsUpstreams> {
@@ -1869,10 +2017,97 @@ mod tests {
 
         let dead = DnsUpstream::Udp("127.0.0.1:1".parse().unwrap());
         upstreams.set(vec![dead]);
-        upstreams.state.write().unwrap().outage_since = Some(SystemTime::now() - OUTAGE_HOLD);
+        let failed = outage(1, Duration::ZERO);
+        upstreams.state.write().unwrap().outage = Some(failed);
         let started = Instant::now();
         assert_eq!(ask(&upstreams, "b.example.").await, None);
         assert!(started.elapsed() < Duration::from_millis(200), "not held");
+    }
+
+    /// An outage past its start in which `names` names have failed, with
+    /// attempts until `last_attempt` ago.
+    fn outage(names: usize, last_attempt: Duration) -> Outage {
+        Outage {
+            since: SystemTime::now() - OUTAGE_HOLD,
+            names: (0..names).map(|i| i.to_string()).collect(),
+            attempts: 1,
+            last_attempt: SystemTime::now() - last_attempt,
+        }
+    }
+
+    #[tokio::test]
+    async fn long_outage_limits_lookups() {
+        let server = FakeServer::start(Reply::Silent).await;
+        let upstreams = upstreams(&[&server]);
+        let long = |last_attempt| {
+            upstreams.state.write().unwrap().outage = Some(outage(OUTAGE_NAMES, last_attempt));
+        };
+        let ask_all = || async {
+            let names = ["a.example.", "b.example.", "c.example."];
+            tokio::join!(
+                ask(&upstreams, names[0]),
+                ask(&upstreams, names[1]),
+                ask(&upstreams, names[2])
+            )
+        };
+
+        long(Duration::ZERO);
+        assert_eq!(ask_all().await, (None, None, None));
+        assert_eq!(server.take_queries(), 0, "pause");
+
+        long(OUTAGE_RETRY);
+        assert_eq!(ask_all().await, (None, None, None));
+        assert_eq!(server.take_queries(), 1, "one attempt");
+
+        server.set(Reply::Ok);
+        long(OUTAGE_RETRY);
+        assert_eq!(ask_all().await, (Some(0), Some(0), Some(0)), "recovered");
+
+        long(Duration::ZERO);
+        upstreams.set_in_background(true);
+        upstreams.reset_after_standby();
+        assert_eq!(ask(&upstreams, "d.example.").await, None, "woke up briefly");
+        upstreams.set_in_background(false);
+        assert_eq!(ask(&upstreams, "d.example.").await, Some(0), "screen on");
+    }
+
+    #[test]
+    fn outage_attempts_pause_longer_in_the_background() {
+        // (in the background, attempts so far, pause in seconds)
+        let cases = [
+            (false, 1, 10),
+            (false, 9, 10),
+            (true, 1, 20),
+            (true, 2, 40),
+            (true, 9, 320),
+        ];
+        for (in_background, attempts, pause) in cases {
+            for (elapsed, due) in [(pause - 1, false), (pause, true)] {
+                let outage = Outage {
+                    attempts,
+                    ..outage(OUTAGE_NAMES, Duration::from_secs(elapsed))
+                };
+                let case = format!("{in_background} {attempts} after {elapsed} s");
+                assert_eq!(outage.attempt_due(in_background), due, "{case}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn lookups_stop_asking_after_the_limit() {
+        let mut servers = Vec::new();
+        for _ in 0..4 {
+            servers.push(FakeServer::start(Reply::Silent).await);
+        }
+        let upstreams = Arc::new(DnsUpstreams::with_timing(Timing {
+            ask_limit: TEST_TIMING.hedge_delay * 3 / 2,
+            ..TEST_TIMING
+        }));
+        upstreams.set(servers.iter().map(|s| s.upstream.clone()).collect());
+        let raw = query("a.example.", HickoryRecordType::A);
+        assert_eq!(ask_upstreams(&upstreams, &raw).await, None);
+        let queries: Vec<_> = servers.iter().map(FakeServer::take_queries).collect();
+        assert_eq!(queries, [1, 1, 0, 0]);
     }
 
     #[tokio::test]

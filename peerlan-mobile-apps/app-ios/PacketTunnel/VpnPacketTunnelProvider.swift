@@ -101,7 +101,7 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
 
             // iroh can't detect network changes inside the tunnel extension by
             // itself, so watch the network path: a real path change always
-            // recovers, and every update is also a gap-based wakeup trigger
+            // recovers, and every update is also a wakeup trigger
             // (see handlePathChange).
             let monitor = NWPathMonitor()
             monitor.pathUpdateHandler = { [weak self] path in
@@ -128,12 +128,10 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
     ///   — the counterpart of Android's real-state comparison, so minor path
     ///   updates (quality, "expensive", transient transition states) don't
     ///   churn the relay sessions.
-    /// * **Every update** is additionally a gap-based wakeup trigger
+    /// * **Every update** is additionally a wakeup trigger
     ///   ([`wakeupCheck`](Node.wakeupCheck)): when the device wakes and the
     ///   network re-establishes, the path update fires and the core recovers
-    ///   once the wall-clock gap since the last trigger exceeds its threshold.
-    ///   During normal use the core's own activity (DNS lookups, connection
-    ///   attempts) keeps that detector fresh, so no churn.
+    ///   if the device really slept since the last trigger.
     ///
     /// A wakeup on an unchanged network produces no path update; that case is
     /// covered by the core's activity triggers at the first DNS lookup /

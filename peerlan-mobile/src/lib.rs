@@ -507,11 +507,20 @@ impl Node {
         }
     }
 
-    /// Notify the protocol that the device may have woken up (e.g. the screen
-    /// turned on).  Recovers — closing zombie connections and re-establishing
-    /// relay sessions — only when a sleep was actually detected (a wall-clock
-    /// gap of more than 10s since the last trigger), so harmless events
-    /// (notification glances) don't churn sessions.  No-op when not running.
+    /// Notify the protocol that the screen was turned on or off.  Turning it on
+    /// includes [`Self::wakeup_check`].  While it is off, DNS lookups are tried
+    /// less often when the network doesn't work.  No-op when not running.
+    pub fn screen_changed(&self, on: bool) {
+        if let Some(events) = self.events() {
+            self.runtime.block_on(events.screen_changed(on));
+        }
+    }
+
+    /// Notify the protocol that the device may have woken up (e.g. the network
+    /// was re-established).  Recovers — closing zombie connections and re-establishing
+    /// relay sessions — only when the device really slept for more than 10s
+    /// since the last trigger, so harmless events don't churn sessions.  No-op
+    /// when not running.
     pub fn wakeup_check(&self) {
         if let Some(events) = self.events() {
             self.runtime.block_on(events.wakeup_check());

@@ -60,10 +60,10 @@ class VpnRunnerImpl(configDir: String) : VpnRunner {
         node.networkChange()
     }
 
-    override fun wakeupCheck() {
+    override fun screenChanged(on: Boolean) {
         // Blocks on the Rust tokio runtime (block_on inside the FFI); callers
         // must not invoke this on the main thread.
-        node.wakeupCheck()
+        node.screenChanged(on)
     }
 
     override fun replaceTunFd(tunFd: Int) {

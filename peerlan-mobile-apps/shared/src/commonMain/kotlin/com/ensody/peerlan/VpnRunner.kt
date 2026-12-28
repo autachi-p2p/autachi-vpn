@@ -88,13 +88,13 @@ public interface VpnRunner {
     public fun networkChange()
 
     /**
-     * Notify the core that the device may have woken up (e.g. the screen
-     * turned on).  Recovers — closing zombie connections and re-establishing
-     * relay sessions — only when a sleep was actually detected (a wall-clock
-     * gap of more than 10s since the last trigger), so harmless events
-     * (notification glances) don't churn sessions.  No-op when not running.
+     * Notify the core that the screen was turned on or off.  Turning it on
+     * closes zombie connections and re-establishes relay sessions if the
+     * device slept for more than 10s, so harmless events (notification
+     * glances) don't churn sessions.  While it is off, DNS lookups are tried
+     * less often when the network doesn't work.  No-op when not running.
      */
-    public fun wakeupCheck()
+    public fun screenChanged(on: Boolean)
 
     /**
      * Replace the running node's TUN descriptor after the platform VPN

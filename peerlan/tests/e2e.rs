@@ -4,7 +4,9 @@
 mod common;
 
 use common::*;
-use iroh::SecretKey;
+use iroh::address_lookup::EndpointData;
+use iroh::endpoint_info::EndpointInfo;
+use iroh::{SecretKey, TransportAddr};
 use peerlan::access::NetworkSelection;
 use peerlan::mapping::Route;
 use peerlan::networks::{ClientsJws, NetworkSelector, ServersJws};
@@ -497,6 +499,68 @@ async fn outbound_only_member_receives_replies_over_its_connection() {
 
         run_tcp_handshake(&mut a, &mut b).await;
         assert_eq!(a.registry.self_endpoint(), Some(a.endpoint_id));
+    })
+    .await
+    .expect("test timed out");
+}
+
+/// A phone closes its idle connection and gets replies again as soon as it
+/// sends something, even if the server is still trying to dial it in vain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn idle_connection_is_closed_and_reopened_on_demand() {
+    timeout(TEST_TIMEOUT, async {
+        let server_key = SecretKey::generate();
+        let phone_key = SecretKey::generate();
+        let members = [server_key.public(), phone_key.public()];
+        let bundle = make_bundle(false, &members, &members[..1]).await;
+        let idle = Duration::from_secs(2);
+
+        let mut server = build_node(
+            server_key,
+            &bundle,
+            firewall(EXPOSED_PORT, bundle.root),
+            NetworkSelection::default(),
+        )
+        .await;
+        let mut phone = build_node_with_options(
+            phone_key,
+            &bundle,
+            Vec::new(),
+            NetworkSelection::default(),
+            NodeOptions {
+                close_idle_after: Some(idle),
+                ..Default::default()
+            },
+        )
+        .await;
+        phone.add_peer(&server);
+        server.lookup.set_endpoint_info(EndpointInfo::from_parts(
+            phone.endpoint_id,
+            EndpointData::from_iter([TransportAddr::Ip("192.0.2.1:9".parse().unwrap())]),
+        ));
+
+        run_tcp_handshake(&mut phone, &mut server).await;
+        let request = make_tcp_packet(phone.ip, server.ip, 40000, EXPOSED_PORT, TCP_ACK);
+        let reply = make_tcp_packet(server.ip, phone.ip, EXPOSED_PORT, 40000, TCP_ACK);
+        for i in 0..6 {
+            phone.send(server.endpoint_id, &request, None).await;
+            server.expect_packet(&request).await;
+            tokio::time::sleep(idle / 2).await;
+            assert_eq!(phone.connections.borrow().active, 1, "in use, {i}");
+        }
+
+        let mut connections = phone.connections.clone();
+        connections.wait_for(|c| c.active == 0).await.unwrap();
+        server.send(phone.endpoint_id, &reply, None).await;
+        phone.expect_no_packet().await;
+
+        let started = tokio::time::Instant::now();
+        phone.send(server.endpoint_id, &request, None).await;
+        server.expect_packet(&request).await;
+        server.send(phone.endpoint_id, &reply, None).await;
+        phone.expect_packet(&reply).await;
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
     })
     .await
     .expect("test timed out");

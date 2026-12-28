@@ -83,6 +83,59 @@ updates everything and keeps your configuration, networks and keys. On Linux, ru
 Without signatures, macOS and Windows warn about an unknown developer. The build
 scripts describe the variables for signing.
 
+### Homebrew
+
+`scripts/homebrew-cask.sh PACKAGE_DIR` prints a Homebrew cask for macOS and Linux
+that installs the packages above. Homebrew only installs casks from a tap, which
+can be a folder on your machine:
+
+```bash
+tap=$(brew --repository peerlan/local)
+mkdir -p "$tap/Casks"
+scripts/homebrew-cask.sh ../dist > "$tap/Casks/peerlan.rb"
+brew install --cask peerlan/local/peerlan
+```
+
+- **macOS** — the cask runs the `.pkg`, so Homebrew asks for your password.
+  `brew uninstall` also removes the service.
+- **Linux** — it needs no root and changes nothing in `/usr`, so it also suits
+  immutable systems such as Fedora Silverblue. Only the service needs root:
+  Homebrew shows the command that starts it. Run that again after each update,
+  because the service uses a copy that only root can change.
+
+Your configuration, networks and keys stay in both cases.
+
+#### Publish a release
+
+You need a public web server (or GitHub releases) for the packages and a public
+Git repository for the cask, here `homebrew-tap` of the GitHub user `YOURNAME`.
+
+1. Raise the version in `Cargo.toml` and build the packages. Never replace the
+   packages of a published version: the checksums in the cask wouldn't match
+   anymore, and `brew upgrade` only looks at the version.
+2. Upload the `.pkg` and both `.tar.gz` files.
+3. Create the cask with their address, commit it and push it:
+
+   ```bash
+   scripts/homebrew-cask.sh ../dist https://downloads.example.com/peerlan/0.1.0 \
+     > ../homebrew-tap/Casks/peerlan.rb
+   ```
+
+Users install it with the following command and get new versions with
+`brew upgrade`:
+
+```bash
+brew install --cask YOURNAME/tap/peerlan
+```
+
+If the repository isn't on GitHub, they first need
+`brew tap YOURNAME/tap https://git.example.com/homebrew-tap.git`.
+
+The cask contains the checksums of the packages, so someone who breaks into the
+web server can't give users other programs. Someone who can push to the
+repository of the cask can. Sign the `.pkg` for a public release, see
+`scripts/build-macos.sh`.
+
 ## Icon
 
 `peerlan-desktop/src/icon.rs` draws the icon for the tray and the window. After

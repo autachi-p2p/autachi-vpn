@@ -87,8 +87,8 @@ peerlan info
 
 On Linux, a binary outside the system directories (e.g. in `~/bin`) is copied to
 `/usr/local/bin/peerlan` and the service runs that copy; `uninstall` leaves it
-in place. To update it, run `uninstall` and `install` with the new binary's
-full path, e.g. `sudo ~/bin/peerlan install`.
+in place. To update it, run `install` with the new binary's full path, e.g.
+`sudo ~/bin/peerlan install`. On macOS, run `uninstall` before that.
 
 On Windows, use the [installer](doc/windows.md) instead of `peerlan install`. It
 also updates an installed version. The [macOS package](doc/desktop.md#packages)

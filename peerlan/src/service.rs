@@ -206,7 +206,8 @@ fn start_service() -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         systemctl(&["enable", SERVICE_NAME])?;
-        systemctl(&["start", SERVICE_NAME])?;
+        // Not only `start`: installing again updates a running service.
+        systemctl(&["restart", SERVICE_NAME])?;
     }
     #[cfg(target_os = "windows")]
     {

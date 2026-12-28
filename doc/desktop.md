@@ -78,7 +78,7 @@ All of them contain the `peerlan` command and the desktop app.
 
 The macOS and Windows installers also start the service. Opening a newer one
 updates everything and keeps your configuration, networks and keys. On Linux, run
-`sudo peerlan install` once.
+`sudo peerlan install` once, and again after each update.
 
 Without signatures, macOS and Windows warn about an unknown developer. The build
 scripts describe the variables for signing.

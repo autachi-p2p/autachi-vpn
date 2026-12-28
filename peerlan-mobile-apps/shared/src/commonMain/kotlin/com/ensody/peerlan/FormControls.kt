@@ -34,6 +34,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.ensody.peerlan.resources.Res
+import com.ensody.peerlan.resources.remove
+import org.jetbrains.compose.resources.stringResource
 
 /** A titled card. */
 @Composable
@@ -176,7 +179,7 @@ internal fun InputList(
             InputField(label, value, Modifier.weight(1f), keyboard) {
                 onChange(values.replaced(index, it))
             }
-            TextButton(onClick = { onChange(values.without(index)) }) { Text("Remove") }
+            TextButton(onClick = { onChange(values.without(index)) }) { Text(stringResource(Res.string.remove)) }
         }
     }
 }

@@ -12,6 +12,7 @@ peerlan = { path = "../peerlan" }
 rfd = "0.18"
 serde.workspace = true
 serde_json.workspace = true
+sys-locale = "0.3"
 time.workspace = true
 tokio.workspace = true
 

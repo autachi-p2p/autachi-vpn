@@ -2,6 +2,7 @@
 
 use super::password::NewPassword;
 use super::{App, Screen, network, policy, theme};
+use crate::texts;
 use anyhow::{Context, Result, ensure};
 use eframe::egui::{TextEdit, Ui};
 use iroh::EndpointId;
@@ -62,38 +63,30 @@ impl CreateForm {
     }
 
     pub fn show(&mut self, ui: &mut Ui, app: &mut App) {
-        theme::title(ui, "Create network");
-        theme::section(ui, "Name", |ui| {
-            ui.label("Network name, which is also its DNS domain:");
+        theme::title(ui, texts::create_network());
+        theme::section(ui, texts::name(), |ui| {
+            ui.label(texts::network_name());
             ui.add(TextEdit::singleline(&mut self.config.domain).hint_text("home.peerlan"));
         });
-        theme::section(ui, "This device", |ui| {
+        theme::section(ui, texts::this_device(), |ui| {
             self.device.edit(ui, &self.config.domain);
         });
-        theme::section(ui, "Access and relays", |ui| {
+        theme::section(ui, texts::access_and_relays(), |ui| {
             policy::edit_open(ui, &mut self.config);
             policy::edit_relays(ui, &mut self.config);
         });
-        theme::section(ui, "Root key", |ui| {
-            ui.label("Whoever has the root key controls the network. It can't be replaced.");
-            theme::hint(
-                ui,
-                "Changing seeds, relays and the open setting needs it, changing servers and clients doesn't.",
-            );
+        theme::section(ui, texts::root_key(), |ui| {
+            ui.label(texts::root_key_intro());
+            theme::hint(ui, texts::root_key_hint());
             theme::radio(
                 ui,
                 &mut self.offline_root,
                 false,
-                "Keep it on this device (you can still back it up later)",
+                texts::root_key_on_device(),
             );
-            theme::radio(
-                ui,
-                &mut self.offline_root,
-                true,
-                "Save it to a file that I keep somewhere safe",
-            );
+            theme::radio(ui, &mut self.offline_root, true, texts::root_key_in_file());
             let mut has_password = self.root_password.is_some();
-            if theme::switch(ui, &mut has_password, "Protect it with a password") {
+            if theme::switch(ui, &mut has_password, texts::protect_with_password()) {
                 self.root_password = has_password.then(NewPassword::default);
             }
             if let Some(password) = &mut self.root_password {
@@ -102,10 +95,10 @@ impl CreateForm {
         });
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(ui, "Create") {
+            if theme::primary_button(ui, texts::create()) {
                 self.submit(app);
             }
-            if theme::text_button(ui, "Cancel") {
+            if theme::text_button(ui, texts::cancel()) {
                 app.open(Screen::Networks);
             }
         });
@@ -118,7 +111,7 @@ impl CreateForm {
         let password = match &self.root_password {
             Some(password) => match password.check() {
                 Ok(password) => Some(password),
-                Err(e) => return app.show_error(format!("{}: {e}", "Root key")),
+                Err(e) => return app.show_error(format!("{}: {e}", texts::root_key())),
             },
             None => None,
         };
@@ -135,7 +128,7 @@ impl CreateForm {
         let device = self.device.clone();
         let storage = RootKeyStorage { file, password };
         let task = async move { create(&dir, config, device, storage).await };
-        app.run("Creating the network…", task, |app, name| {
+        app.run(texts::creating_network(), task, |app, name| {
             app.reload_networks();
             network::load(app, name);
         });
@@ -150,43 +143,21 @@ fn device_name(device: &str, network: &str) -> String {
 
 impl ThisDevice {
     fn edit(&mut self, ui: &mut Ui, network: &str) {
-        theme::switch(
-            ui,
-            &mut self.is_seed,
-            "Seed: tells the other devices about changes",
-        );
-        theme::hint(
-            ui,
-            "Good for a device that is always on. Being a seed alone doesn't let it connect to the others, so also choose:",
-        );
-        theme::radio(
-            ui,
-            &mut self.role,
-            Role::Client,
-            "Client: connects to servers, but nobody can connect to it",
-        );
-        theme::radio(
-            ui,
-            &mut self.role,
-            Role::Server,
-            "Server: the others can reach it by its name",
-        );
-        theme::radio(
-            ui,
-            &mut self.role,
-            Role::NoMember,
-            "Neither: it can't connect to the others and only manages the network",
-        );
+        theme::switch(ui, &mut self.is_seed, texts::seed_switch());
+        theme::hint(ui, texts::seed_switch_hint());
+        theme::radio(ui, &mut self.role, Role::Client, texts::role_client());
+        theme::radio(ui, &mut self.role, Role::Server, texts::role_server());
+        theme::radio(ui, &mut self.role, Role::NoMember, texts::role_neither());
         if self.role == Role::Server {
-            ui.label("Name of this device in the network:");
+            ui.label(texts::device_name());
             ui.add(TextEdit::singleline(&mut self.name).hint_text("laptop"));
             if !network.is_empty() && !self.name.is_empty() {
-                let name = format!("Full name: {}", device_name(&self.name, network));
+                let name = texts::full_device_name(device_name(&self.name, network));
                 theme::hint(ui, &name);
             }
         }
         if self.is_seed || self.role == Role::Client {
-            ui.label("Description, only shown when managing the network:");
+            ui.label(texts::device_description());
             ui.add(TextEdit::singleline(&mut self.description));
         }
     }
@@ -195,12 +166,12 @@ impl ThisDevice {
         ensure!(
             self.is_seed || self.role == Role::Server,
             "{}",
-            "This device has to be a seed or a server: the others get the network's changes from it"
+            texts::needs_seed_or_server()
         );
         ensure!(
             self.role != Role::Server || !self.name.trim().is_empty(),
             "{}",
-            "Give this server a name"
+            texts::needs_name()
         );
         Ok(())
     }
@@ -236,15 +207,11 @@ async fn create(
 ) -> Result<String> {
     if let Some(path) = &root_storage.file {
         // Replacing the file could destroy another network's root key.
-        ensure!(
-            !path.exists(),
-            "{} already exists. Choose a new file for the root key.",
-            path.display()
-        );
+        ensure!(!path.exists(), "{}", texts::file_exists(path.display()));
     }
     let info: InfoResponse = request_data(dir, ControlRequest::Info).await?;
     device.add_to(&mut config, info.endpoint_id);
-    let config = policy::validate(&config).context("The network can't be created")?;
+    let config = policy::validate(&config).context(texts::cant_create_network())?;
     manage::create_network(dir, &config, root_storage).await?;
     Ok(config.domain)
 }

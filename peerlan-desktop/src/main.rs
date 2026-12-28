@@ -13,6 +13,7 @@ mod instance;
 #[cfg(target_os = "macos")]
 mod macos;
 mod service;
+mod texts;
 mod tray;
 mod window;
 

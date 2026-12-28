@@ -1,5 +1,6 @@
 //! Following the state of the daemon.
 
+use crate::texts;
 use peerlan::control::{ControlRequest, DaemonStatus, request_data};
 use std::path::Path;
 use std::time::Duration;
@@ -29,12 +30,12 @@ impl ServiceState {
     /// One line for the tray menu and the window.
     pub fn summary(&self) -> String {
         match self {
-            Self::Unknown => "Connecting to the PeerLAN service…".into(),
-            Self::Unavailable(_) => "The PeerLAN service isn't running".into(),
-            Self::Available(DaemonStatus { node: None }) => "Paused".into(),
+            Self::Unknown => texts::service_connecting().into(),
+            Self::Unavailable(_) => texts::service_unavailable().into(),
+            Self::Available(DaemonStatus { node: None }) => texts::paused().into(),
             Self::Available(DaemonStatus { node: Some(node) }) => match node.connected {
-                0 => "Running, no open connections".into(),
-                peers => format!("Connected devices: {peers}"),
+                0 => texts::running_idle().into(),
+                peers => texts::connected_peers(peers),
             },
         }
     }

@@ -3,6 +3,7 @@
 use super::{Event, Menu, Send, Tray};
 use crate::icon::Icon;
 use crate::instance::{Listener, OpenWindow};
+use crate::texts;
 use anyhow::Result;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -112,14 +113,14 @@ impl ApplicationHandler<Event> for App {
 impl NativeIcon {
     fn new(shown: Menu) -> Result<Self> {
         let status = MenuItem::with_id("status", &shown.status, false, None);
-        let toggle = MenuItem::with_id("toggle", "Pause", false, None);
+        let toggle = MenuItem::with_id("toggle", texts::pause(), false, None);
         let menu = NativeMenu::new();
         menu.append_items(&[
             &status,
             &toggle,
             &PredefinedMenuItem::separator(),
-            &MenuItem::with_id("open", "Open PeerLAN", true, None),
-            &MenuItem::with_id("quit", "Quit", true, None),
+            &MenuItem::with_id("open", texts::open_peerlan(), true, None),
+            &MenuItem::with_id("quit", texts::quit(), true, None),
         ])?;
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))

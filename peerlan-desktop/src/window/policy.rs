@@ -2,6 +2,7 @@
 //! and relays.
 
 use super::theme;
+use crate::texts;
 use anyhow::Result;
 use eframe::egui::{TextEdit, TextStyle, Ui, WidgetText};
 use peerlan::networks::{
@@ -14,19 +15,12 @@ pub fn validate(config: &NetworkConfig) -> Result<NetworkConfig> {
 }
 
 pub fn edit_open(ui: &mut Ui, config: &mut NetworkConfig) {
-    theme::switch(
-        ui,
-        &mut config.open,
-        "Open network: everyone with an invite is a member",
-    );
+    theme::switch(ui, &mut config.open, texts::open_network());
 }
 
 pub fn edit_relays(ui: &mut Ui, config: &mut NetworkConfig) {
-    theme::switch(ui, &mut config.n0, "Use the public n0 relays and DNS");
-    theme::hint(
-        ui,
-        "Relays help members find each other. n0 then sees their EndpointIDs and IP addresses, but never the traffic. Without n0, the network needs its own relays.",
-    );
+    theme::switch(ui, &mut config.n0, texts::use_n0());
+    theme::hint(ui, texts::n0_hint());
     let mut removed = None;
     for (index, set) in config.relay_sets.iter_mut().enumerate() {
         ui.push_id(index, |ui| {
@@ -41,14 +35,14 @@ pub fn edit_relays(ui: &mut Ui, config: &mut NetworkConfig) {
         config.relay_sets.remove(index);
     }
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Add relays").clicked() {
+        if ui.button(texts::add_relays()).clicked() {
             config.relay_sets.push(NetworkRelaySet {
                 relays: vec![new_relay()],
                 hidden_relays: Vec::new(),
                 data_over_relay: false,
             });
         }
-        if ui.button("Add hidden relays").clicked() {
+        if ui.button(texts::add_hidden_relays()).clicked() {
             config.relay_sets.push(NetworkRelaySet {
                 relays: Vec::new(),
                 hidden_relays: vec![new_hidden_relay()],
@@ -63,29 +57,25 @@ pub fn edit_relays(ui: &mut Ui, config: &mut NetworkConfig) {
 fn edit_relay_set(ui: &mut Ui, index: usize, set: &mut NetworkRelaySet) -> bool {
     let is_hidden = !set.hidden_relays.is_empty();
     ui.label(if is_hidden {
-        format!("Hidden relays, set {}", index + 1)
+        texts::hidden_relay_set(index + 1)
     } else {
-        format!("Relays, set {}", index + 1)
+        texts::relay_set(index + 1)
     });
     edit_rows(ui, &mut set.relays, |ui, relay| {
         let [url_width, token_width] = split_width(ui, 0.0, 0.6);
         text_field(ui, &mut relay.url, "https://relay.example.com", url_width);
         let mut token = relay.token.take().unwrap_or_default();
-        text_field(ui, &mut token, "Token (optional)", token_width);
+        text_field(ui, &mut token, texts::token_optional(), token_width);
         relay.token = (!token.is_empty()).then_some(token);
     });
     edit_rows(ui, &mut set.hidden_relays, |ui, relay| {
         let [host_width, key_width] = split_width(ui, 0.0, 0.5);
         let hint = "relay.example.com:7341";
         ui.vertical(|ui| edit_strings(ui, &mut relay.host.0, hint, host_width));
-        text_field(ui, &mut relay.key, "Key (peerlan relay-key)", key_width);
+        text_field(ui, &mut relay.key, texts::relay_key(), key_width);
     });
-    theme::switch(
-        ui,
-        &mut set.data_over_relay,
-        "Send traffic through these relays when there is no direct connection",
-    );
-    let add = ui.button("Add relay to this set").clicked();
+    theme::switch(ui, &mut set.data_over_relay, texts::data_over_relay());
+    let add = ui.button(texts::add_relay()).clicked();
     if add && is_hidden {
         set.hidden_relays.push(new_hidden_relay());
     } else if add {
@@ -130,7 +120,7 @@ pub fn edit_rows<T>(ui: &mut Ui, items: &mut Vec<T>, edit: impl Fn(&mut Ui, &mut
         ui.push_id(index, |ui| {
             ui.horizontal_top(|ui| {
                 edit(ui, item);
-                if theme::text_button(ui, "Remove") {
+                if theme::text_button(ui, texts::remove()) {
                     removed = Some(index);
                 }
             });
@@ -145,7 +135,7 @@ pub fn edit_rows<T>(ui: &mut Ui, items: &mut Vec<T>, edit: impl Fn(&mut Ui, &mut
 /// `share` of the space that `others`, the width of further controls, and the
 /// remove button leave.
 pub fn split_width(ui: &Ui, others: f32, share: f32) -> [f32; 2] {
-    let remove = WidgetText::from("Remove");
+    let remove = WidgetText::from(texts::remove());
     let remove = remove.into_galley(ui, None, f32::INFINITY, TextStyle::Button);
     let remove_width = remove.size().x + 56.0;
     let width = (ui.available_width() - others - remove_width).max(200.0);
@@ -163,8 +153,15 @@ pub fn edit_strings(ui: &mut Ui, values: &mut Vec<String>, hint: &str, width: f3
         ui.horizontal(|ui| {
             text_field(ui, value, hint, width - 34.0);
             if index == 0 {
-                added = ui.small_button("+").on_hover_text("Add another").clicked();
-            } else if ui.small_button("−").on_hover_text("Remove").clicked() {
+                added = ui
+                    .small_button("+")
+                    .on_hover_text(texts::add_another())
+                    .clicked();
+            } else if ui
+                .small_button("−")
+                .on_hover_text(texts::remove())
+                .clicked()
+            {
                 removed = Some(index);
             }
         });

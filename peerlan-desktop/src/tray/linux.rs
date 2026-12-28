@@ -3,6 +3,7 @@
 use super::{Event, Menu, Send, Tray};
 use crate::icon::Icon;
 use crate::instance::{Listener, OpenWindow};
+use crate::texts;
 use anyhow::Result;
 use ksni::TrayMethods;
 use ksni::menu::StandardItem;
@@ -109,12 +110,14 @@ impl ksni::Tray for Item {
         let toggle = self.menu.toggle;
         vec![
             item(&self.menu.status, false, || Event::Quit),
-            item(toggle.unwrap_or("Pause"), toggle.is_some(), || {
+            item(toggle.unwrap_or(texts::pause()), toggle.is_some(), || {
                 Event::TogglePause
             }),
             ksni::MenuItem::Separator,
-            item("Open PeerLAN", true, || Event::Open(OpenWindow::default())),
-            item("Quit", true, || Event::Quit),
+            item(texts::open_peerlan(), true, || {
+                Event::Open(OpenWindow::default())
+            }),
+            item(texts::quit(), true, || Event::Quit),
         ]
     }
 }

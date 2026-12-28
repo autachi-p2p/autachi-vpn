@@ -1,6 +1,7 @@
 //! The form for `config.yaml`: DNS, connections and the hidden relay.
 
 use super::{Document, Section, SettingsPage, edit_networks};
+use crate::texts;
 use crate::window::policy::{edit_rows, text_field};
 use crate::window::{App, theme};
 use eframe::egui::{DragValue, Ui};
@@ -21,11 +22,11 @@ impl Document for VpnConfig {
     const DUMP: ControlRequest = ControlRequest::ConfigDump;
 
     fn title() -> &'static str {
-        "DNS and connections"
+        texts::dns_and_connections()
     }
 
     fn help() -> &'static str {
-        "Saving restarts the VPN for a moment."
+        texts::restart_hint()
     }
 
     fn load_request(yaml: String) -> ControlRequest {
@@ -46,51 +47,44 @@ impl Document for VpnConfig {
 }
 
 fn edit_dns(config: &mut VpnConfig, ui: &mut Ui) {
-    theme::subtitle(ui, "DNS servers");
-    theme::hint(
-        ui,
-        "Without any, this device uses its normal DNS for everything except your networks. With servers, it sends all DNS queries to them, in this order. https:// and tls:// are encrypted, a plain IP address isn't.",
-    );
+    theme::subtitle(ui, texts::dns_servers());
+    theme::hint(ui, texts::dns_servers_hint());
     edit_servers(ui, "servers", &mut config.dns_upstreams);
     ui.horizontal_wrapped(|ui| {
         for (name, url) in DNS_SERVERS {
             let is_new = !config.dns_upstreams.iter().any(|server| server == url);
-            if is_new && ui.button(format!("Add {name}")).clicked() {
+            if is_new && ui.button(texts::add_dns_server(name)).clicked() {
                 config.dns_upstreams.push(url.into());
             }
         }
-        if ui.button("Add other").clicked() {
+        if ui.button(texts::add_other()).clicked() {
             config.dns_upstreams.push(String::new());
         }
     });
     if config.dns_upstreams.is_empty() && config.base_resolver.is_empty() {
         return;
     }
-    ui.collapsing("Finding the DNS servers", |ui| {
-        theme::hint(ui, "These servers look up the names of the DNS servers above, so they need IP addresses. Without any, PeerLAN uses Quad9, Google and Cloudflare.");
+    ui.collapsing(texts::base_resolvers(), |ui| {
+        theme::hint(ui, texts::base_resolvers_hint());
         edit_servers(ui, "resolvers", &mut config.base_resolver);
-        if ui.button("Add").clicked() {
+        if ui.button(texts::add()).clicked() {
             config.base_resolver.push(String::new());
         }
     });
 }
 
 fn edit_connections(config: &mut VpnConfig, ui: &mut Ui) {
-    theme::subtitle(ui, "Connections");
-    theme::switch(
-        ui,
-        &mut config.mdns,
-        "Find members in the local network (mDNS)",
-    );
+    theme::subtitle(ui, texts::connections());
+    theme::switch(ui, &mut config.mdns, texts::mdns());
     ui.horizontal_wrapped(|ui| {
-        ui.label("Largest packet size (MTU)");
+        ui.label(texts::mtu());
         // IPv6 needs at least 1280.
         ui.add(DragValue::new(&mut config.mtu).range(1280..=u16::MAX));
     });
     let enabled = optional(
         ui,
         &mut config.forwarded_port,
-        "My Internet router forwards a UDP port to this device",
+        texts::forwarded_port(),
         || ForwardedPort {
             internal: 4242,
             external: 4242,
@@ -98,51 +92,42 @@ fn edit_connections(config: &mut VpnConfig, ui: &mut Ui) {
     );
     if let Some(port) = enabled {
         ui.horizontal_wrapped(|ui| {
-            ui.label("Port on the Internet router");
+            ui.label(texts::router_port());
             port_field(ui, &mut port.external);
-            ui.label("Port on this device");
+            ui.label(texts::device_port());
             port_field(ui, &mut port.internal);
         });
     }
 }
 
 fn edit_relay(config: &mut VpnConfig, ui: &mut Ui, app: &mut App) {
-    theme::subtitle(ui, "Hidden relay");
-    theme::hint(
-        ui,
-        "A relay helps members connect when they can't reach each other directly. This one only answers members and is invisible to everyone else.",
-    );
-    let relay = optional(
-        ui,
-        &mut config.relay,
-        "Serve a hidden relay on this device",
-        || RelayServerYaml {
+    theme::subtitle(ui, texts::hidden_relay());
+    theme::hint(ui, texts::hidden_relay_hint());
+    let relay = optional(ui, &mut config.relay, texts::serve_relay(), || {
+        RelayServerYaml {
             port: random_port(),
             networks: NetworkSelectionSpec(NetworkSelection::All),
-        },
-    );
+        }
+    });
     if let Some(relay) = relay {
         ui.horizontal_wrapped(|ui| {
-            ui.label("UDP port, reachable from the Internet");
+            ui.label(texts::relay_port());
             port_field(ui, &mut relay.port);
-            if ui.button("Copy relay key").clicked() {
+            if ui.button(texts::copy_relay_key()).clicked() {
                 copy_relay_key(app);
             }
         });
-        ui.label("Who can use it");
+        ui.label(texts::who_can_use());
         edit_networks(ui, &mut relay.networks, &app.networks);
     }
-    let proxy = optional(
-        ui,
-        &mut config.relay_proxy,
-        "Let other apps on this device use the hidden relays of my networks",
-        || RelayProxyYaml {
+    let proxy = optional(ui, &mut config.relay_proxy, texts::relay_proxy(), || {
+        RelayProxyYaml {
             port: random_port(),
-        },
-    );
+        }
+    });
     if let Some(proxy) = proxy {
         ui.horizontal_wrapped(|ui| {
-            ui.label("UDP port on 127.0.0.1");
+            ui.label(texts::relay_proxy_port());
             port_field(ui, &mut proxy.port);
         });
     }
@@ -190,10 +175,8 @@ fn random_port() -> u16 {
 fn copy_relay_key(app: &mut App) {
     let dir = app.config_dir.clone();
     let task = async move { request_data::<String>(&dir, ControlRequest::RelayKey).await };
-    app.run("Loading the relay key…", task, |app, key| {
+    app.run(texts::loading_relay_key(), task, |app, key| {
         app.ctx.copy_text(key);
-        app.show_message(
-            "Copied the relay key. Enter it for this relay in the network's settings.",
-        );
+        app.show_message(texts::copied_relay_key());
     });
 }

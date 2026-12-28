@@ -12,6 +12,7 @@ use native as platform;
 
 use crate::instance::{self, OpenWindow};
 use crate::service::{self, ServiceState};
+use crate::texts;
 use crate::window::WindowProcess;
 use anyhow::Result;
 use peerlan::control::{ControlRequest, request_ok};
@@ -92,7 +93,7 @@ impl Tray {
         match event {
             Event::Open(message) => {
                 if let Err(e) = self.window.open(&message) {
-                    self.error = Some(format!("Can't open the window: {e}"));
+                    self.error = Some(texts::window_failed(e));
                 }
             }
             Event::TogglePause => self.toggle_pause(),
@@ -120,9 +121,9 @@ impl Tray {
 
     fn menu(&self) -> Menu {
         let toggle = if self.service.is_running() {
-            Some("Pause")
+            Some(texts::pause())
         } else if self.service.is_paused() {
-            Some("Resume")
+            Some(texts::resume())
         } else {
             None
         };

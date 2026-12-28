@@ -6,6 +6,7 @@ mod node;
 mod routes;
 
 use super::{App, Screen, theme};
+use crate::texts;
 use anyhow::Result;
 use eframe::egui::Ui;
 use peerlan::access::NetworkSelection;
@@ -53,7 +54,7 @@ pub fn load(app: &mut App) {
             node: Section::load(&dir).await?,
         })
     };
-    app.run("Loading the settings…", task, |app, page| {
+    app.run(texts::loading_settings(), task, |app, page| {
         app.open(Screen::Settings(Box::new(page)));
     });
 }
@@ -64,7 +65,7 @@ impl SettingsPage {
     }
 
     pub fn show(&mut self, ui: &mut Ui, app: &mut App) {
-        theme::title(ui, "Settings");
+        theme::title(ui, texts::settings());
         self.firewall.show(ui, app);
         self.node.show(ui, app);
         self.routes.show(ui, app);
@@ -110,22 +111,21 @@ impl<T: Document> Section<T> {
     fn buttons(&mut self, ui: &mut Ui, app: &mut App) {
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(self.has_changes(), |ui| {
-                if theme::primary_button(ui, "Save") {
+                if theme::primary_button(ui, texts::save()) {
                     self.save(app);
                 }
-                if ui.button("Revert").clicked() {
+                if ui.button(texts::revert()).clicked() {
                     self.draft = self.saved.clone();
                     self.yaml = None;
                 }
             });
             let result = match &self.yaml {
-                None if ui.button("Edit as YAML").clicked() => self.open_yaml(),
-                Some(yaml) if ui.button("Back to the form").clicked() => {
-                    read_document(yaml).map(|draft| {
+                None if ui.button(texts::edit_as_yaml()).clicked() => self.open_yaml(),
+                Some(yaml) if ui.button(texts::back_to_form()).clicked() => read_document(yaml)
+                    .map(|draft| {
                         self.draft = draft;
                         self.yaml = None;
-                    })
-                }
+                    }),
                 _ => Ok(()),
             };
             if let Err(e) = result {
@@ -158,11 +158,11 @@ impl<T: Document> Section<T> {
             let response = request_ok(&dir, T::load_request(yaml.clone())).await?;
             Ok((Self::new(yaml)?, response.warnings))
         };
-        app.run("Saving…", task, |app, (section, warnings)| {
+        app.run(texts::saving(), task, |app, (section, warnings)| {
             if let Screen::Settings(page) = &mut app.screen {
                 *T::section(page) = section;
             }
-            let mut lines = vec!["Saved the settings".to_string()];
+            let mut lines = vec![texts::settings_saved().to_string()];
             lines.extend(warnings);
             app.show_message(lines.join("\n"));
         });
@@ -173,7 +173,7 @@ impl<T: Document> Section<T> {
 fn edit_networks(ui: &mut Ui, selection: &mut NetworkSelectionSpec, joined: &[ZoneInfo]) {
     let NetworkSelectionSpec(selection) = selection;
     let mut all = *selection == NetworkSelection::All;
-    if theme::checkbox(ui, &mut all, "All networks") {
+    if theme::checkbox(ui, &mut all, texts::all_networks()) {
         *selection = if all {
             NetworkSelection::All
         } else {
@@ -207,7 +207,7 @@ fn edit_networks(ui: &mut Ui, selection: &mut NetworkSelectionSpec, joined: &[Zo
                 return true;
             }
             let mut enabled = true;
-            theme::checkbox(ui, &mut enabled, &format!("{name} (not joined)"));
+            theme::checkbox(ui, &mut enabled, &texts::not_joined(name));
             enabled
         });
     });

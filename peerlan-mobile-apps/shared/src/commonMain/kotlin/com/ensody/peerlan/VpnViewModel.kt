@@ -1,11 +1,21 @@
 package com.ensody.peerlan
 
+import com.ensody.peerlan.resources.Res
+import com.ensody.peerlan.resources.copied_relay_key
+import com.ensody.peerlan.resources.joined
+import com.ensody.peerlan.resources.left_network
+import com.ensody.peerlan.resources.not_an_invite
+import com.ensody.peerlan.resources.refreshed
+import com.ensody.peerlan.resources.settings_copied
+import com.ensody.peerlan.resources.settings_pasted
+import com.ensody.peerlan.resources.settings_saved
 import com.ensody.reactivestate.derived
 import com.ensody.reactivestate.dispatchers
 import com.ensody.reactivestate.get
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.jetbrains.compose.resources.getString
 
 /**
  * ViewModel for the PeerLAN tunnel: start/stop, the resulting state and the
@@ -119,7 +129,7 @@ public class VpnViewModel(
         launch {
             service.saveDocuments(service.writeSettings(settings))
             loadSettings()
-            _message.value = "Saved the settings"
+            _message.value = getString(Res.string.settings_saved)
         }
     }
 
@@ -133,7 +143,7 @@ public class VpnViewModel(
         val settings = _settings.value ?: return
         launch {
             _settings.value = service.replaceSettings(settings, yaml)
-            _message.value = "Pasted the settings. Check them and tap Save."
+            _message.value = getString(Res.string.settings_pasted)
         }
     }
 
@@ -142,7 +152,7 @@ public class VpnViewModel(
         val settings = _settings.value ?: return
         launch {
             copy(service.writeSettings(settings).yaml)
-            _message.value = "Copied the settings"
+            _message.value = getString(Res.string.settings_copied)
         }
     }
 
@@ -150,7 +160,7 @@ public class VpnViewModel(
     public fun copyRelayKey(copy: (String) -> Unit) {
         launch {
             copy(service.relayKey())
-            _message.value = "Copied the relay key. Enter it for this relay in the network's settings."
+            _message.value = getString(Res.string.copied_relay_key)
         }
     }
 
@@ -169,7 +179,7 @@ public class VpnViewModel(
         launch {
             // Any file can end up here; every invite is a JWS, i.e. starts like this.
             if (!invite.trimStart().startsWith("eyJ")) {
-                throw VpnNetworkException("This isn't a PeerLAN invite")
+                throw VpnNetworkException(getString(Res.string.not_an_invite))
             }
             val info = service.inspectInvite(invite)
             if (info.trusted) {
@@ -200,7 +210,7 @@ public class VpnViewModel(
             try {
                 val network = service.importInvite(invite)
                 reloadNetworks()
-                _message.value = "You joined ${network.domain}"
+                _message.value = getString(Res.string.joined, network.domain)
             } finally {
                 importing.value = false
             }
@@ -214,7 +224,7 @@ public class VpnViewModel(
             busyNetworks.value = busyNetworks.value + root
             try {
                 val result = service.refreshNetwork(root)
-                val refreshed = "Seeds and servers reached: ${result.succeeded} of ${result.attempted}"
+                val refreshed = getString(Res.string.refreshed, result.succeeded, result.attempted)
                 if (result.succeeded == 0) {
                     throw VpnNetworkException(
                         (listOf(refreshed) + result.errors).joinToString("\n"),
@@ -237,7 +247,7 @@ public class VpnViewModel(
             try {
                 service.removeNetwork(root)
                 reloadNetworks()
-                _message.value = "You left $domain"
+                _message.value = getString(Res.string.left_network, domain)
             } finally {
                 busyNetworks.value = busyNetworks.value - root
             }

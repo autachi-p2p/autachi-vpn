@@ -20,9 +20,13 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.edit
 import com.ensody.peerlan.app.android.R
+import com.ensody.peerlan.resources.Res
+import com.ensody.peerlan.resources.vpn_active
+import com.ensody.peerlan.resources.vpn_failed
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlinx.coroutines.runBlocking
+import org.jetbrains.compose.resources.getString
 
 /**
  * Foreground [VpnService] that captures the phone's DNS and mesh traffic and
@@ -384,7 +388,8 @@ class VpnTunnelService : VpnService() {
         tunnel = null
         ipv6FallbackRouteActive = false
         AndroidVpnController.setRunning(false)
-        AndroidVpnController.reportError("The VPN couldn't start: $reason")
+        val vpnFailed = runBlocking { getString(Res.string.vpn_failed) }
+        AndroidVpnController.reportError("$vpnFailed: $reason")
         networkMonitor?.stop()
         networkMonitor = null
         unregisterScreenReceiver()
@@ -474,7 +479,7 @@ class VpnTunnelService : VpnService() {
 
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("PeerLAN")
-            .setContentText("VPN active")
+            .setContentText(runBlocking { getString(Res.string.vpn_active) })
             .setSmallIcon(R.drawable.ic_shield)
             .setOngoing(true)
             .setContentIntent(openIntent)

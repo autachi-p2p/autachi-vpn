@@ -1,5 +1,10 @@
 package com.ensody.peerlan
 
+import com.ensody.peerlan.resources.Res
+import com.ensody.peerlan.resources.start_to_refresh
+import com.ensody.peerlan.resources.vpn_failed
+import com.ensody.peerlan.resources.vpn_no_answer
+import com.ensody.peerlan.resources.vpn_not_saved
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.cinterop.ByteVar
@@ -17,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.jetbrains.compose.resources.getString
 import platform.Foundation.NSData
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSNotificationCenter
@@ -190,7 +196,7 @@ internal object IosVpnController : VpnController {
 
     override suspend fun refreshNetwork(root: String): NetworkRefreshResult {
         if (!isTunnelConnected()) {
-            throw VpnNetworkException("Start the VPN to refresh networks")
+            throw VpnNetworkException(getString(Res.string.start_to_refresh))
         }
         val response = providerRequest(networkRequest("refresh", root = root))
         return response.networkSync()
@@ -214,7 +220,7 @@ internal object IosVpnController : VpnController {
      * must go through it while the tunnel is up.
      */
     private suspend fun providerRequest(request: String): NetworkResponse {
-        val noAnswer = "The VPN doesn't answer"
+        val noAnswer = getString(Res.string.vpn_no_answer)
         val session = currentManager?.connection as? NETunnelProviderSession
             ?: throw VpnNetworkException(noAnswer)
         val response = withTimeout(IMPORT_TIMEOUT_MILLIS) {
@@ -335,7 +341,7 @@ internal object IosVpnController : VpnController {
             manager.saveToPreferencesWithCompletionHandler { cont.resume(it) }
         }
         if (error != null) {
-            reportError("The VPN configuration couldn't be saved: ${error.localizedDescription}")
+            reportError(getString(Res.string.vpn_not_saved, error.localizedDescription))
         }
         return error == null
     }
@@ -343,13 +349,13 @@ internal object IosVpnController : VpnController {
     private suspend fun startTunnel(manager: NETunnelProviderManager) {
         val session = manager.connection as? NETunnelProviderSession
         if (session == null) {
-            reportError("The VPN couldn't start")
+            reportError(getString(Res.string.vpn_failed))
             return
         }
         // The synchronous variant only validates the request; the tunnel comes
         // up asynchronously and its state arrives via the status notification.
         if (!session.startVPNTunnelWithOptions(null, andReturnError = null)) {
-            reportError("The VPN couldn't start")
+            reportError(getString(Res.string.vpn_failed))
         }
     }
 

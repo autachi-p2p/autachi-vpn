@@ -48,12 +48,55 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ensody.peerlan.resources.Res
+import com.ensody.peerlan.resources.cancel
+import com.ensody.peerlan.resources.cant_read_file
+import com.ensody.peerlan.resources.choose_file
+import com.ensody.peerlan.resources.choose_invite
+import com.ensody.peerlan.resources.clipboard_empty
+import com.ensody.peerlan.resources.connecting_peers
+import com.ensody.peerlan.resources.copy_endpoint_id
+import com.ensody.peerlan.resources.dns_records
+import com.ensody.peerlan.resources.join
+import com.ensody.peerlan.resources.join_network
+import com.ensody.peerlan.resources.join_text
+import com.ensody.peerlan.resources.join_title
+import com.ensody.peerlan.resources.joining
+import com.ensody.peerlan.resources.leave
+import com.ensody.peerlan.resources.leave_and_delete
+import com.ensody.peerlan.resources.leave_text
+import com.ensody.peerlan.resources.leave_title
+import com.ensody.peerlan.resources.member_count
+import com.ensody.peerlan.resources.networks
+import com.ensody.peerlan.resources.no_networks
+import com.ensody.peerlan.resources.open_connections
+import com.ensody.peerlan.resources.open_to_everyone
+import com.ensody.peerlan.resources.overview
+import com.ensody.peerlan.resources.paste
+import com.ensody.peerlan.resources.private_dns_warning
+import com.ensody.peerlan.resources.refresh
+import com.ensody.peerlan.resources.revert
+import com.ensody.peerlan.resources.root_id
+import com.ensody.peerlan.resources.root_key_expired
+import com.ensody.peerlan.resources.save
+import com.ensody.peerlan.resources.seed_count
+import com.ensody.peerlan.resources.send_endpoint_id
+import com.ensody.peerlan.resources.settings
+import com.ensody.peerlan.resources.signing_key_valid_until
+import com.ensody.peerlan.resources.start
+import com.ensody.peerlan.resources.stop
+import com.ensody.peerlan.resources.this_device
+import com.ensody.peerlan.resources.vpn_active
+import com.ensody.peerlan.resources.vpn_connecting
+import com.ensody.peerlan.resources.vpn_stopped
+import org.jetbrains.compose.resources.StringResource
+import org.jetbrains.compose.resources.stringResource
 
 /** The pages of the app. */
-private enum class Page(val title: String) {
-    Overview("Overview"),
-    Networks("Networks"),
-    Settings("Settings"),
+private enum class Page(val title: StringResource) {
+    Overview(Res.string.overview),
+    Networks(Res.string.networks),
+    Settings(Res.string.settings),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -77,7 +120,7 @@ public fun MainUi() {
                                 Tab(
                                     selected = it == page,
                                     onClick = { page = it },
-                                    text = { Text((it.title)) },
+                                    text = { Text(stringResource(it.title)) },
                                     unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
@@ -156,38 +199,38 @@ private fun OverviewPage(viewModel: VpnViewModel) {
     Section("VPN") {
         Text(
             when {
-                isRunning -> "VPN active"
-                isStarting -> "VPN is connecting…"
-                else -> "VPN stopped"
+                isRunning -> stringResource(Res.string.vpn_active)
+                isStarting -> stringResource(Res.string.vpn_connecting)
+                else -> stringResource(Res.string.vpn_stopped)
             },
             style = MaterialTheme.typography.titleLarge,
         )
-        Hint("Open connections: ${connectionStats.active}")
+        Hint(stringResource(Res.string.open_connections, connectionStats.active))
         if (connectionStats.dialing > 0) {
-            Hint("Still connecting: ${connectionStats.dialing}")
+            Hint(stringResource(Res.string.connecting_peers, connectionStats.dialing))
         }
         // All queries go encrypted to that server and never reach PeerLAN.
         if (privateDns.mode == PrivateDnsMode.Strict) {
             Text(
-                "Private DNS (${privateDns.hostname.orEmpty()}) is turned on in the Android settings, so the names in your networks don't work. Set it to Automatic or turn it off.",
+                stringResource(Res.string.private_dns_warning, privateDns.hostname.orEmpty()),
                 color = MaterialTheme.colorScheme.error,
             )
         }
         if (isRunning || isStarting) {
-            OutlinedButton(onClick = viewModel::stop) { Text("Stop") }
+            OutlinedButton(onClick = viewModel::stop) { Text(stringResource(Res.string.stop)) }
         } else {
-            Button(onClick = viewModel::start) { Text("Start") }
+            Button(onClick = viewModel::start) { Text(stringResource(Res.string.start)) }
         }
     }
     if (viewModel.nodeId.isNotBlank()) {
-        Section("This device") {
-            Hint("To join a network, send your EndpointID to the person who manages it.")
+        Section(stringResource(Res.string.this_device)) {
+            Hint(stringResource(Res.string.send_endpoint_id))
             Text(
                 viewModel.nodeId,
                 style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
             )
             OutlinedButton(onClick = { clipboard.write(viewModel.nodeId) }) {
-                Text("Copy EndpointID")
+                Text(stringResource(Res.string.copy_endpoint_id))
             }
         }
     }
@@ -199,7 +242,7 @@ private fun SettingsPage(viewModel: VpnViewModel) {
     val networks by viewModel.networks.collectAsStateWithLifecycle()
     val clipboard = rememberClipboard()
     val errorDisplay = LocalErrorDisplay.current
-    val clipboardEmpty = "The clipboard is empty or access was denied"
+    val clipboardEmpty = stringResource(Res.string.clipboard_empty)
     val actions = SettingsActions(
         change = viewModel::updateSettings,
         copyRelayKey = { viewModel.copyRelayKey(clipboard::write) },
@@ -231,8 +274,8 @@ private fun SaveBar(viewModel: VpnViewModel) {
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
         ) {
-            TextButton(onClick = viewModel::revertSettings) { Text("Revert") }
-            Button(onClick = viewModel::saveSettings) { Text("Save") }
+            TextButton(onClick = viewModel::revertSettings) { Text(stringResource(Res.string.revert)) }
+            Button(onClick = viewModel::saveSettings) { Text(stringResource(Res.string.save)) }
         }
     }
 }
@@ -244,8 +287,8 @@ private fun NetworksPage(viewModel: VpnViewModel) {
     val busyNetworks by viewModel.busyNetworks.collectAsStateWithLifecycle()
     val importing by viewModel.importing.collectAsStateWithLifecycle()
     val clipboard = rememberClipboard()
-    val clipboardEmpty = "The clipboard is empty or access was denied"
-    val cantReadFile = "Can't read the file"
+    val clipboardEmpty = stringResource(Res.string.clipboard_empty)
+    val cantReadFile = stringResource(Res.string.cant_read_file)
     val pickInviteFile = rememberInviteFilePicker(
         onError = { errorDisplay.showError("$cantReadFile: ${ErrorManager.mapError(it)}") },
         onPicked = { viewModel.reviewInvite(it) },
@@ -255,10 +298,10 @@ private fun NetworksPage(viewModel: VpnViewModel) {
     var networkToRemove by remember { mutableStateOf<NetworkInfo?>(null) }
 
     Button(onClick = { showJoinDialog = true }, enabled = !importing) {
-        Text(if (importing) "Joining…" else "Join network")
+        Text(stringResource(if (importing) Res.string.joining else Res.string.join_network))
     }
     if (networks.isEmpty()) {
-        Hint("This device isn't in a network yet. Open an invite (a .peerlan file) to join one.")
+        Hint(stringResource(Res.string.no_networks))
     }
     networks.forEach { network ->
         NetworkCard(
@@ -272,10 +315,10 @@ private fun NetworksPage(viewModel: VpnViewModel) {
     if (showJoinDialog) {
         AlertDialog(
             onDismissRequest = closeJoinDialog,
-            title = { Text("Join network") },
+            title = { Text(stringResource(Res.string.join_network)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Choose an invite (a .peerlan file) or paste its text:")
+                    Text(stringResource(Res.string.choose_invite))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
@@ -288,7 +331,7 @@ private fun NetworksPage(viewModel: VpnViewModel) {
                                 }
                             },
                         ) {
-                            Text("Paste")
+                            Text(stringResource(Res.string.paste))
                         }
                         OutlinedButton(
                             onClick = {
@@ -296,14 +339,14 @@ private fun NetworksPage(viewModel: VpnViewModel) {
                                 pickInviteFile()
                             },
                         ) {
-                            Text("Choose file")
+                            Text(stringResource(Res.string.choose_file))
                         }
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = closeJoinDialog) {
-                    Text("Cancel")
+                    Text(stringResource(Res.string.cancel))
                 }
             },
         )
@@ -312,9 +355,9 @@ private fun NetworksPage(viewModel: VpnViewModel) {
     networkToRemove?.let { network ->
         AlertDialog(
             onDismissRequest = { networkToRemove = null },
-            title = { Text("Leave ${network.domain}?") },
+            title = { Text(stringResource(Res.string.leave_title, network.domain)) },
             text = {
-                Text("This device can't reach the network's members anymore, and it needs a new invite to join again. Everything stored about the network is deleted from this device.")
+                Text(stringResource(Res.string.leave_text))
             },
             confirmButton = {
                 TextButton(
@@ -323,12 +366,12 @@ private fun NetworksPage(viewModel: VpnViewModel) {
                         viewModel.removeNetwork(network.root)
                     },
                 ) {
-                    Text("Leave and delete")
+                    Text(stringResource(Res.string.leave_and_delete))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { networkToRemove = null }) {
-                    Text("Cancel")
+                    Text(stringResource(Res.string.cancel))
                 }
             },
         )
@@ -346,24 +389,24 @@ private fun InviteDialog(viewModel: VpnViewModel) {
     inviteToConfirm?.let { pending ->
         AlertDialog(
             onDismissRequest = viewModel::dismissInvite,
-            title = { Text("Join ${pending.info.name}?") },
+            title = { Text(stringResource(Res.string.join_title, pending.info.name)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("This network takes over the DNS domain ${pending.info.domain} and all its subdomains. Names under it will only be resolved by this network's owner, not by the Internet's DNS. Only join if you trust whoever sent you this invite with that domain.")
+                    Text(stringResource(Res.string.join_text, pending.info.domain))
                     Text(
-                        "Root ID: ${pending.info.root}",
+                        stringResource(Res.string.root_id, pending.info.root),
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                     )
                 }
             },
             confirmButton = {
                 TextButton(onClick = viewModel::confirmInvite) {
-                    Text("Join")
+                    Text(stringResource(Res.string.join))
                 }
             },
             dismissButton = {
                 TextButton(onClick = viewModel::dismissInvite) {
-                    Text("Cancel")
+                    Text(stringResource(Res.string.cancel))
                 }
             },
         )
@@ -380,16 +423,16 @@ private fun NetworkCard(
     FlatCard {
         Text(network.domain, style = MaterialTheme.typography.titleMedium)
         Text(
-            "Root ID: ${network.root}",
+            stringResource(Res.string.root_id, network.root),
             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
         )
         Text(networkDetails(network), style = MaterialTheme.typography.bodyMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onRefresh, enabled = !busy) {
-                Text("Refresh")
+                Text(stringResource(Res.string.refresh))
             }
             TextButton(onClick = onRemove, enabled = !busy) {
-                Text("Leave", color = MaterialTheme.colorScheme.error)
+                Text(stringResource(Res.string.leave), color = MaterialTheme.colorScheme.error)
             }
         }
     }
@@ -399,17 +442,17 @@ private fun NetworkCard(
 private fun networkDetails(network: NetworkInfo): String {
     val details = buildList {
         if (network.fullState) {
-            add("Members: ${network.memberCount}")
+            add(stringResource(Res.string.member_count, network.memberCount))
         } else {
             // A client only knows the seeds and servers.
-            add("Seeds: ${network.seedCount}")
+            add(stringResource(Res.string.seed_count, network.seedCount))
         }
-        add("DNS records: ${network.recordCount}")
-        if (network.open) add("open to everyone")
+        add(stringResource(Res.string.dns_records, network.recordCount))
+        if (network.open) add(stringResource(Res.string.open_to_everyone))
         network.signingValidUntil?.let {
-            add("Signing key valid until $it")
+            add(stringResource(Res.string.signing_key_valid_until, it))
         }
-        if (!network.validNow) add("The root key has expired")
+        if (!network.validNow) add(stringResource(Res.string.root_key_expired))
     }
     return details.joinToString(" · ")
 }

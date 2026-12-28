@@ -1,6 +1,7 @@
 //! Joining a network with an invite: a file, pasted text or a dropped file.
 
 use super::{App, Question, Screen, theme};
+use crate::texts;
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
 use peerlan::control::{ControlRequest, request_ok};
@@ -31,24 +32,24 @@ impl App {
         let mut join = false;
         let mut choose_file = false;
         let mut cancelled = false;
-        let modal = theme::dialog(ctx, "Join network", |ui| {
-            ui.label("Choose an invite (a .peerlan file) or paste its text:");
+        let modal = theme::dialog(ctx, texts::join_network(), |ui| {
+            ui.label(texts::choose_invite());
             let text = egui::TextEdit::multiline(&mut dialog.text).hint_text("eyJ…");
             egui::ScrollArea::vertical()
                 .max_height(120.0)
                 .show(ui, |ui| ui.add(text.desired_width(f32::INFINITY)));
             theme::dialog_buttons(ui, |ui| {
                 ui.add_enabled_ui(!dialog.text.trim().is_empty(), |ui| {
-                    join = theme::primary_button(ui, "Join");
+                    join = theme::primary_button(ui, texts::join());
                 });
-                choose_file = ui.button("Choose file").clicked();
-                cancelled = theme::text_button(ui, "Cancel");
+                choose_file = ui.button(texts::choose_file()).clicked();
+                cancelled = theme::text_button(ui, texts::cancel());
             });
         });
         if join {
             self.review_invite(&dialog.text);
         } else if choose_file {
-            let files = rfd::FileDialog::new().add_filter("PeerLAN invite", &["peerlan"]);
+            let files = rfd::FileDialog::new().add_filter(texts::invite_file_type(), &["peerlan"]);
             if let Some(path) = files.pick_file() {
                 self.open_file(&path);
             }
@@ -70,12 +71,13 @@ impl App {
             return self.import(invite);
         }
         self.question = Some(Question {
-            title: format!("Join {}?", root.scope.name),
+            title: texts::join_title(&root.scope.name),
             text: format!(
-                "This network takes over the DNS domain {} and all its subdomains. Names under it will only be resolved by this network's owner, not by the Internet's DNS. Only join if you trust whoever sent you this invite with that domain.\n\nRoot ID: {id}",
-                root.scope.domain
+                "{}\n\n{}",
+                texts::join_text(&root.scope.domain),
+                texts::root_id(id)
             ),
-            button: "Join",
+            button: texts::join(),
             action: Box::new(|app| app.import(invite)),
         });
     }
@@ -89,8 +91,8 @@ impl App {
             replace: None,
         };
         let task = async move { request_ok(&dir, request).await };
-        self.run("Joining…", task, move |app, _| {
-            app.show_message(format!("You joined {name}"));
+        self.run(texts::joining(), task, move |app, _| {
+            app.show_message(texts::joined(name));
             app.reload_networks();
             app.open(Screen::Networks);
         });
@@ -98,14 +100,14 @@ impl App {
 }
 
 fn read_invite(path: &Path) -> Result<String> {
-    let failed = || format!("Can't read {}", path.display());
+    let failed = || texts::cant_read(path.display());
     let size = std::fs::metadata(path).with_context(failed)?.len();
-    ensure!(size <= MAX_FILE_BYTES, "This isn't a PeerLAN invite");
+    ensure!(size <= MAX_FILE_BYTES, "{}", texts::not_an_invite());
     let bytes = std::fs::read(path).with_context(failed)?;
-    String::from_utf8(bytes).context("This isn't a PeerLAN invite")
+    String::from_utf8(bytes).context(texts::not_an_invite())
 }
 
 fn parse_invite(text: &str) -> Result<Invite> {
-    ensure!(Invite::split(text).is_some(), "This isn't a PeerLAN invite");
+    ensure!(Invite::split(text).is_some(), "{}", texts::not_an_invite());
     Invite::parse(text)
 }

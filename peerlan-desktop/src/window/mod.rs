@@ -14,6 +14,7 @@ mod theme;
 use crate::autostart;
 use crate::instance::OpenWindow;
 use crate::service::{self, ServiceState};
+use crate::texts;
 use anyhow::Result;
 use eframe::egui::{self, Ui, ViewportCommand};
 use peerlan::control::{ControlRequest, request_data};
@@ -308,13 +309,13 @@ impl App {
         let mut go: Option<fn(&mut Self)> = None;
         let is_home = matches!(self.screen, Screen::Home);
         let is_settings = matches!(self.screen, Screen::Settings(_));
-        if theme::nav_item(ui, "Overview", is_home) {
+        if theme::nav_item(ui, texts::overview(), is_home) {
             go = Some(|app| app.open(Screen::Home));
         }
-        if theme::nav_item(ui, "Networks", !is_home && !is_settings) {
+        if theme::nav_item(ui, texts::networks(), !is_home && !is_settings) {
             go = Some(|app| app.open(Screen::Networks));
         }
-        if theme::nav_item(ui, "Settings", is_settings) && !is_settings {
+        if theme::nav_item(ui, texts::settings(), is_settings) && !is_settings {
             go = Some(settings::load);
         }
         let Some(go) = go else { return };
@@ -327,9 +328,9 @@ impl App {
             return go(self);
         }
         self.question = Some(Question {
-            title: "Discard your changes?".into(),
-            text: "The changes on this page aren't saved yet.".into(),
-            button: "Discard",
+            title: texts::discard_title().into(),
+            text: texts::discard_text().into(),
+            button: texts::discard(),
             action: Box::new(go),
         });
     }
@@ -360,7 +361,7 @@ impl App {
             ui.label(&question.text);
             theme::dialog_buttons(ui, |ui| {
                 confirmed = theme::primary_button(ui, question.button);
-                cancelled = theme::text_button(ui, "Cancel");
+                cancelled = theme::text_button(ui, texts::cancel());
             });
         });
         if confirmed {

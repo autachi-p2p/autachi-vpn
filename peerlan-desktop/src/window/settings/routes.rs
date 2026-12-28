@@ -1,6 +1,7 @@
 //! The form for routing other IPv6 ranges through members.
 
 use super::{Document, Section, SettingsPage, edit_networks};
+use crate::texts;
 use crate::window::policy::{edit_rows, edit_strings, text_field};
 use crate::window::{App, theme};
 use eframe::egui::Ui;
@@ -11,11 +12,11 @@ impl Document for RoutesConfig {
     const DUMP: ControlRequest = ControlRequest::RouteDump;
 
     fn title() -> &'static str {
-        "Routes"
+        texts::routes()
     }
 
     fn help() -> &'static str {
-        "Other IPv6 ranges that members reach through a router in the network. Most people don't need this."
+        texts::routes_hint()
     }
 
     fn load_request(yaml: String) -> ControlRequest {
@@ -27,23 +28,20 @@ impl Document for RoutesConfig {
     }
 
     fn edit(&mut self, ui: &mut Ui, app: &mut App) {
-        theme::subtitle(ui, "Use these routers");
+        theme::subtitle(ui, texts::use_routers());
         edit_rows(ui, &mut self.routes, |ui, route| {
-            text_field(ui, &mut route.router, "Router's name or EndpointID", 260.0);
+            text_field(ui, &mut route.router, texts::router(), 260.0);
             ui.vertical(|ui| edit_strings(ui, &mut route.ranges.0, "2001:db8::/32", 200.0));
         });
-        if ui.button("Add router").clicked() {
+        if ui.button(texts::add_router()).clicked() {
             self.routes.push(RouteEntry {
                 router: String::new(),
                 ranges: OneOrMany::from(""),
             });
         }
         ui.separator();
-        theme::subtitle(ui, "Be a router for");
-        theme::hint(
-            ui,
-            "This device forwards the traffic of these networks' members to the ranges it can reach.",
-        );
+        theme::subtitle(ui, texts::router_for());
+        theme::hint(ui, texts::router_for_hint());
         edit_networks(ui, &mut self.routed_networks, &app.networks);
     }
 }

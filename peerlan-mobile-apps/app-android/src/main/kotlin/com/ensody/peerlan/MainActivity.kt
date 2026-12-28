@@ -13,7 +13,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import com.ensody.peerlan.resources.Res
+import com.ensody.peerlan.resources.cant_read_file
+import com.ensody.peerlan.resources.vpn_denied
 import kotlin.concurrent.thread
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.jetbrains.compose.resources.getString
 
 class MainActivity : AppCompatActivity() {
     private val statusBarStyle: SystemBarStyle
@@ -27,7 +34,9 @@ class MainActivity : AppCompatActivity() {
             if (result.resultCode == RESULT_OK) {
                 AndroidVpnController.startVpn()
             } else {
-                AndroidVpnController.reportError("PeerLAN needs your permission to create a VPN connection")
+                lifecycleScope.launch {
+                    AndroidVpnController.reportError(getString(Res.string.vpn_denied))
+                }
             }
         }
 
@@ -71,7 +80,8 @@ class MainActivity : AppCompatActivity() {
                 try {
                     IncomingInvites.open(readInvite(uri))
                 } catch (e: Exception) {
-                    AndroidVpnController.reportError("Can't read the file: ${e.message}")
+                    val cantRead = runBlocking { getString(Res.string.cant_read_file) }
+                    AndroidVpnController.reportError("$cantRead: ${e.message}")
                 }
             }
             intent.action == Intent.ACTION_SEND && !text.isNullOrBlank() -> IncomingInvites.open(text)

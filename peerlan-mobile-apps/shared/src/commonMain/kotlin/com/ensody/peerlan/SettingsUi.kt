@@ -18,6 +18,58 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.ensody.peerlan.resources.Res
+import com.ensody.peerlan.resources.add
+import com.ensody.peerlan.resources.add_dns_server
+import com.ensody.peerlan.resources.add_other
+import com.ensody.peerlan.resources.add_port
+import com.ensody.peerlan.resources.add_range
+import com.ensody.peerlan.resources.add_router
+import com.ensody.peerlan.resources.add_rule
+import com.ensody.peerlan.resources.address_range
+import com.ensody.peerlan.resources.all_networks
+import com.ensody.peerlan.resources.all_ports
+import com.ensody.peerlan.resources.base_resolvers
+import com.ensody.peerlan.resources.base_resolvers_hint
+import com.ensody.peerlan.resources.connections
+import com.ensody.peerlan.resources.copy_as_yaml
+import com.ensody.peerlan.resources.copy_relay_key
+import com.ensody.peerlan.resources.device_port
+import com.ensody.peerlan.resources.dns_servers
+import com.ensody.peerlan.resources.dns_servers_hint
+import com.ensody.peerlan.resources.firewall
+import com.ensody.peerlan.resources.firewall_hint
+import com.ensody.peerlan.resources.forwarded_port
+import com.ensody.peerlan.resources.goes_to
+import com.ensody.peerlan.resources.hidden_relay
+import com.ensody.peerlan.resources.hidden_relay_hint
+import com.ensody.peerlan.resources.mdns
+import com.ensody.peerlan.resources.mtu
+import com.ensody.peerlan.resources.normal_service
+import com.ensody.peerlan.resources.not_joined
+import com.ensody.peerlan.resources.only_these_ports
+import com.ensody.peerlan.resources.paste_yaml
+import com.ensody.peerlan.resources.port_or_range
+import com.ensody.peerlan.resources.ports
+import com.ensody.peerlan.resources.protocol
+import com.ensody.peerlan.resources.relay_port
+import com.ensody.peerlan.resources.relay_proxy
+import com.ensody.peerlan.resources.relay_proxy_port
+import com.ensody.peerlan.resources.remove_router
+import com.ensody.peerlan.resources.remove_rule
+import com.ensody.peerlan.resources.router
+import com.ensody.peerlan.resources.router_for
+import com.ensody.peerlan.resources.router_for_hint
+import com.ensody.peerlan.resources.router_port
+import com.ensody.peerlan.resources.routes
+import com.ensody.peerlan.resources.routes_hint
+import com.ensody.peerlan.resources.serve_relay
+import com.ensody.peerlan.resources.service_on
+import com.ensody.peerlan.resources.tcp_and_udp
+import com.ensody.peerlan.resources.who_can_reach
+import com.ensody.peerlan.resources.who_can_use
+import com.ensody.peerlan.resources.yaml_hint
+import org.jetbrains.compose.resources.stringResource
 
 /** Well-known DNS servers without a contract or an account. */
 private val dnsServers = listOf(
@@ -42,18 +94,18 @@ internal fun SettingsForms(
     networks: List<NetworkInfo>,
     actions: SettingsActions,
 ) {
-    Section("Firewall") {
+    Section(stringResource(Res.string.firewall)) {
         FirewallForm(settings.firewall, networks) { actions.change(settings.copy(firewall = it)) }
     }
-    Section("DNS servers") { DnsForm(settings, actions.change) }
-    Section("Connections") { ConnectionsForm(settings, actions.change) }
-    Section("Hidden relay") { RelayForm(settings, networks, actions) }
-    Section("Routes") { RoutesForm(settings, networks, actions.change) }
+    Section(stringResource(Res.string.dns_servers)) { DnsForm(settings, actions.change) }
+    Section(stringResource(Res.string.connections)) { ConnectionsForm(settings, actions.change) }
+    Section(stringResource(Res.string.hidden_relay)) { RelayForm(settings, networks, actions) }
+    Section(stringResource(Res.string.routes)) { RoutesForm(settings, networks, actions.change) }
     Section("YAML") {
-        Hint("Paste settings in the format of the peerlan command and its config files. Depending on what the YAML contains, this replaces all firewall rules, all routes, all other settings, or several of these. It's only used after you save.")
+        Hint(stringResource(Res.string.yaml_hint))
         ButtonRow {
-            OutlinedButton(onClick = actions.pasteYaml) { Text("Paste YAML") }
-            OutlinedButton(onClick = actions.copyYaml) { Text("Copy as YAML") }
+            OutlinedButton(onClick = actions.pasteYaml) { Text(stringResource(Res.string.paste_yaml)) }
+            OutlinedButton(onClick = actions.copyYaml) { Text(stringResource(Res.string.copy_as_yaml)) }
         }
     }
 }
@@ -64,123 +116,123 @@ private fun FirewallForm(
     networks: List<NetworkInfo>,
     onChange: (List<FirewallRule>) -> Unit,
 ) {
-    Hint("Which ports of this device the members of your networks can reach. Without a rule, they can't reach any.")
+    Hint(stringResource(Res.string.firewall_hint))
     rules.forEachIndexed { index, rule ->
         val change = { new: FirewallRule -> onChange(rules.replaced(index, new)) }
-        Entry(removeLabel = "Remove rule", onRemove = { onChange(rules.without(index)) }) {
+        Entry(removeLabel = stringResource(Res.string.remove_rule), onRemove = { onChange(rules.without(index)) }) {
             PortsForm(rule.ports) { change(rule.copy(ports = it)) }
-            Text("Who can reach them", style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(Res.string.who_can_reach), style = MaterialTheme.typography.titleSmall)
             NetworksForm(rule.networks, networks) { change(rule.copy(networks = it)) }
         }
     }
     OutlinedButton(
         onClick = { onChange(rules + FirewallRule(listOf(""), NetworkChoice(all = true))) },
     ) {
-        Text("Add rule")
+        Text(stringResource(Res.string.add_rule))
     }
 }
 
 @Composable
 private fun PortsForm(ports: List<String>, onChange: (List<String>) -> Unit) {
     val all = ports.singleOrNull()?.trim().equals(ALL_PORTS, ignoreCase = true)
-    Text("Ports", style = MaterialTheme.typography.titleSmall)
+    Text(stringResource(Res.string.ports), style = MaterialTheme.typography.titleSmall)
     Column {
-        RadioRow("All ports", all) { if (!all) onChange(listOf(ALL_PORTS)) }
-        RadioRow("Only these", !all) { if (all) onChange(listOf("")) }
+        RadioRow(stringResource(Res.string.all_ports), all) { if (!all) onChange(listOf(ALL_PORTS)) }
+        RadioRow(stringResource(Res.string.only_these_ports), !all) { if (all) onChange(listOf("")) }
     }
     if (all) return
     ports.forEachIndexed { index, spec ->
         val port = PortSpec.parse(spec)
         val change = { new: PortSpec -> onChange(ports.replaced(index, new.toString())) }
-        InputList("Port, e.g. 443 or 8000-9000", listOf(port.port)) { edited ->
+        InputList(stringResource(Res.string.port_or_range), listOf(port.port)) { edited ->
             when (val text = edited.singleOrNull()) {
                 null -> onChange(ports.without(index))
                 else -> change(port.copy(port = text))
             }
         }
-        Dropdown("Protocol", PortProtocol.entries, port.protocol, { it.label() }) {
+        Dropdown(stringResource(Res.string.protocol), PortProtocol.entries, port.protocol, { it.label() }) {
             change(port.copy(protocol = it))
         }
-        Dropdown("Goes to", PortTarget.entries, port.target, { it.label() }) {
+        Dropdown(stringResource(Res.string.goes_to), PortTarget.entries, port.target, { it.label() }) {
             change(port.copy(target = it))
         }
         HorizontalDivider()
     }
-    TextButton(onClick = { onChange(ports + "") }) { Text("Add port") }
+    TextButton(onClick = { onChange(ports + "") }) { Text(stringResource(Res.string.add_port)) }
 }
 
 @Composable
 private fun DnsForm(settings: Settings, onChange: (Settings) -> Unit) {
     val servers = settings.dnsServers
-    Hint("Without any, this device uses its normal DNS for everything except your networks. With servers, it sends all DNS queries to them, in this order. https:// and tls:// are encrypted, a plain IP address isn't.")
+    Hint(stringResource(Res.string.dns_servers_hint))
     InputList("https://…, tls://1.1.1.1, 1.1.1.1", servers, KeyboardType.Uri) {
         onChange(settings.copy(dnsServers = it))
     }
     ButtonRow {
         dnsServers.filter { (_, url) -> url !in servers }.forEach { (name, url) ->
             OutlinedButton(onClick = { onChange(settings.copy(dnsServers = servers + url)) }) {
-                Text("Add $name")
+                Text(stringResource(Res.string.add_dns_server, name))
             }
         }
         OutlinedButton(onClick = { onChange(settings.copy(dnsServers = servers + "")) }) {
-            Text("Add other")
+            Text(stringResource(Res.string.add_other))
         }
     }
     val resolvers = settings.baseResolvers
     if (servers.isEmpty() && resolvers.isEmpty()) return
     HorizontalDivider()
-    Text("Finding the DNS servers", style = MaterialTheme.typography.titleSmall)
-    Hint("These servers look up the names of the DNS servers above, so they need IP addresses. Without any, PeerLAN uses Quad9, Google and Cloudflare.")
+    Text(stringResource(Res.string.base_resolvers), style = MaterialTheme.typography.titleSmall)
+    Hint(stringResource(Res.string.base_resolvers_hint))
     InputList("https://9.9.9.9/dns-query, 9.9.9.9", resolvers, KeyboardType.Uri) {
         onChange(settings.copy(baseResolvers = it))
     }
     OutlinedButton(onClick = { onChange(settings.copy(baseResolvers = resolvers + "")) }) {
-        Text("Add")
+        Text(stringResource(Res.string.add))
     }
 }
 
 @Composable
 private fun ConnectionsForm(settings: Settings, onChange: (Settings) -> Unit) {
-    SwitchRow("Find members in the local network (mDNS)", settings.mdns) {
+    SwitchRow(stringResource(Res.string.mdns), settings.mdns) {
         onChange(settings.copy(mdns = it))
     }
-    NumberField("Largest packet size (MTU)", settings.mtu) { onChange(settings.copy(mtu = it)) }
+    NumberField(stringResource(Res.string.mtu), settings.mtu) { onChange(settings.copy(mtu = it)) }
     OptionalSetting(
-        label = "My Internet router forwards a UDP port to this device",
+        label = stringResource(Res.string.forwarded_port),
         value = settings.forwardedPort,
         default = { PortForward(external = "4242", internal = "4242") },
         onChange = { onChange(settings.copy(forwardedPort = it)) },
     ) { port ->
         val change = { new: PortForward -> onChange(settings.copy(forwardedPort = new)) }
-        NumberField("Port on the Internet router", port.external) { change(port.copy(external = it)) }
-        NumberField("Port on this device", port.internal) { change(port.copy(internal = it)) }
+        NumberField(stringResource(Res.string.router_port), port.external) { change(port.copy(external = it)) }
+        NumberField(stringResource(Res.string.device_port), port.internal) { change(port.copy(internal = it)) }
     }
 }
 
 @Composable
 private fun RelayForm(settings: Settings, networks: List<NetworkInfo>, actions: SettingsActions) {
-    Hint("A relay helps members connect when they can't reach each other directly. This one only answers members and is invisible to everyone else.")
+    Hint(stringResource(Res.string.hidden_relay_hint))
     OptionalSetting(
-        label = "Serve a hidden relay on this device",
+        label = stringResource(Res.string.serve_relay),
         value = settings.relay,
         default = { RelaySettings(randomPort(), NetworkChoice(all = true)) },
         onChange = { actions.change(settings.copy(relay = it)) },
     ) { relay ->
         val change = { new: RelaySettings -> actions.change(settings.copy(relay = new)) }
-        NumberField("UDP port, reachable from the Internet", relay.port) {
+        NumberField(stringResource(Res.string.relay_port), relay.port) {
             change(relay.copy(port = it))
         }
-        OutlinedButton(onClick = actions.copyRelayKey) { Text("Copy relay key") }
-        Text("Who can use it", style = MaterialTheme.typography.titleSmall)
+        OutlinedButton(onClick = actions.copyRelayKey) { Text(stringResource(Res.string.copy_relay_key)) }
+        Text(stringResource(Res.string.who_can_use), style = MaterialTheme.typography.titleSmall)
         NetworksForm(relay.networks, networks) { change(relay.copy(networks = it)) }
     }
     OptionalSetting(
-        label = "Let other apps on this device use the hidden relays of my networks",
+        label = stringResource(Res.string.relay_proxy),
         value = settings.relayProxyPort,
         default = ::randomPort,
         onChange = { actions.change(settings.copy(relayProxyPort = it)) },
     ) { port ->
-        NumberField("UDP port on 127.0.0.1", port) {
+        NumberField(stringResource(Res.string.relay_proxy_port), port) {
             actions.change(settings.copy(relayProxyPort = it))
         }
     }
@@ -193,30 +245,30 @@ private fun RoutesForm(
     onChange: (Settings) -> Unit,
 ) {
     val routes = settings.routes
-    Hint("Other IPv6 ranges that members reach through a router in the network. Most people don't need this.")
+    Hint(stringResource(Res.string.routes_hint))
     routes.forEachIndexed { index, route ->
         val change = { new: RouterEntry ->
             onChange(settings.copy(routes = routes.replaced(index, new)))
         }
         Entry(
-            removeLabel = "Remove router",
+            removeLabel = stringResource(Res.string.remove_router),
             onRemove = { onChange(settings.copy(routes = routes.without(index))) },
         ) {
-            InputField("Router's name or EndpointID", route.router) { change(route.copy(router = it)) }
-            InputList("Range, e.g. 2001:db8::/32", route.ranges) { change(route.copy(ranges = it)) }
+            InputField(stringResource(Res.string.router), route.router) { change(route.copy(router = it)) }
+            InputList(stringResource(Res.string.address_range), route.ranges) { change(route.copy(ranges = it)) }
             TextButton(onClick = { change(route.copy(ranges = route.ranges + "")) }) {
-                Text("Add range")
+                Text(stringResource(Res.string.add_range))
             }
         }
     }
     OutlinedButton(
         onClick = { onChange(settings.copy(routes = routes + RouterEntry("", listOf("")))) },
     ) {
-        Text("Add router")
+        Text(stringResource(Res.string.add_router))
     }
     HorizontalDivider()
-    Text("Be a router for", style = MaterialTheme.typography.titleSmall)
-    Hint("This device forwards the traffic of these networks' members to the ranges it can reach.")
+    Text(stringResource(Res.string.router_for), style = MaterialTheme.typography.titleSmall)
+    Hint(stringResource(Res.string.router_for_hint))
     NetworksForm(settings.routerFor, networks) { onChange(settings.copy(routerFor = it)) }
 }
 
@@ -228,7 +280,7 @@ private fun NetworksForm(
     onChange: (NetworkChoice) -> Unit,
 ) {
     Column {
-        CheckboxRow("All networks", choice.all) { onChange(NetworkChoice(all = it)) }
+        CheckboxRow(stringResource(Res.string.all_networks), choice.all) { onChange(NetworkChoice(all = it)) }
         if (choice.all) return@Column
         val names = choice.names
         Column(modifier = Modifier.padding(start = 24.dp)) {
@@ -241,7 +293,7 @@ private fun NetworksForm(
             }
             // Networks that this device left or hasn't joined yet.
             for (name in names.filter { name -> joined.none { name == it.domain || name == it.root } }) {
-                CheckboxRow("$name (not joined)", true) { onChange(choice.copy(names = names - name)) }
+                CheckboxRow(stringResource(Res.string.not_joined, name), true) { onChange(choice.copy(names = names - name)) }
             }
         }
     }
@@ -273,14 +325,14 @@ private fun ButtonRow(content: @Composable () -> Unit) {
 
 @Composable
 private fun PortProtocol.label(): String = when (this) {
-    PortProtocol.Both -> "TCP and UDP"
+    PortProtocol.Both -> stringResource(Res.string.tcp_and_udp)
     PortProtocol.Tcp -> "TCP"
     PortProtocol.Udp -> "UDP"
 }
 
 @Composable
 private fun PortTarget.label(): String = when (this) {
-    PortTarget.Normal -> "Normal service"
-    PortTarget.LocalhostV4 -> "Service on 127.0.0.1"
-    PortTarget.LocalhostV6 -> "Service on ::1"
+    PortTarget.Normal -> stringResource(Res.string.normal_service)
+    PortTarget.LocalhostV4 -> stringResource(Res.string.service_on, "127.0.0.1")
+    PortTarget.LocalhostV6 -> stringResource(Res.string.service_on, "::1")
 }

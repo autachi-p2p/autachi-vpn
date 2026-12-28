@@ -46,3 +46,14 @@ setupBuildLogic {
         }
     }
 }
+
+// The desktop app uses the same texts, see doc/translations.md.
+compose.resources {
+    publicResClass = true
+    generateResClass = always
+    packageOfResClass = "com.ensody.peerlan.resources"
+    customDirectory(
+        sourceSetName = "commonMain",
+        directoryProvider = provider { layout.projectDirectory.dir("../../translations") },
+    )
+}

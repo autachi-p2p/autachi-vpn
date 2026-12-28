@@ -1,6 +1,7 @@
 //! Layout helpers and the few widgets that egui doesn't have.
 
 use super::material::{self, Colors};
+use crate::texts;
 use eframe::egui::class::HasClasses;
 use eframe::egui::{
     self, Align, Button, Checkbox, Color32, Frame, Layout, Margin, RichText, Sense, Stroke,
@@ -215,7 +216,7 @@ pub fn snackbar(ui: &mut Ui, text: &str, is_error: bool) -> bool {
             ui,
             |ui| ui.colored_label(content, text),
             |ui| {
-                let button = Button::new(RichText::new("Dismiss").color(content));
+                let button = Button::new(RichText::new(texts::dismiss()).color(content));
                 ui.add(button.with_class(material::TEXT_ONLY)).clicked()
             },
         );

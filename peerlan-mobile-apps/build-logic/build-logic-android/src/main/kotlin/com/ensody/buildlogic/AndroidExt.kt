@@ -46,6 +46,9 @@ fun Project.setupAndroidLib(
                 }
             }
 
+            // Compose resources end up in the assets, which are off by default.
+            androidResources.enable = true
+
             withHostTest {
                 targetSdk {
                     version = release(androidSdk)

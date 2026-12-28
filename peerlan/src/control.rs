@@ -89,14 +89,11 @@ pub enum ControlRequest {
         root: bool,
         signing: bool,
     },
-    /// The contents of the stored root and signing key files, for a backup.
+    /// The contents of the stored root and signing key files, for a backup or
+    /// to sign with the root key. The daemon never does that itself, so it never
+    /// sees the password of the root key.
     NetworkKeyExport {
         selector: String,
-    },
-    /// Generate a signing grant from the root key already in daemon state.
-    NetworkKeygenSigning {
-        network_yaml: String,
-        valid_days: i64,
     },
     /// Sign a network YAML with the signing key already in daemon state and
     /// import the resulting snapshots.
@@ -257,11 +254,19 @@ pub struct InfoResponse {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct NetworkKeyInfoResponse {
     pub network: String,
-    /// The root key ID of the stored root key. It differs from the joined
-    /// network's if the key belongs to another network with the same name.
-    pub root_id: Option<String>,
+    /// The stored root key, if any.
+    pub root: Option<RootKeyInfo>,
     /// The signing grant JWS (public), when a signing key is stored.
     pub signing_grant: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RootKeyInfo {
+    /// The root key ID. It differs from the joined network's if the key belongs
+    /// to another network with the same name.
+    pub id: String,
+    /// Whether using the key needs a password.
+    pub is_encrypted: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -941,7 +946,10 @@ async fn dispatch(context: ControlContext, request: ControlRequest) -> Result<Co
                 "network key info",
                 Some(serde_json::to_value(NetworkKeyInfoResponse {
                     network,
-                    root_id: root.map(|key| key.grant.kid.to_hex()),
+                    root: root.map(|key| RootKeyInfo {
+                        id: key.grant.kid.to_hex(),
+                        is_encrypted: key.file.is_encrypted(),
+                    }),
                     signing_grant,
                 })?),
             ))
@@ -1091,21 +1099,6 @@ async fn dispatch_to_node(
             let (root, name) = resolve_network(&node.networks, &network)?;
             node.networks.remove(root)?;
             Ok(ControlResponse::ok(format!("Removed network {name}"), None))
-        }
-        ControlRequest::NetworkKeygenSigning {
-            network_yaml,
-            valid_days,
-        } => {
-            let network = network_keys::generate_signing(
-                config_dir,
-                &node.networks,
-                &network_yaml,
-                valid_days,
-            )?;
-            Ok(ControlResponse::ok(
-                format!("stored signing key for {network}"),
-                None,
-            ))
         }
         ControlRequest::ImportNetworkYaml { yaml } => {
             let outcome = import_network_yaml(node, config_dir, &yaml).await?;

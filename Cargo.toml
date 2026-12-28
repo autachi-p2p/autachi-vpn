@@ -12,6 +12,12 @@ edition = "2024"
 [profile.dev.package."*"]
 debug = "line-tables-only"
 
+# Deriving a key from a password takes many seconds without optimizations.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
 [workspace.lints.rust]
 warnings = "deny"
 

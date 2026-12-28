@@ -7,15 +7,14 @@ use crate::config::{
 use crate::control::NetworkKeyExportResponse;
 use crate::fsutil::{read_optional, write_private};
 use crate::networks::{
-    NetworkConfig, NetworkSelector, Networks, RootGrant, RootKeyFile, SigningGrant, SigningKeyFile,
-    Zone,
+    NetworkSelector, RootGrant, SigningGrant, SigningKeyFile, StoredRootKey, Zone,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::path::Path;
 
-/// A parsed and verified root key file.
+/// A parsed root key file with its verified grant.
 pub(crate) struct RootKey {
-    pub file: RootKeyFile,
+    pub file: StoredRootKey,
     pub grant: RootGrant,
 }
 
@@ -27,7 +26,7 @@ pub(crate) struct SigningKey {
 
 impl RootKey {
     pub fn parse(json: &str) -> Result<Self> {
-        let file = RootKeyFile::from_json(json)?;
+        let file = StoredRootKey::from_json(json)?;
         let grant = file.parse_and_verify()?;
         Ok(Self { file, grant })
     }
@@ -209,50 +208,11 @@ fn resolve_network_name(config_dir: &Path, selector: &NetworkSelector) -> Result
     bail!("no stored root or signing key for root {root}")
 }
 
-/// Generates and stores a signing key for the network described by
-/// `network_yaml`, using its stored root key. Returns the network name.
-///
-/// Fails if `networks` has a network with that name but another root: the new
-/// key couldn't sign it and would replace one that might.
-pub(crate) fn generate_signing(
-    config_dir: &Path,
-    networks: &Networks,
-    network_yaml: &str,
-    valid_days: i64,
-) -> Result<String> {
-    let config = NetworkConfig::from_yaml(network_yaml)?;
-    let root = RootKey::load(config_dir, &config.domain)?.with_context(|| {
-        format!(
-            "no root key in daemon state at {}; import it or pass --root",
-            network_root_key_file(config_dir, &config.domain).display()
-        )
-    })?;
-    if let Some(zone) = networks.zone_for_selector(&NetworkSelector::Name(config.domain.clone())) {
-        ensure!(
-            zone.fingerprint == root.grant.kid,
-            "the stored root key of {} is for another network with the same name: its root ID \
-             is {}, but this device joined {}. Import the root key of the joined network, or \
-             leave that network first",
-            config.domain,
-            root.grant.kid,
-            zone.fingerprint
-        );
-    }
-    let now = time::OffsetDateTime::now_utc();
-    let not_after = (valid_days > 0).then(|| now + time::Duration::days(valid_days));
-    let signing_file =
-        SigningKeyFile::generate(&root.file, &config.policy(), now, None, not_after)?;
-    write_private(
-        &network_signing_key_file(config_dir, &config.domain),
-        signing_file.to_json_pretty()?,
-    )?;
-    Ok(config.domain)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::manage::NetworkKeys;
+    use crate::networks::NetworkConfig;
 
     #[test]
     fn stored_keys_are_never_replaced_by_another_root() {

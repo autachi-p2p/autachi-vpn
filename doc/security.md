@@ -137,7 +137,11 @@ described in [Root-signed networks](custom-dns.md). Security-relevant rules:
   its cached clients snapshot.
 - Root and signing keys are stored in daemon state by default; `--offline` /
   `--out` keep the root outside state. Private keys are never included in
-  invites, and the daemon never exports them over IPC.
+  invites. Over IPC, only root and the operator can export them.
+- A root key can be [encrypted with a password](custom-dns.md#root-key-password).
+  A copied file, disk or backup is then useless without guessing the password,
+  so choose a strong one. It doesn't help against malware on the device where you
+  enter the password.
 
 ### OS DNS configuration
 
@@ -212,9 +216,9 @@ nodes to other relays, so the newer grant still reaches them. A root key control
 the network completely and cannot be replaced; the network must be recreated
 and re-imported by every node.
 
-**Mitigation**: keep the root offline (`--offline`) where that separation is
-needed, give signing files only to nodes that publish, and use signing grants
-with a limited validity.
+**Mitigation**: protect the root key with a password, keep it offline
+(`--offline`) where that separation is needed, give signing files only to nodes
+that publish, and use signing grants with a limited validity.
 
 ### Overlay address collision
 

@@ -1,18 +1,21 @@
 //! Creating a network.
 
+use super::password::NewPassword;
 use super::{App, Screen, network, policy, theme};
 use anyhow::{Context, Result, ensure};
 use eframe::egui::{TextEdit, Ui};
 use iroh::EndpointId;
 use peerlan::control::{ControlRequest, InfoResponse, request_data};
-use peerlan::manage;
+use peerlan::manage::{self, RootKeyStorage};
 use peerlan::networks::{DnsRecord, EndpointEntry, NetworkConfig, RecordType};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub struct CreateForm {
     device: ThisDevice,
     /// Keep the root key in a file instead of on this device.
     offline_root: bool,
+    /// Encrypts the root key, if set.
+    root_password: Option<NewPassword>,
     config: NetworkConfig,
 }
 
@@ -45,6 +48,7 @@ impl CreateForm {
                 name: String::new(),
             },
             offline_root: false,
+            root_password: Some(NewPassword::default()),
             config: NetworkConfig {
                 domain: String::new(),
                 open: false,
@@ -72,6 +76,11 @@ impl CreateForm {
         });
         theme::section(ui, "Root key", |ui| {
             ui.label("Whoever has the root key controls the network. It can't be replaced.");
+            theme::hint(
+                ui,
+                "Changing seeds, relays and the open setting needs it, changing servers and \
+                 clients doesn't.",
+            );
             ui.radio_value(
                 &mut self.offline_root,
                 false,
@@ -82,11 +91,16 @@ impl CreateForm {
                 true,
                 "Save it to a file that I keep somewhere safe",
             );
-            theme::hint(
-                ui,
-                "Servers and clients can be changed without it. Seeds, relays and the open \
-                 setting need it.",
-            );
+            let mut has_password = self.root_password.is_some();
+            if ui
+                .checkbox(&mut has_password, "Protect it with a password")
+                .changed()
+            {
+                self.root_password = has_password.then(NewPassword::default);
+            }
+            if let Some(password) = &mut self.root_password {
+                password.edit(ui);
+            }
         });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -103,18 +117,26 @@ impl CreateForm {
         if let Err(e) = self.device.check() {
             return app.show_error(format!("{e:#}"));
         }
-        let mut root_key_file = None;
+        let password = match &self.root_password {
+            Some(password) => match password.check() {
+                Ok(password) => Some(password),
+                Err(e) => return app.show_error(format!("Root key: {e}")),
+            },
+            None => None,
+        };
+        let mut file = None;
         if self.offline_root {
             let name = format!("{}.root.json", self.config.domain.trim());
-            root_key_file = rfd::FileDialog::new().set_file_name(name).save_file();
-            if root_key_file.is_none() {
+            file = rfd::FileDialog::new().set_file_name(name).save_file();
+            if file.is_none() {
                 return;
             }
         }
         let dir = app.config_dir.clone();
         let config = self.config.clone();
         let device = self.device.clone();
-        let task = async move { create(&dir, config, device, root_key_file).await };
+        let storage = RootKeyStorage { file, password };
+        let task = async move { create(&dir, config, device, storage).await };
         app.run("Creating the network…", task, |app, name| {
             app.reload_networks();
             network::load(app, name);
@@ -207,9 +229,9 @@ async fn create(
     dir: &Path,
     mut config: NetworkConfig,
     device: ThisDevice,
-    root_key_file: Option<PathBuf>,
+    root_storage: RootKeyStorage,
 ) -> Result<String> {
-    if let Some(path) = &root_key_file {
+    if let Some(path) = &root_storage.file {
         // Replacing the file could destroy another network's root key.
         ensure!(
             !path.exists(),
@@ -220,7 +242,7 @@ async fn create(
     let info: InfoResponse = request_data(dir, ControlRequest::Info).await?;
     device.add_to(&mut config, info.endpoint_id);
     let config = policy::validate(&config).context("the network can't be created")?;
-    manage::create_network(dir, &config, root_key_file).await?;
+    manage::create_network(dir, &config, root_storage).await?;
     Ok(config.domain)
 }
 

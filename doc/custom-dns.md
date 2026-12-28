@@ -175,6 +175,10 @@ peerlan network key generate root network.yaml --offline
 # signing key: still stored in daemon state
 ```
 
+Both commands ask for a password for the root key. Leave it empty or pass
+`--no-password` to store the key unencrypted, e.g. in scripts. See
+[Root key password](#root-key-password).
+
 `--out <file>` chooses a different offline root path. `--no-signing` skips
 signing-key generation; create it later with:
 
@@ -208,6 +212,32 @@ Back up stored keys, or move the root key offline by deleting it afterwards:
 peerlan network key export <root-key-id-or-network-name> --root root.json --signing signing.json
 ```
 
+### Root key password
+
+Add or change the password of a root key, or remove it:
+
+```bash
+peerlan network key password <root-key-id-or-network-name>
+peerlan network key password <root-key-id-or-network-name> --remove
+# for an offline root or a backup:
+peerlan network key password --file <network-name>.root.json
+```
+
+`key generate signing` asks for the password when it needs the root key. Publishing
+changed servers and clients doesn't need it. The daemon never gets the password:
+the command decrypts the key and only sends the new signing key.
+
+A forgotten password can't be reset. Backups keep the password that they were
+made with, or none, so make a new backup after changing it.
+
+Without a password, the file has the private key in plain text (`"format": 1`).
+With one (`"format": 2`), the private key is encrypted with XChaCha20-Poly1305 and
+a key that Argon2id derives from the password (256 MiB of memory, 3 iterations).
+The parameters are in the file. The root grant stays readable; it's public anyway,
+because every invite contains it.
+
+### Deleting keys
+
 Delete stored keys with:
 
 ```bash
@@ -219,6 +249,8 @@ peerlan network key delete <root-key-id-or-network-name> --signing=false
 Both `--root` and `--signing` default to true. Missing files are ignored; only
 files that actually existed are reported as deleted. Deleting keys does not
 remove the trusted network snapshot.
+
+### Publishing
 
 Publish the network:
 
@@ -245,9 +277,9 @@ nodes have synced. A relay whose IP address changes needs no new grant if its
 `host` is a DNS name.
 
 Import only stores the signed state. A running node keeps it in sync
-automatically; there is no post-import one-shot sync. The
-`create` command runs `key generate root`, `key generate signing` and the initial import
-in one step:
+automatically; there is no post-import one-shot sync.
+
+`create` creates the keys and does the initial import in one step:
 
 ```bash
 peerlan network create network.yaml

@@ -188,6 +188,9 @@ enum NetworkCommand {
         /// Keep the root key outside daemon state (default: state/network/<name>/root.json)
         #[arg(long)]
         offline: bool,
+        /// Store the root key without a password instead of asking for one
+        #[arg(long)]
+        no_password: bool,
     },
 
     /// Generate or import root/signing keys
@@ -289,6 +292,14 @@ enum NetworkKeyCommand {
         #[arg(long)]
         signing: Option<PathBuf>,
     },
+    /// Add, change or remove the password of a root key
+    Password {
+        #[command(flatten)]
+        source: commands::network::RootKeySource,
+        /// Store the root key without a password from now on
+        #[arg(long)]
+        remove: bool,
+    },
     /// Delete stored root and/or signing keys
     Delete {
         /// Root key ID (hex) or network name
@@ -324,20 +335,8 @@ enum NetworkKeyGenerateCommand {
         /// Unified network YAML
         #[arg(value_name = "NETWORK_YAML")]
         network_yaml: PathBuf,
-        /// Root grant validity in days (0 = no expiry)
-        #[arg(long, default_value_t = 0)]
-        root_valid_days: i64,
-        /// Output file for an offline root (defaults to
-        /// <network-yaml-dir>/<network-name>.root.json). Implies --offline.
-        #[arg(long)]
-        out: Option<PathBuf>,
-        /// Keep the root key outside daemon state; the signing key is still
-        /// stored in state unless --no-signing or --out is used
-        #[arg(long)]
-        offline: bool,
-        /// Do not generate the signing grant
-        #[arg(long)]
-        no_signing: bool,
+        #[command(flatten)]
+        options: commands::network::RootOptions,
     },
     /// Generate a signing key and a root-signed signing grant
     Signing {
@@ -440,27 +439,15 @@ async fn run_network(command: NetworkCommand, config_dir: &Path) -> Result<()> {
         NetworkCommand::Create {
             network_yaml,
             offline,
-        } => network::create(config_dir, network_yaml, offline).await,
+            no_password,
+        } => network::create(config_dir, network_yaml, offline, no_password).await,
         NetworkCommand::Key {
             command: NetworkKeyCommand::Generate { command },
         } => match command {
             NetworkKeyGenerateCommand::Root {
                 network_yaml,
-                root_valid_days,
-                out,
-                offline,
-                no_signing,
-            } => {
-                network::generate_root(
-                    config_dir,
-                    network_yaml,
-                    root_valid_days,
-                    out,
-                    offline,
-                    no_signing,
-                )
-                .await
-            }
+                options,
+            } => network::generate_root(config_dir, network_yaml, options).await,
             NetworkKeyGenerateCommand::Signing {
                 root,
                 network_yaml,
@@ -479,6 +466,9 @@ async fn run_network(command: NetworkCommand, config_dir: &Path) -> Result<()> {
                     signing,
                 },
         } => network::key_export(config_dir, selector, root, signing).await,
+        NetworkCommand::Key {
+            command: NetworkKeyCommand::Password { source, remove },
+        } => network::key_password(config_dir, source, remove).await,
         NetworkCommand::Key {
             command:
                 NetworkKeyCommand::Delete {

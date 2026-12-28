@@ -1,10 +1,14 @@
+use super::password;
 use anyhow::{Context, Result, bail, ensure};
 use peerlan::control::{ControlRequest, ControlResponse, request_data};
 use peerlan::fsutil::write_private;
-use peerlan::manage::{NetworkKeys, ensure_new_network, expiry, key_info};
+use peerlan::manage::{
+    NetworkKeys, RootKeyStorage, create_network, ensure_new_network, expiry, key_info,
+    store_root_key, store_signing_key, stored_root_key,
+};
 use peerlan::networks::{
-    Fingerprint, GrantPolicy, Invite, NetworkConfig, RootGrant, RootKeyFile, SigningGrant,
-    SigningKeyFile, SyncOutcome, ZoneInfo, format_time,
+    Fingerprint, GrantPolicy, Invite, NetworkConfig, RootGrant, SigningGrant, SigningKeyFile,
+    StoredRootKey, SyncOutcome, ZoneInfo, format_time,
 };
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -20,44 +24,96 @@ fn operator_key_file(network_yaml: &Path, network_name: &str, kind: &str) -> Pat
         .join(format!("{network_name}.{kind}.json"))
 }
 
-pub async fn create(config_dir: &Path, config: PathBuf, offline: bool) -> Result<()> {
-    let text = read(&config)?;
-    let config_data = NetworkConfig::from_yaml(&text)?;
-    ensure_new_network(config_dir, &config_data.domain).await?;
-    println!("Creating network {}", config_data.domain);
-    generate_root(config_dir, config, 0, None, offline, false).await?;
-    let prompt = Prompt {
-        assume_yes: true,
-        stdin_taken: false,
+/// How to create and keep a root key.
+#[derive(Debug, Default, clap::Args)]
+pub struct RootOptions {
+    /// Root grant validity in days (0 = no expiry)
+    #[arg(long, default_value_t = 0)]
+    pub root_valid_days: i64,
+    /// Output file for an offline root (defaults to
+    /// <network-yaml-dir>/<network-name>.root.json). Implies --offline.
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+    /// Keep the root key outside daemon state; the signing key is still
+    /// stored in state unless --no-signing is used
+    #[arg(long)]
+    pub offline: bool,
+    /// Do not generate the signing grant
+    #[arg(long)]
+    pub no_signing: bool,
+    /// Store the root key without a password instead of asking for one
+    #[arg(long)]
+    pub no_password: bool,
+}
+
+pub async fn create(
+    config_dir: &Path,
+    config: PathBuf,
+    offline: bool,
+    no_password: bool,
+) -> Result<()> {
+    let network = NetworkConfig::from_yaml(&read(&config)?)?;
+    ensure_new_network(config_dir, &network.domain).await?;
+    let file = offline.then(|| operator_key_file(&config, &network.domain, "root"));
+    if let Some(file) = &file {
+        ensure_new_root_file(file)?;
+    }
+    println!("Creating network {}", network.domain);
+    let storage = RootKeyStorage {
+        file: file.clone(),
+        password: new_root_password(no_password)?,
     };
-    import_network_yaml(config_dir, &text, None, prompt).await?;
+    let root = create_network(config_dir, &network, storage).await?;
+    println!("Root ID: {}", root.kid);
+    match file {
+        Some(file) => println!("Wrote offline root key to {}", file.display()),
+        None => println!("Root key stored in daemon state."),
+    }
+    println!("Signing key stored in daemon state.");
+    println!("IMPORTANT: Back up the root key.");
     Ok(())
+}
+
+/// Replacing the file could destroy a root key.
+fn ensure_new_root_file(path: &Path) -> Result<()> {
+    ensure!(
+        !path.exists(),
+        "{} already exists and may be the only copy of a root key; move it away first",
+        path.display()
+    );
+    Ok(())
+}
+
+fn new_root_password(no_password: bool) -> Result<Option<String>> {
+    if no_password {
+        return Ok(None);
+    }
+    let password = password::ask_new("New password for the root key (empty for none): ")?;
+    Ok(Some(password).filter(|password| !password.is_empty()))
 }
 
 pub async fn generate_root(
     config_dir: &Path,
     config_path: PathBuf,
-    root_valid_days: i64,
-    out: Option<PathBuf>,
-    offline: bool,
-    no_signing: bool,
+    options: RootOptions,
 ) -> Result<()> {
     let config = NetworkConfig::from_yaml(&read(&config_path)?)?;
     let name = config.domain.clone();
-    let offline = offline || out.is_some();
-    let keys = NetworkKeys::generate(&config, root_valid_days)?;
-    let root_file = keys.root;
-    let root = root_file.parse_and_verify()?;
-    let signing_file = (!no_signing).then_some(keys.signing);
+    let offline = options.offline || options.out.is_some();
+    let out = options
+        .out
+        .unwrap_or_else(|| operator_key_file(&config_path, &name, "root"));
+    if offline {
+        ensure_new_root_file(&out)?;
+    }
+    let keys = NetworkKeys::generate(&config, options.root_valid_days)?;
+    let root = keys.root.parse_and_verify()?;
+    let signing_file = (!options.no_signing).then_some(keys.signing);
+    let password = new_root_password(options.no_password)?;
+    let root_file = StoredRootKey::new(keys.root, password.as_deref())?;
 
     if offline {
-        let out = out.unwrap_or_else(|| operator_key_file(&config_path, &name, "root"));
-        ensure!(
-            !out.exists(),
-            "{} already exists and may be the only copy of a root key; move it away first",
-            out.display()
-        );
-        write_private(&out, &root_file.to_json_pretty()?)?;
+        write_private(&out, root_file.to_json_pretty()?)?;
         println!("Wrote offline root key to {}", out.display());
     }
 
@@ -110,60 +166,33 @@ pub async fn generate_signing(
     let config = NetworkConfig::from_yaml(&yaml)?;
     let now = OffsetDateTime::now_utc();
 
-    let signing = if let Some(root_path) = root {
-        let root_json = read(&root_path).with_context(|| {
-            format!(
-                "root grant not found at {}; run `peerlan network key generate root` or pass --root",
-                root_path.display()
-            )
-        })?;
-        let root_file = RootKeyFile::from_json(&root_json)?;
-        let root_grant = root_file.parse_and_verify()?;
-        if root_grant.scope.name != config.domain {
-            bail!(
-                "root grant network name {} does not match network.yaml name {}",
-                root_grant.scope.name,
-                config.domain
-            );
-        }
-        let signing_file = SigningKeyFile::generate(
-            &root_file,
-            &config.policy(),
-            now,
-            None,
-            expiry(now, valid_days),
-        )?;
-        let signing = signing_file.parse_and_verify()?;
-        if let Some(out) = out {
-            write_private(&out, &signing_file.to_json_pretty()?)?;
-            println!("Wrote {}", out.display());
-        } else {
-            super::request(
-                config_dir,
-                ControlRequest::NetworkKeyStore {
-                    root: None,
-                    signing: Some(signing_file.to_json_pretty()?),
-                },
-            )
-            .await?;
-            println!("Signing key stored in daemon state.");
-        }
-        signing
-    } else {
-        if out.is_some() {
-            bail!("pass --root with --out; a local signing key file needs the root key");
-        }
-        let response = super::request(
-            config_dir,
-            ControlRequest::NetworkKeygenSigning {
-                network_yaml: yaml,
-                valid_days,
-            },
-        )
-        .await?;
-        println!("{}", response.message);
-        return Ok(());
+    let root = match root {
+        Some(path) => read_root_key(&path)?,
+        None => stored_root_key(config_dir, &config.domain)
+            .await
+            .context("import the root key or pass --root")?,
     };
+    let root_name = root.parse_and_verify()?.scope.name;
+    ensure!(
+        root_name == config.domain,
+        "root grant network name {root_name} does not match network.yaml name {}",
+        config.domain
+    );
+    let signing_file = SigningKeyFile::generate(
+        &password::unlock(&root)?,
+        &config.policy(),
+        now,
+        None,
+        expiry(now, valid_days),
+    )?;
+    let signing = signing_file.parse_and_verify()?;
+    if let Some(out) = out {
+        write_private(&out, &signing_file.to_json_pretty()?)?;
+        println!("Wrote {}", out.display());
+    } else {
+        store_signing_key(config_dir, &signing_file).await?;
+        println!("Signing key stored in daemon state.");
+    }
 
     println!("Network: {}", signing.root.scope.name);
     println!("Root ID: {}", signing.root.kid);
@@ -193,6 +222,61 @@ pub async fn generate_signing(
         for relay in &set.hidden_relays {
             println!("  {} (hidden)", relay.host.0.join(", "));
         }
+    }
+    Ok(())
+}
+
+fn read_root_key(path: &Path) -> Result<StoredRootKey> {
+    let json =
+        read(path).with_context(|| format!("can't read the root key file {}", path.display()))?;
+    StoredRootKey::from_json(&json)
+}
+
+/// The root key whose password to change.
+#[derive(Debug, clap::Args)]
+#[group(required = true, multiple = false)]
+pub struct RootKeySource {
+    /// Root key ID (hex) or network name of a root key in daemon state
+    #[arg(value_name = "ROOT_OR_NETWORK_NAME")]
+    selector: Option<String>,
+    /// A root key file, e.g. an offline root or a backup
+    #[arg(long)]
+    file: Option<PathBuf>,
+}
+
+/// Adds, changes or removes the password of a root key.
+pub async fn key_password(config_dir: &Path, source: RootKeySource, remove: bool) -> Result<()> {
+    let root = match (&source.file, &source.selector) {
+        (Some(path), _) => read_root_key(path)?,
+        (None, Some(selector)) => stored_root_key(config_dir, selector).await?,
+        (None, None) => bail!("pass a network or --file <file>"),
+    };
+    let network = root.parse_and_verify()?.scope.name;
+    if remove && !root.is_encrypted() {
+        println!("The root key of {network} has no password.");
+        return Ok(());
+    }
+    let key = password::unlock(&root)?;
+    let new = if remove {
+        None
+    } else {
+        let password = password::ask_new("New password for the root key: ")?;
+        ensure!(
+            !password.is_empty(),
+            "the password is empty; to remove it, pass --remove"
+        );
+        Some(password)
+    };
+    let root = StoredRootKey::new(key, new.as_deref())?;
+    match &source.file {
+        Some(path) => write_private(path, root.to_json_pretty()?)?,
+        None => store_root_key(config_dir, &root).await?,
+    }
+    if remove {
+        println!("Removed the password of the root key of {network}.");
+    } else {
+        println!("The root key of {network} is protected with the new password.");
+        println!("Older backups of the key still open the way they did before.");
     }
     Ok(())
 }
@@ -566,7 +650,7 @@ pub async fn remove(config_dir: &Path, selector: String, assume_yes: bool) -> Re
     };
     let zone: ZoneInfo = request_data(config_dir, show).await?;
     let keys = key_info(config_dir, &zone.domain).await?;
-    let has_keys = keys.root_id.is_some() || keys.signing_grant.is_some();
+    let has_keys = keys.root.is_some() || keys.signing_grant.is_some();
     if has_keys && !assume_yes {
         println!(
             "This also deletes the keys of {} from this device. Without a backup of the",
@@ -760,6 +844,13 @@ mod tests {
         shutdown
     }
 
+    fn no_password() -> RootOptions {
+        RootOptions {
+            no_password: true,
+            ..RootOptions::default()
+        }
+    }
+
     #[tokio::test]
     async fn generate_root_can_skip_signing() {
         let dir = std::env::temp_dir().join(format!("vpn-root-nosign-{}", std::process::id()));
@@ -779,9 +870,18 @@ mod tests {
         )
         .unwrap();
 
-        generate_root(&dir, config, 0, None, true, true)
-            .await
-            .unwrap();
+        generate_root(
+            &dir,
+            config,
+            RootOptions {
+                offline: true,
+                no_signing: true,
+                no_password: true,
+                ..RootOptions::default()
+            },
+        )
+        .await
+        .unwrap();
 
         assert!(dir.join("nosign.example.root.json").is_file());
         assert!(!dir.join("nosign.example.signing.json").exists());
@@ -808,7 +908,7 @@ mod tests {
         .unwrap();
         let shutdown = start_test_daemon(&dir).await;
 
-        generate_root(&dir, config.clone(), 0, None, false, false)
+        generate_root(&dir, config.clone(), no_password())
             .await
             .unwrap();
         let root_path = peerlan::config::network_root_key_file(&dir, "keys.example");
@@ -830,7 +930,7 @@ mod tests {
         crate::commands::request(&dir, ControlRequest::ImportNetworkYaml { yaml })
             .await
             .unwrap();
-        let other = RootKeyFile::generate(
+        let other = peerlan::networks::RootKeyFile::generate(
             "keys.example",
             None,
             None,
@@ -870,9 +970,7 @@ mod tests {
         )
         .unwrap();
         let shutdown = start_test_daemon(&dir).await;
-        generate_root(&dir, config, 0, None, false, false)
-            .await
-            .unwrap();
+        generate_root(&dir, config, no_password()).await.unwrap();
         let root_path = peerlan::config::network_root_key_file(&dir, "delete.example");
         let signing_path = peerlan::config::network_signing_key_file(&dir, "delete.example");
         assert!(root_path.is_file());
@@ -914,7 +1012,7 @@ mod tests {
         .unwrap();
 
         let shutdown = start_test_daemon(&dir).await;
-        create(&dir, config, false).await.unwrap();
+        create(&dir, config, false, true).await.unwrap();
 
         let base = peerlan::config::network_state_dir(&dir, "create.example");
         assert!(base.join("root.json").is_file());
@@ -951,7 +1049,7 @@ mod tests {
         .unwrap();
 
         let shutdown = start_test_daemon(&dir).await;
-        create(&dir, config, false).await.unwrap();
+        create(&dir, config, false, true).await.unwrap();
 
         let base = peerlan::config::network_state_dir(&dir, name);
         assert!(base.join("root.json").is_file());

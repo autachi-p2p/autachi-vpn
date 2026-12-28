@@ -183,7 +183,7 @@ pub(crate) fn b64_encode(bytes: &[u8]) -> String {
     BASE64URL_NOPAD.encode(bytes)
 }
 
-fn b64_decode(value: &str) -> Result<Vec<u8>> {
+pub(super) fn b64_decode(value: &str) -> Result<Vec<u8>> {
     BASE64URL_NOPAD
         .decode(value.as_bytes())
         .context("invalid base64url data")
@@ -588,7 +588,8 @@ impl RootGrant {
     }
 }
 
-/// Combined root key file: private root JWK + self-signed root grant.
+/// Combined root key file: private root JWK + self-signed root grant. With a
+/// password it is stored as an [`super::EncryptedRootKey`] instead.
 ///
 /// This file is secret because it contains the root private key.  It is only
 /// used to create a signing grant; clients never need it.

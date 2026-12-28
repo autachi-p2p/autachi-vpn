@@ -99,7 +99,7 @@ pub fn ask_to_leave(app: &mut App, zone: &ZoneInfo) {
                         new invite to join again. Everything stored about the network is deleted \
                         from this device."
             .to_string();
-        if keys.root_id.is_some() {
+        if keys.root.is_some() {
             text += "\n\nThis includes the root key. Without a backup, nobody can ever change the \
                      network's seeds, relays or open setting again, or renew its signing key. You \
                      can back it up on the network's page under Keys.";

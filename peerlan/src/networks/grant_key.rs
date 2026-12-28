@@ -134,7 +134,7 @@ impl fmt::Debug for GrantSecretKey {
     }
 }
 
-fn fill_random(dest: &mut [u8]) {
+pub(super) fn fill_random(dest: &mut [u8]) {
     SysRng
         .try_fill_bytes(dest)
         .expect("the OS random number generator failed");

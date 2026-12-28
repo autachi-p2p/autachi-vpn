@@ -2,6 +2,7 @@ pub mod document;
 pub mod info;
 pub mod network;
 pub mod operator;
+mod password;
 pub mod serve;
 pub mod service;
 #[cfg(windows)]

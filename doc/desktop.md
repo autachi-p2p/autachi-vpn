@@ -42,6 +42,11 @@ It also asks where to keep the root key:
   into this device can't take over the network. To change seeds, relays or the
   open setting, add the file under *Keys*, save, and delete the key again.
 
+The root key has a password unless you turn that off. The app asks for it when it
+needs the root key: to change seeds, relays or the open setting, and to renew the
+signing key. You can set, change or remove the password under *Keys*. See
+[Root key password](custom-dns.md#root-key-password).
+
 To add a device, enter its EndpointID under *Servers* or *Clients*, save, and send
 it an invite. The invite for *Any member* suits nearly everyone. The form covers
 everything in [`network.yaml`](custom-dns.md); *Edit as YAML* shows the same

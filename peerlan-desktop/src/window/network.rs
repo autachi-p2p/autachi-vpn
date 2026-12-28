@@ -1,13 +1,14 @@
 //! Managing one network: invites, members, policy and keys.
 
+use super::password::{NewPassword, PasswordAction, PasswordDialog, Passwords, edit_password};
 use super::{App, Question, Screen, create, networks, policy, theme};
 use anyhow::{Context, Result, bail, ensure};
 use eframe::egui::{ComboBox, Context as EguiContext, DragValue, Ui};
 use peerlan::control::{ControlRequest, NetworkKeyExportResponse, request_data, request_ok};
 use peerlan::fsutil::write_private;
-use peerlan::manage;
+use peerlan::manage::{self, NetworkUpdate};
 use peerlan::networks::{
-    DnsRecord, NetworkConfig, RecordType, RootKeyFile, SigningGrant, SigningKeyFile, ZoneInfo,
+    DnsRecord, NetworkConfig, RecordType, SigningGrant, SigningKeyFile, StoredRootKey, ZoneInfo,
 };
 use std::path::{Path, PathBuf};
 
@@ -25,9 +26,11 @@ const RECORD_TYPES: [RecordType; 8] = [
 pub struct NetworkPage {
     zone: ZoneInfo,
     root_key: KeyState,
+    /// Whether using the root key needs a password.
+    root_is_encrypted: bool,
     signing_key: KeyState,
     /// The open dialog for renewing the signing key.
-    renewal: Option<Validity>,
+    renewal: Option<Renewal>,
     /// `None` if this device only knows the network's servers.
     editor: Option<Editor>,
     /// The seed or server for whom the invite is, as endpoint ID and name.
@@ -42,11 +45,13 @@ enum KeyState {
     Foreign(String),
 }
 
-/// How long a new signing key is valid.
-#[derive(Clone, Copy)]
-struct Validity {
+/// The input for a new signing key.
+struct Renewal {
     expires: bool,
+    /// How long it's valid if it expires.
     days: i64,
+    /// The password of the root key, if it has one.
+    password: Option<String>,
 }
 
 struct Editor {
@@ -92,7 +97,8 @@ impl NetworkPage {
         let signing = signing.map(SigningGrant::parse_embedded).transpose()?;
         let signing_root = signing.map(|grant| grant.root.kid.to_hex());
         Ok(Self {
-            root_key: KeyState::new(keys.root_id, &zone),
+            root_is_encrypted: keys.root.as_ref().is_some_and(|root| root.is_encrypted),
+            root_key: KeyState::new(keys.root.map(|root| root.id), &zone),
             signing_key: KeyState::new(signing_root, &zone),
             renewal: None,
             zone,
@@ -186,44 +192,101 @@ impl NetworkPage {
 
     fn keys(&mut self, ui: &mut Ui, app: &mut App) {
         self.root_key.show(ui, "Root key");
+        if self.root_key.is_usable() {
+            ui.label(if self.root_is_encrypted {
+                "It is protected with a password."
+            } else {
+                "It has no password: whoever copies its file controls the network."
+            });
+        }
         theme::hint(
             ui,
             "Changes seeds, relays and the open setting. Back it up.",
         );
+        let name = self.zone.domain.clone();
+        ui.push_id("root", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if self.root_key.exists() && ui.button("Back up…").clicked() {
+                    export_key(app, name.clone(), "root");
+                }
+                if self.root_key.is_usable() {
+                    self.password_buttons(ui, app);
+                }
+                if self.root_key.exists() && ui.button("Delete…").clicked() {
+                    ask_to_delete_key(app, name.clone(), "root");
+                }
+            });
+        });
+        ui.separator();
         self.signing_key.show(ui, "Signing key");
         theme::hint(ui, "Changes the servers and clients.");
-        let has_root = self.root_key.exists();
-        let has_signing = self.signing_key.exists();
-        let name = &self.zone.domain;
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Add key file…").clicked()
-                && let Some(path) = rfd::FileDialog::new().pick_file()
-            {
-                import_key(app, &self.zone, path);
-            }
-            if has_root && ui.button("Back up root key…").clicked() {
-                export_key(app, name.clone(), "root");
-            }
-            if has_signing && ui.button("Export signing key…").clicked() {
+            if self.signing_key.exists() && ui.button("Export…").clicked() {
                 export_key(app, name.clone(), "signing");
             }
             if self.root_key.is_usable() && ui.button("Renew signing key…").clicked() {
-                self.renewal = Some(Validity {
+                self.renewal = Some(Renewal {
                     expires: true,
                     days: manage::SIGNING_VALID_DAYS,
+                    password: self.root_is_encrypted.then(String::new),
                 });
             }
-            if has_root && ui.button("Delete root key…").clicked() {
-                ask_to_delete_key(app, name.clone(), "root");
-            }
-            if has_signing && ui.button("Delete signing key…").clicked() {
+            if self.signing_key.exists() && ui.button("Delete…").clicked() {
                 ask_to_delete_key(app, name.clone(), "signing");
             }
         });
+        ui.separator();
+        if ui.button("Add key file…").clicked()
+            && let Some(path) = rfd::FileDialog::new().pick_file()
+        {
+            import_key(app, &self.zone, path);
+        }
+    }
+
+    fn password_buttons(&self, ui: &mut Ui, app: &mut App) {
+        let name = &self.zone.domain;
+        if !self.root_is_encrypted {
+            if ui.button("Set password…").clicked() {
+                app.password = Some(PasswordDialog {
+                    title: "Set a password for the root key".into(),
+                    text: "You need it to change seeds, relays and the open setting, and to renew \
+                           the signing key. Backups that you made before stay without a password.",
+                    button: "Set password",
+                    current: None,
+                    new: Some(NewPassword::default()),
+                    action: change_password(name.clone()),
+                    error: None,
+                });
+            }
+            return;
+        }
+        if ui.button("Change password…").clicked() {
+            app.password = Some(PasswordDialog {
+                title: "Change the password of the root key".into(),
+                text: "Backups that you made before keep the old password.",
+                button: "Change password",
+                current: Some(String::new()),
+                new: Some(NewPassword::default()),
+                action: change_password(name.clone()),
+                error: None,
+            });
+        }
+        if ui.button("Remove password…").clicked() {
+            app.password = Some(PasswordDialog {
+                title: "Remove the password of the root key?".into(),
+                text: "Whoever copies the root key's file from this device can then take over the \
+                       network.",
+                button: "Remove password",
+                current: Some(String::new()),
+                new: None,
+                action: change_password(name.clone()),
+                error: None,
+            });
+        }
     }
 
     fn renewal_dialog(&mut self, ctx: &EguiContext, app: &mut App) {
-        let Some(mut validity) = self.renewal.take() else {
+        let Some(mut renewal) = self.renewal.take() else {
             return;
         };
         let mut renew = false;
@@ -234,37 +297,43 @@ impl NetworkPage {
                  too: export it here and add it there.",
             );
             ui.horizontal(|ui| {
-                ui.radio_value(&mut validity.expires, true, "Valid for");
-                let days = DragValue::new(&mut validity.days).range(1..=36500);
-                ui.add_enabled(validity.expires, days.suffix(" days"));
+                ui.radio_value(&mut renewal.expires, true, "Valid for");
+                let days = DragValue::new(&mut renewal.days).range(1..=36500);
+                ui.add_enabled(renewal.expires, days.suffix(" days"));
             });
-            ui.radio_value(&mut validity.expires, false, "Never expires");
+            ui.radio_value(&mut renewal.expires, false, "Never expires");
             theme::hint(
                 ui,
                 "An expiry date limits the damage if someone steals the key. But when it \
                  expires, nobody can change the network until you renew it.",
             );
+            if let Some(password) = &mut renewal.password {
+                edit_password(ui, "Password of the root key:", password);
+            }
             ui.horizontal(|ui| {
                 renew = theme::primary_button(ui, "Renew");
                 cancelled = ui.button("Cancel").clicked();
             });
         });
         if renew {
-            self.renew_signing_key(app, validity);
+            self.renew_signing_key(app, renewal);
         } else if !cancelled && !modal.should_close() {
-            self.renewal = Some(validity);
+            self.renewal = Some(renewal);
         }
     }
 
-    fn renew_signing_key(&self, app: &mut App, validity: Validity) {
+    fn renew_signing_key(&self, app: &mut App, renewal: Renewal) {
         let Some(editor) = &self.editor else {
             return app.show_error("This device doesn't know all members of the network");
         };
         let config = editor.saved.clone();
         let dir = app.config_dir.clone();
         let name = config.domain.clone();
-        let days = if validity.expires { validity.days } else { 0 };
-        let task = async move { manage::renew_signing_key(&dir, &config, days).await };
+        let days = if renewal.expires { renewal.days } else { 0 };
+        let password = renewal.password;
+        let task = async move {
+            manage::renew_signing_key(&dir, &config, days, password.as_deref()).await
+        };
         app.run("Renewing the signing key…", task, |app, ()| {
             load(app, name);
         });
@@ -364,7 +433,7 @@ fn key_store_request(root: &str, json: String) -> Result<ControlRequest> {
             signing: Some(json),
         };
         (grant.root, store)
-    } else if let Ok(file) = RootKeyFile::from_json(&json)
+    } else if let Ok(file) = StoredRootKey::from_json(&json)
         && let Ok(grant) = file.parse_and_verify()
     {
         let store = ControlRequest::NetworkKeyStore {
@@ -404,6 +473,19 @@ fn export_key(app: &mut App, network: String, kind: &'static str) {
     app.run("Exporting the key…", task, |app, path| {
         app.show_message(format!("Saved {}. Keep this file secret.", path.display()));
     });
+}
+
+/// Changes the password of the stored root key to what the user entered.
+fn change_password(network: String) -> PasswordAction {
+    Box::new(move |app, passwords| {
+        let dir = app.config_dir.clone();
+        let name = network.clone();
+        let task = async move {
+            let Passwords { current, new } = passwords;
+            manage::change_root_password(&dir, &network, current.as_deref(), new.as_deref()).await
+        };
+        app.run("Changing the password…", task, |app, ()| load(app, name));
+    })
 }
 
 fn ask_to_delete_key(app: &mut App, network: String, kind: &'static str) {
@@ -503,22 +585,42 @@ impl Editor {
     }
 
     fn save(&self, app: &mut App) {
-        let config = match self.edited() {
-            Ok(config) => config,
-            Err(e) => return app.show_error(format!("{e:#}")),
-        };
-        let dir = app.config_dir.clone();
-        let name = config.domain.clone();
-        let task = async move {
-            manage::update_network(&dir, &config).await?;
-            NetworkPage::load(&dir, name).await
-        };
-        app.run("Saving…", task, |app, page| {
-            app.open(Screen::Network(Box::new(page)));
-            app.show_message("Saved. The other members get the change on their own.");
-            app.reload_networks();
-        });
+        match self.edited() {
+            Ok(config) => save_config(app, config, None),
+            Err(e) => app.show_error(format!("{e:#}")),
+        }
     }
+}
+
+/// Publishes a changed network. Asks for the password of the root key if that is
+/// needed and still missing.
+fn save_config(app: &mut App, config: NetworkConfig, password: Option<String>) {
+    let dir = app.config_dir.clone();
+    let task = async move {
+        let update = manage::update_network(&dir, &config, password.as_deref()).await?;
+        if matches!(update, NetworkUpdate::NeedsPassword) {
+            return Ok((config, None));
+        }
+        let page = NetworkPage::load(&dir, config.domain.clone()).await?;
+        Ok((config, Some(page)))
+    };
+    app.run("Saving…", task, |app, (config, page)| {
+        let Some(page) = page else {
+            app.password = Some(PasswordDialog {
+                title: "Enter the password of the root key".into(),
+                text: "Changing seeds, relays or the open setting needs the root key.",
+                button: "Save changes",
+                current: Some(String::new()),
+                new: None,
+                action: Box::new(|app, passwords| save_config(app, config, passwords.current)),
+                error: None,
+            });
+            return;
+        };
+        app.open(Screen::Network(Box::new(page)));
+        app.show_message("Saved. The other members get the change on their own.");
+        app.reload_networks();
+    });
 }
 
 fn edit_config(ui: &mut Ui, config: &mut NetworkConfig, has_root: bool) {

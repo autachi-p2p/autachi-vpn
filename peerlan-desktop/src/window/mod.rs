@@ -5,6 +5,7 @@ mod home;
 mod join;
 mod network;
 mod networks;
+mod password;
 mod policy;
 mod settings;
 mod theme;
@@ -125,6 +126,7 @@ struct App {
     notice: Option<Notice>,
     join: Option<join::JoinDialog>,
     question: Option<Question>,
+    password: Option<password::PasswordDialog>,
     #[cfg(target_os = "macos")]
     finder: Option<objc2::rc::Retained<crate::macos::Delegate>>,
 }
@@ -172,6 +174,7 @@ impl App {
             notice: None,
             join: None,
             question: None,
+            password: None,
             #[cfg(target_os = "macos")]
             finder: None,
         };
@@ -422,6 +425,7 @@ impl App {
         });
         self.join_dialog(&ctx);
         self.question(&ctx);
+        self.password_dialog(&ctx);
         if self.next_screen.is_some() {
             ctx.request_repaint();
         }

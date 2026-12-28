@@ -48,6 +48,8 @@ virtual networks for access-rights management. Connect to other computers as if 
   networks.
 - **Desktop app** — a tray icon and a window for macOS, Windows and Linux to
   [manage everything](doc/desktop.md) without the command line.
+- **24 languages** — the desktop and mobile apps are
+  [translated](doc/translations.md) into all official languages of the EU.
 - **DoH/DoT upstream** — optionally you can enable forwarding of all DNS queries
   through DoH/DoT upstreams, replacing the default DNS in your operating system.
 
@@ -365,6 +367,7 @@ trusted-network list as `peerlan network list`.
   strict mode (`dns_upstreams`), manual Linux setup and cleanup.
 - [Desktop app](doc/desktop.md) — how it works, creating networks and building
   the packages.
+- [Translations](doc/translations.md) — how to change texts and add languages.
 - [Windows installer](doc/windows.md) — building, updates, logs, signing and the
   Microsoft Store.
 - [Security model](doc/security.md)

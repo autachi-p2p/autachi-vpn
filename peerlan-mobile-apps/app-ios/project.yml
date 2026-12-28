@@ -27,6 +27,10 @@ targets:
       path: PeerLAN/Info.plist
       properties:
         CFBundleDisplayName: PeerLAN
+        # iOS shows its own dialogs and the language setting only in these.
+        CFBundleLocalizations:
+          [en, bg, cs, da, de, el, es, et, fi, fr, ga, hr, hu,
+           it, lt, lv, mt, nl, pl, pt, ro, sk, sl, sv]
         UILaunchScreen: {}
         ITSAppUsesNonExemptEncryption: false
         UISupportedInterfaceOrientations:

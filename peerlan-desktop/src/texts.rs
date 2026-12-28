@@ -34,3 +34,24 @@ fn fill(text: &str, values: &[&dyn Display]) -> String {
     }
     text
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_known_language_is_used() {
+        let cases: [(&[&str], &str); 5] = [
+            (&["de-AT", "en-US"], "de"),
+            (&["de_AT.UTF-8"], "de"),
+            (&["zh-Hans-CN", "fr-CA", "de"], "fr"),
+            (&["C"], "en"),
+            (&[], "en"),
+        ];
+        for (preferred, expected) in cases {
+            let locales = preferred.iter().map(ToString::to_string);
+            let language = LANGUAGES[best_language(locales)];
+            assert_eq!(language, expected, "{preferred:?}");
+        }
+    }
+}

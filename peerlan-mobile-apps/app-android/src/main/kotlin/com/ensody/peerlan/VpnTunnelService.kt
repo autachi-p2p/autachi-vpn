@@ -470,7 +470,7 @@ class VpnTunnelService : VpnService() {
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("PeerLAN")
             .setContentText("Tunnel active")
-            .setSmallIcon(R.drawable.ic_stat_vpn)
+            .setSmallIcon(R.drawable.ic_shield)
             .setOngoing(true)
             .setContentIntent(openIntent)
             .build()

@@ -20,7 +20,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$program" "$app/Contents/MacOS/peerlan-desktop"
 sed "s/@VERSION@/$version/" "$project/installer/macos/Info.plist" > "$app/Contents/Info.plist"
 
-icon=$project/peerlan-mobile-apps/app-ios/Sources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+icon=$project/installer/macos/icon.png
 iconset=$staging/PeerLAN.iconset
 mkdir "$iconset"
 for size in 16 32 128 256 512; do

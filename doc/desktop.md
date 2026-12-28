@@ -77,3 +77,10 @@ updates everything and keeps your configuration, networks and keys. On Linux, ru
 
 Without signatures, macOS and Windows warn about an unknown developer. The build
 scripts describe the variables for signing.
+
+## Icon
+
+`peerlan-desktop/src/icon.rs` draws the icon for the tray and the window. After
+changing it, write the image files of the installers and the iPhone app with
+`cargo run -p peerlan-desktop --example icons`. Android has a copy of the shape in
+`ic_shield.xml`.

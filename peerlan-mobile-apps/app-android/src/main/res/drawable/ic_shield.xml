@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The same shape as in peerlan-desktop/src/icon.rs, for the launcher and the
+     notification. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+  android:width="24dp"
+  android:height="24dp"
+  android:viewportWidth="100"
+  android:viewportHeight="100">
+  <path
+    android:fillColor="#FFFFFF"
+    android:fillType="evenOdd"
+    android:pathData="M48.28,6.49A5.08,5.08 0 0 1 51.72,6.49L83.47,17.92A5.08,5.08 0 0 1 86.83,22.7V48.1C86.83,71.1 70.38,85.53 52,93.41A5.08,5.08 0 0 1 48,93.41C29.62,85.53 13.17,71.1 13.17,48.1V22.7A5.08,5.08 0 0 1 16.53,17.92ZM40.63,51.15A11.8,11.8 0 1 0 47.02,57.77L59.37,45.85A11.8,11.8 0 1 0 52.98,39.23Z" />
+</vector>

@@ -10,7 +10,6 @@ mod settings;
 mod theme;
 
 use crate::autostart;
-use crate::icon::Icon;
 use crate::instance::OpenWindow;
 use crate::service::{self, ServiceState};
 use anyhow::Result;
@@ -53,15 +52,23 @@ impl WindowProcess {
 
 /// Shows the window until it's closed. `file` is an invite to join with.
 pub fn run(config_dir: PathBuf, file: Option<PathBuf>, has_tray: bool) -> Result<()> {
-    let icon = Icon::colored(256, true);
-    let viewport = egui::ViewportBuilder::default()
-        .with_title("PeerLAN")
-        .with_app_id("com.ensody.peerlan")
-        .with_icon(egui::IconData {
+    // An empty icon keeps the one of the app bundle, which has the shape that
+    // macOS apps use.
+    #[cfg(target_os = "macos")]
+    let icon = egui::IconData::default();
+    #[cfg(not(target_os = "macos"))]
+    let icon = {
+        let icon = crate::icon::Icon::colored(256, true);
+        egui::IconData {
             rgba: icon.rgba,
             width: icon.size,
             height: icon.size,
-        })
+        }
+    };
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("PeerLAN")
+        .with_app_id("com.ensody.peerlan")
+        .with_icon(icon)
         .with_inner_size([860.0, 640.0])
         .with_min_inner_size([620.0, 420.0]);
     let options = eframe::NativeOptions {

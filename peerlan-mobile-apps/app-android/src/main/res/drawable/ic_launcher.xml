@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-  android:width="108dp"
-  android:height="108dp"
-  android:viewportWidth="108"
-  android:viewportHeight="108">
-  <path
-    android:fillColor="#1B7A3D"
-    android:pathData="M54,54m-42,0a42,42 0,1 1,84 0a42,42 0,1 1,-84 0" />
-  <path
-    android:fillColor="#FFFFFF"
-    android:pathData="M54,34c-11,0 -20,9 -20,20s9,20 20,20 20,-9 20,-20 -9,-20 -20,-20zM54,44c5.5,0 10,4.5 10,10s-4.5,10 -10,10 -10,-4.5 -10,-10 4.5,-10 10,-10z" />
-</vector>
+<!-- The launcher cuts it into its own shape, e.g. a circle. It shows the inner
+     two thirds. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background>
+    <color android:color="#1B7A3D" />
+  </background>
+  <foreground>
+    <inset android:drawable="@drawable/ic_shield" android:inset="28.7%" />
+  </foreground>
+  <monochrome>
+    <inset android:drawable="@drawable/ic_shield" android:inset="28.7%" />
+  </monochrome>
+</adaptive-icon>

@@ -48,5 +48,8 @@ objc2-foundation = { version = "0.3", features = ["objc2-core-services"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = "0.4"
 
+[dev-dependencies]
+png = "0.18"
+
 [lints]
 workspace = true

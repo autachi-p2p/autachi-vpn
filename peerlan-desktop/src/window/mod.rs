@@ -259,8 +259,7 @@ impl App {
             // An error means that the daemon just stopped, which the service
             // state shows.
             let networks = request_data::<Vec<ZoneInfo>>(&dir, ControlRequest::List).await;
-            if let Ok(mut networks) = networks {
-                networks.sort_by(|a, b| a.domain.cmp(&b.domain));
+            if let Ok(networks) = networks {
                 update(Box::new(|app| app.networks = networks));
             }
         });

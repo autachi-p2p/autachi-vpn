@@ -579,11 +579,11 @@ impl Networks {
         Some(removed)
     }
 
+    /// All networks, sorted by name.
     pub fn zone_infos(&self) -> Vec<ZoneInfo> {
-        self.zones()
-            .into_iter()
-            .map(|zone| zone_info(&zone))
-            .collect()
+        let mut infos: Vec<_> = self.zones().iter().map(zone_info).collect();
+        infos.sort_by(|a, b| a.domain.cmp(&b.domain));
+        infos
     }
 
     pub fn zone_info(&self, fingerprint: Fingerprint) -> Option<ZoneInfo> {

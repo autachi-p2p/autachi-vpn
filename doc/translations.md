@@ -5,9 +5,9 @@ Bengali, Brazilian Portuguese, Chinese (Simplified and Traditional), Hindi,
 Indonesian, Japanese, Korean, Marathi, Russian, Tamil, Telugu, Thai, Turkish,
 Ukrainian and Vietnamese. They use the language of your system, or English if
 there is no translation. On Android, iOS and macOS, the system settings can also
-choose another language only for PeerLAN.
+choose another language only for Autachi VPN.
 
-The `peerlan` command, the log and the technical details of an error (e.g. "can't
+The `autachi-vpn` command, the log and the technical details of an error (e.g. "can't
 read network.yaml: line 3 …") are always in English.
 
 ## Where the texts are
@@ -15,7 +15,7 @@ read network.yaml: line 3 …") are always in English.
 All apps share the files in `translations/`: `values/strings.xml` has the English
 texts, `values-de/strings.xml` the German ones and so on.
 
-- **Desktop** — `peerlan-desktop/build.rs` creates one Rust function per text, e.g.
+- **Desktop** — `autachi-vpn-desktop/build.rs` creates one Rust function per text, e.g.
   `texts::save()`. The build fails if a language misses a text or a placeholder.
 - **Mobile** — Compose reads the files directly, e.g.
   `stringResource(Res.string.save)`.
@@ -40,10 +40,10 @@ Change it in all languages and keep each text on one line:
 Create `translations/values-xx/strings.xml` with all texts and add the language
 wherever a system wants to know it:
 
-- Android: `peerlan-mobile-apps/app-android/src/main/res/xml/locales_config.xml`
-- iOS: `CFBundleLocalizations` in `peerlan-mobile-apps/app-ios/project.yml`
+- Android: `autachi-vpn-mobile-apps/app-android/src/main/res/xml/locales_config.xml`
+- iOS: `CFBundleLocalizations` in `autachi-vpn-mobile-apps/app-ios/project.yml`
 - macOS: `CFBundleLocalizations` in `installer/macos/Info.plist`
-- Linux: `Comment[xx]` in `installer/linux/com.ensody.peerlan.desktop`
+- Linux: `Comment[xx]` in `installer/linux/com.autachi.vpn.desktop`
 
 For a variant of a language, add the region, e.g. `values-pt-rBR` for Brazilian
 Portuguese. Some folders are only links, because Compose looks for the exact

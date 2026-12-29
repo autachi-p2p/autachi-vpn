@@ -2,13 +2,17 @@
 # Runs as root after the package was unpacked: (re)starts the service. The
 # configuration, networks and keys stay when updating.
 set -e
-peerlan=/usr/local/bin/peerlan
+program=/usr/local/bin/autachi-vpn
 
-# `peerlan install` makes this user the operator.
+# `autachi-vpn install` makes this user the operator.
 SUDO_USER=$(stat -f %Su /dev/console)
 export SUDO_USER
 
-if [ -f /Library/LaunchDaemons/com.ensody.peerlan.plist ]; then
-  "$peerlan" uninstall
+# The app and command from when this was called PeerLAN. `install` takes over
+# the service.
+rm -rf /Applications/PeerLAN.app /usr/local/bin/peerlan
+
+if [ -f /Library/LaunchDaemons/com.autachi.vpn.plist ]; then
+  "$program" uninstall
 fi
-"$peerlan" install
+"$program" install

@@ -1,10 +1,10 @@
 #!/bin/sh
 # Builds the macOS installer for Apple and Intel processors. It contains the
-# desktop app and the `peerlan` command, and starts the service.
+# desktop app and the `autachi-vpn` command, and starts the service.
 #
 #   scripts/build-macos.sh OUTPUT_DIR
 #
-# Writes PeerLAN.app and peerlan-VERSION.pkg. The version is the workspace
+# Writes "Autachi VPN.app" and autachi-vpn-VERSION.pkg. The version is the workspace
 # version in Cargo.toml.
 #
 # Without the following, both stay unsigned and macOS only opens them after a
@@ -30,7 +30,7 @@ trap 'rm -rf "$staging"' EXIT
 # shellcheck disable=SC2086 # one argument per target
 rustup target add $targets
 for target in $targets; do
-  cargo build --release --locked --target "$target" -p peerlan-cli -p peerlan-desktop --bins
+  cargo build --release --locked --target "$target" -p autachi-vpn-cli -p autachi-vpn-desktop --bins
 done
 
 # Combines the builds of both processors.
@@ -41,25 +41,25 @@ universal() {
 }
 
 root=$staging/root
-app=$root/Applications/PeerLAN.app
+app="$root/Applications/Autachi VPN.app"
 mkdir -p "$root/usr/local/bin"
-universal peerlan "$root/usr/local/bin/peerlan"
-scripts/sign-macos.sh "$root/usr/local/bin/peerlan"
-universal peerlan-desktop "$staging/peerlan-desktop"
-scripts/bundle-macos-app.sh "$staging/peerlan-desktop" "$app"
+universal autachi-vpn "$root/usr/local/bin/autachi-vpn"
+scripts/sign-macos.sh "$root/usr/local/bin/autachi-vpn"
+universal autachi-vpn-desktop "$staging/autachi-vpn-desktop"
+scripts/bundle-macos-app.sh "$staging/autachi-vpn-desktop" "$app"
 
 # Otherwise the installer would update a copy of the app that was moved
 # elsewhere, even one that belongs to a user.
 pkgbuild --analyze --root "$root" "$staging/components.plist" >/dev/null
 plutil -replace 0.BundleIsRelocatable -bool NO "$staging/components.plist"
 
-pkg=$staging/peerlan-$version.pkg
+pkg=$staging/autachi-vpn-$version.pkg
 mkdir "$staging/scripts"
 cp installer/macos/postinstall "$staging/scripts/"
 set -- --root "$root" --component-plist "$staging/components.plist" \
   --scripts "$staging/scripts" --ownership recommended \
   --min-os-version "$MACOSX_DEPLOYMENT_TARGET" --compression latest \
-  --identifier com.ensody.peerlan.pkg --version "$version"
+  --identifier com.autachi.vpn.pkg --version "$version"
 if [ -n "${INSTALLER_IDENTITY:-}" ]; then
   set -- "$@" --sign "$INSTALLER_IDENTITY"
 fi
@@ -69,7 +69,7 @@ if [ -n "${NOTARY_PROFILE:-}" ]; then
   xcrun stapler staple "$pkg"
 fi
 
-rm -rf "$output/PeerLAN.app"
+rm -rf "$output/Autachi VPN.app"
 cp -R "$app" "$output/"
 cp "$pkg" "$output/"
 echo "$output/$(basename "$pkg")"

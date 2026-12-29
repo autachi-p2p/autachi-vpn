@@ -1,6 +1,6 @@
-# PeerLAN
+# Autachi VPN
 
-**PeerLAN** creates a peer-to-peer IPv6 VPN with a stateful firewall and
+**Autachi VPN** creates a peer-to-peer IPv6 VPN with a stateful firewall and
 virtual networks for access-rights management. Connect to other computers as if they were on your local LAN.
 
 ## Features
@@ -12,7 +12,7 @@ virtual networks for access-rights management. Connect to other computers as if 
 - **Decentralized** — care was taken to not depend on third-party services as much as possible and to allow easily self-hostable alternatives.
   Only an Iroh relay must exist.
   You can use the n0 provided default relay or self-host your own.
-  PeerLAN can even serve a [hidden relay](doc/hidden-relay.md), which only responds to your network's members and is invisible to everyone else.
+  Autachi VPN can even serve a [hidden relay](doc/hidden-relay.md), which only responds to your network's members and is invisible to everyone else.
   Apart from that, the management of servers and clients is decentralized and synchronized directly between the peers.
   Updates can be triggered from any seed or server.
   There is no central coordinator and everything is designed to be redundant.
@@ -22,14 +22,14 @@ virtual networks for access-rights management. Connect to other computers as if 
 - **Virtual networks** — the VPN is split into virtual networks.
   Peers must be members of the same network in order to allow communication.
   A member is either a server or a client:
-  - Servers are listed with a DNS name (e.g. phone.mymesh.peerlan) and can be reached by other members.
+  - Servers are listed with a DNS name (e.g. phone.mymesh.vpn) and can be reached by other members.
   - Clients have no DNS name. They only connect to servers, can't be connected to and are invisible to other clients.
   - Seeds only distribute the network's state. They aren't members unless they're also listed as a server or client.
 
   A signing grant (certificate and private key) is required in order to edit/sign the servers and clients.
-- **DNS** — each network defines which domain belongs to it (e.g. mymesh.peerlan).
-  You manage all DNS records for that domain (e.g. phone.mymesh.peerlan points to your phone) via the signing grant.
-  The network name may carry `@`-separated identifiers (e.g. mymesh.peerlan@10-dev) so overlapping networks can share a domain.
+- **DNS** — each network defines which domain belongs to it (e.g. mymesh.vpn).
+  You manage all DNS records for that domain (e.g. phone.mymesh.vpn points to your phone) via the signing grant.
+  The network name may carry `@`-separated identifiers (e.g. mymesh.vpn@10-dev) so overlapping networks can share a domain.
   Clients don't get any information about the clients list. They only know the network's servers and seeds.
 - **Firewall rules** — expose no ports, all ports, or specific
   ports/ranges/protocols to members of selected networks. Outbound
@@ -57,17 +57,17 @@ virtual networks for access-rights management. Connect to other computers as if 
 ## Architecture
 
 Every node has a mesh address in `0200::/8`, derived from its iroh key. The
-OS routes that prefix into PeerLAN's TUN device, so apps reach peers over
+OS routes that prefix into Autachi VPN's TUN device, so apps reach peers over
 plain IPv6:
 
 ```
  sending node                                          receiving node
- app → OS → TUN → PeerLAN ══ QUIC datagrams (iroh) ══▶ PeerLAN → TUN → OS → app
+ app → OS → TUN → Autachi VPN ══ QUIC datagrams (iroh) ══▶ Autachi VPN → TUN → OS → app
                     │        direct or via relay         │
                     └ resolver, peer lookup              └ firewall, conntrack
 ```
 
-PeerLAN answers DNS for trusted network names itself, picks the peer for each
+Autachi VPN answers DNS for trusted network names itself, picks the peer for each
 packet by its destination address and sends it as a QUIC datagram. The
 receiver checks the packet against its firewall before it reaches the OS. See
 [doc/arch.md](doc/arch.md) for details.
@@ -84,16 +84,27 @@ Install the service once. The daemon generates the node key on first start, and
 runs without sudo:
 
 ```bash
-sudo peerlan install
-peerlan info
+sudo autachi-vpn install
+autachi-vpn info
 ```
 
 On Linux, a binary outside the system directories (e.g. in `~/bin`) is copied to
-`/usr/local/bin/peerlan` and the service runs that copy; `uninstall` leaves it
+`/usr/local/bin/autachi-vpn` and the service runs that copy; `uninstall` leaves it
 in place. To update it, run `install` with the new binary's full path, e.g.
-`sudo ~/bin/peerlan install`. On macOS, run `uninstall` before that.
+`sudo ~/bin/autachi-vpn install`. On macOS, run `uninstall` before that.
 
-On Windows, use the [installer](doc/windows.md) instead of `peerlan install`. It
+If you used this under its old name PeerLAN, `autachi-vpn install` replaces the
+`peerlan` service and moves its config directory, so the device keeps its
+identity, networks and settings. The macOS package does the same. Install it before
+you use any other command. PeerLAN and Autachi VPN can't connect to each other, so
+update all devices of a network. Networks and invites stay valid.
+
+On an iPhone, Autachi VPN is a separate app. Install it while PeerLAN is still
+there: at its first start it takes over the identity, networks and settings.
+Start the VPN in it, then delete PeerLAN. On Android, install Autachi VPN, join
+your networks again with its new EndpointID and delete PeerLAN.
+
+On Windows, use the [installer](doc/windows.md) instead of `autachi-vpn install`. It
 also updates an installed version. The [macOS package](doc/desktop.md#packages)
 does the same.
 
@@ -101,10 +112,10 @@ If the install was not run through `sudo` from a user shell, grant the operator
 explicitly once:
 
 ```bash
-sudo peerlan operator set <user>
+sudo autachi-vpn operator set <user>
 ```
 
-`peerlan info` prints the EndpointID and overlay IPv6 address. The seed node's
+`autachi-vpn info` prints the EndpointID and overlay IPv6 address. The seed node's
 EndpointID is part of the root-signed signing grant, so use it in
 `network.yaml`.
 
@@ -115,11 +126,11 @@ operator.
 
 | Platform | Directory |
 |------|-------|
-| Linux | `/etc/peerlan/` |
-| macOS | `/Library/Application Support/peerlan/` |
-| Windows | `%ProgramData%\peerlan\` |
+| Linux | `/etc/autachi-vpn/` |
+| macOS | `/Library/Application Support/autachi-vpn/` |
+| Windows | `%ProgramData%\autachi-vpn\` |
 
-`--config DIR` and `PEERLAN_CONFIG_DIR` override the base directory. The daemon
+`--config DIR` and `AUTACHI_VPN_CONFIG_DIR` override the base directory. The daemon
 reads `DIR/config/config.yaml` and writes `DIR/state/`.
 
 ### 2. Create the root-signed network
@@ -128,14 +139,14 @@ Create `network.yaml` with the network name (its DNS domain plus optional
 `@`-separated identifiers), seeds, servers and clients:
 
 ```yaml
-domain: mymesh.peerlan
+domain: mymesh.vpn
 open: false
 n0: true   # use n0's public relays and DNS
 seeds:
   - endpoint: <seed-endpoint-id-z32>
     description: Seed server
 servers:
-  - name: server.mymesh.peerlan
+  - name: server.mymesh.vpn
     value: <seed-endpoint-id-z32>
 clients:
   - endpoint: <client-endpoint-id-z32>
@@ -149,18 +160,18 @@ most server entries only need `name` and `value`; both also take a list.
 
 The `domain` field is the full network name. Append `@`-separated identifiers
 to run multiple overlapping networks on the same DNS domain, e.g.
-`domain: mymesh.peerlan@10-dev@team`; see
+`domain: mymesh.vpn@10-dev@team`; see
 [Network names and DNS domains](doc/custom-dns.md#network-names-and-dns-domains).
 
 Create the root and signing keys, then import the initial state. The one-step
 shortcut is:
 
 ```bash
-peerlan network create network.yaml
+autachi-vpn network create network.yaml
 ```
 
 By default the root and signing keys are stored in the daemon state
-(`<config dir>/state/network/mymesh.peerlan/`) and reused by later commands;
+(`<config dir>/state/network/mymesh.vpn/`) and reused by later commands;
 back up `root.json`. Keeping the root offline, running the steps individually
 and importing existing keys are described in
 [Commands](doc/custom-dns.md#commands).
@@ -171,7 +182,7 @@ Sign and import the contents of `network.yaml` (with `network create` this
 already happened):
 
 ```bash
-peerlan network import network.yaml
+autachi-vpn network import network.yaml
 ```
 
 Import only stores the signed state. A running node keeps it in sync
@@ -182,16 +193,16 @@ By default the import signs with the signing key in daemon state;
 
 ### 4. Configure transport and load packet policy
 
-`config.yaml` only contains endpoint/discovery settings. `peerlan config load`
+`config.yaml` only contains endpoint/discovery settings. `autachi-vpn config load`
 replaces it and applies the new settings. Unknown keys are ignored with a warning
 (never a fatal error), so a newer config doesn't strand an older daemon. Legacy
 `firewall` / `routed_networks` / `routes` keys are warned about and ignored;
 use the policy commands below.
 
 ```bash
-peerlan config dump --out ./config.yaml   # empty file: all defaults
+autachi-vpn config dump --out ./config.yaml   # empty file: all defaults
 vi ./config.yaml
-peerlan config load ./config.yaml
+autachi-vpn config load ./config.yaml
 ```
 
 ```yaml
@@ -208,24 +219,24 @@ TUN interface and all peer connections are recreated. Open TCP connections
 through the VPN usually stall for a few seconds and then continue. The command
 returns once the VPN runs again. If the node can't start with the new settings,
 e.g. because a port is taken, it goes back to the old ones, `config.yaml` stays
-unchanged and the command fails with the reason. `peerlan config load --empty`
+unchanged and the command fails with the reason. `autachi-vpn config load --empty`
 goes back to the defaults.
 
 Firewall and routing rules apply live, without a restart:
 
 ```bash
-peerlan firewall load ./firewall.yaml
-peerlan route load ./routes.yaml
-peerlan firewall dump --out ./firewall-current.yaml
-peerlan route dump --out ./routes-current.yaml
-peerlan firewall load --empty   # clear all exposed ports
+autachi-vpn firewall load ./firewall.yaml
+autachi-vpn route load ./routes.yaml
+autachi-vpn firewall dump --out ./firewall-current.yaml
+autachi-vpn route dump --out ./routes-current.yaml
+autachi-vpn firewall load --empty   # clear all exposed ports
 ```
 
 `-` reads the YAML from stdin, e.g. into a node running in a container
 (`podman exec` needs `-i` to pass stdin on):
 
 ```bash
-podman exec -i peerlan peerlan firewall load - < firewall.yaml
+podman exec -i autachi-vpn autachi-vpn firewall load - < firewall.yaml
 ```
 
 `firewall.yaml` keeps the familiar rule shape:
@@ -247,7 +258,7 @@ firewall:
 routed_networks:
   - "<root-kid-or-network-name>"
 routes:
-  - router: "router.mymesh.peerlan"
+  - router: "router.mymesh.vpn"
     ranges:
       - "2001:db8::/32"
 ```
@@ -265,52 +276,52 @@ Take this device offline without stopping the service, e.g. to save power or to
 debug a network problem:
 
 ```bash
-peerlan pause
-peerlan resume
+autachi-vpn pause
+autachi-vpn resume
 ```
 
 It also resumes when the service restarts. The root-only operations are:
 
 ```bash
-sudo peerlan uninstall          # stop and remove the service
-sudo peerlan uninstall --purge  # also delete the system config directory
-sudo peerlan serve              # foreground daemon (debugging)
+sudo autachi-vpn uninstall          # stop and remove the service
+sudo autachi-vpn uninstall --purge  # also delete the system config directory
+sudo autachi-vpn serve              # foreground daemon (debugging)
 ```
 
 To keep the five-second outer-QUIC path/MTU/loss statistics in journald,
-reinstall with `sudo peerlan uninstall && sudo peerlan install --connection-stats`.
-On Linux the flag adds `PEERLAN_CONNECTION_STATS=1` to the systemd unit; follow
-the output with `journalctl -u peerlan -f | grep 'QUIC stats'`.
+reinstall with `sudo autachi-vpn uninstall && sudo autachi-vpn install --connection-stats`.
+On Linux the flag adds `AUTACHI_VPN_CONNECTION_STATS=1` to the systemd unit; follow
+the output with `journalctl -u autachi-vpn -f | grep 'QUIC stats'`.
 
-For debugging, or where no service manager is available, run PeerLAN in the
+For debugging, or where no service manager is available, run Autachi VPN in the
 foreground instead. If you edited `config.yaml` in the config directory instead
-of using `peerlan config load`, restart the service:
+of using `autachi-vpn config load`, restart the service:
 
-- Linux: `sudo systemctl restart peerlan`
-- macOS: `sudo launchctl kickstart -k system/com.ensody.peerlan`
-- Windows: `sc stop peerlan && sc start peerlan` (elevated prompt)
+- Linux: `sudo systemctl restart autachi-vpn`
+- macOS: `sudo launchctl kickstart -k system/com.autachi.vpn`
+- Windows: `sc stop autachi-vpn && sc start autachi-vpn` (elevated prompt)
 
 ### 6. Import an invite
 
 Any node of the network exports the client invite (the signed servers
 snapshot) with
-`peerlan network invite <network> --out network.peerlan`; the new node's
+`autachi-vpn network invite <network> --out network.autachi-vpn`; the new node's
 EndpointID must already be listed in the network. A seed or server can also get
 a full invite (servers and clients) with `--to <endpoint-id>`, see
 [Invites](doc/custom-dns.md#invites).
 
 ```bash
-peerlan network import ./server.peerlan
-peerlan network import ./network.peerlan
+autachi-vpn network import ./server.autachi-vpn
+autachi-vpn network import ./network.autachi-vpn
 ```
 
 The first import of a root prints its network name, its DNS domain, the open
 flag and validity, and asks for confirmation. `-y` skips the prompt but still
 prints the warning.
 
-On a phone, tap the `.peerlan` file, e.g. in an email or a WhatsApp or Signal
-chat, and open it with PeerLAN; on Android, sharing the file or the invite's
-text to PeerLAN works too. **Join network** in the **Networks** section takes it
+On a phone, tap the `.autachi-vpn` file, e.g. in an email or a WhatsApp or Signal
+chat, and open it with Autachi VPN; on Android, sharing the file or the invite's
+text to Autachi VPN works too. **Join network** in the **Networks** section takes it
 from the clipboard or a file. The app shows the network's name and DNS domain
 and asks before it trusts a new network. Joined networks can be refreshed or
 removed. The node's own EndpointID is shown with a **Copy** button for adding
@@ -330,29 +341,29 @@ python3 -m http.server --bind :: 8080
 From machine B, resolve a name from the signed servers snapshot and connect:
 
 ```bash
-curl -6 "http://server.mymesh.peerlan:8080/"
+curl -6 "http://server.mymesh.vpn:8080/"
 ```
 
-PeerLAN uses IPv6 exclusively, so use `-6`/`ping6`/`nc -6`:
+Autachi VPN uses IPv6 exclusively, so use `-6`/`ping6`/`nc -6`:
 
 ```bash
-dig server.mymesh.peerlan AAAA
-resolvectl query server.mymesh.peerlan   # Linux with systemd-resolved
-ping6 server.mymesh.peerlan
+dig server.mymesh.vpn AAAA
+resolvectl query server.mymesh.vpn   # Linux with systemd-resolved
+ping6 server.mymesh.vpn
 ```
 
 A trusted root takes over its full DNS domain: every name below it is
-answered by PeerLAN from the signed snapshot, which [sync](doc/sync.md) keeps
+answered by Autachi VPN from the signed snapshot, which [sync](doc/sync.md) keeps
 current.
 
 ### 8. Show node information
 
 ```console
-peerlan info
+autachi-vpn info
 ```
 
-`peerlan info` prints the EndpointID and overlay IPv6, followed by the same
-trusted-network list as `peerlan network list`.
+`autachi-vpn info` prints the EndpointID and overlay IPv6, followed by the same
+trusted-network list as `autachi-vpn network list`.
 
 ## More details
 
@@ -361,7 +372,7 @@ trusted-network list as `peerlan network list`.
 - [Networking details](doc/networking.md) — overlay addressing, firewall,
   router role (subnet routing), loopback proxy and connection management.
 - [Root-signed networks](doc/custom-dns.md) — trust chain, network names,
-  `network.yaml`, the `peerlan network` commands and invites.
+  `network.yaml`, the `autachi-vpn network` commands and invites.
 - [Network sync](doc/sync.md) — how servers and clients snapshots reach every
   node.
 - [DNS setup and troubleshooting](doc/dns-setup.md) — split DNS per platform,
@@ -378,30 +389,30 @@ trusted-network list as `peerlan network list`.
 
 The node key is `<config dir>/state/secret.key` (mode 0600). It is generated by
 the daemon on first start and defines the EndpointID and all overlay addresses.
-`peerlan info` prints the public identity. Keep the key secret and back it up;
+`autachi-vpn info` prints the public identity. Keep the key secret and back it up;
 deleting it creates a new identity.
 
 Identity reset is deliberate root maintenance: stop the service, remove
-`state/secret.key`, and start the service again. There is no `peerlan key`
+`state/secret.key`, and start the service again. There is no `autachi-vpn key`
 subcommand.
 
 ## Environment variables
 
-- `RUST_LOG` — log filter, e.g. `peerlan=debug`,
-  `peerlan::protocol=trace,peerlan=info`. Defaults to `debug` in debug builds and
+- `RUST_LOG` — log filter, e.g. `autachi_vpn=debug`,
+  `autachi_vpn::protocol=trace,autachi_vpn=info`. Defaults to `debug` in debug builds and
   `info` in release builds.
-- `PEERLAN_CONFIG_DIR` — default config directory when `--config` is not given.
+- `AUTACHI_VPN_CONFIG_DIR` — default config directory when `--config` is not given.
 
 ## Troubleshooting
 
-### "ERROR: PeerLAN must be run as root"
+### "ERROR: Autachi VPN must be run as root"
 
 Only the daemon, install/uninstall and DNS cleanup require root. TUN device
 creation needs elevated privileges; the system service already runs as root.
 In foreground mode use `sudo`:
 
 ```bash
-sudo peerlan serve
+sudo autachi-vpn serve
 ```
 
 ### "Failed to create TUN device"
@@ -418,7 +429,7 @@ See [DNS troubleshooting](doc/dns-setup.md#troubleshooting).
 ### No connection to a peer
 
 1. Ensure both nodes are members of the same trusted network.
-2. Check the logs (`RUST_LOG=peerlan=debug` for release builds).
+2. Check the logs (`RUST_LOG=autachi_vpn=debug` for release builds).
 3. Verify the firewall rule selects the right network and port.
 4. Allow UDP in firewalls; QUIC uses UDP.
 5. Check that the network's relays (n0 or its custom relay sets) are reachable.
@@ -428,10 +439,10 @@ See [DNS troubleshooting](doc/dns-setup.md#troubleshooting).
 ### Performance issues
 
 - Check whether a direct connection was established instead of a relay
-  (`RUST_LOG=peerlan::protocol=debug`).
+  (`RUST_LOG=autachi_vpn::protocol=debug`).
 - The default MTU is 1280 bytes (the IPv6 minimum link MTU) and can be changed
   in `config.yaml`.
-- Use `RUST_LOG=peerlan=trace` for very detailed packet logging.
+- Use `RUST_LOG=autachi_vpn=trace` for very detailed packet logging.
 
 ## Development
 

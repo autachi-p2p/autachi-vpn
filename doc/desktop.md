@@ -1,8 +1,8 @@
 # Desktop app
 
-`peerlan-desktop` manages the running service on macOS, Windows and Linux: pause
+`autachi-vpn-desktop` manages the running service on macOS, Windows and Linux: pause
 and resume, join networks, create and edit networks, invites, keys, firewall,
-routes and node settings. It does the same as the `peerlan` command, through the
+routes and node settings. It does the same as the `autachi-vpn` command, through the
 same control channel, and needs no administrator rights when your user is the
 [operator](../README.md#1-install-the-daemon-and-get-the-node-identity).
 
@@ -20,11 +20,11 @@ app doesn't stop it.
 - **Look** — Material 3 with the same colors as the mobile apps, light or dark
   like your system. `window/material.rs` only styles egui's normal widgets, so
   the forms need no other UI library.
-- **One instance** — starting the program again, e.g. by opening a `.peerlan`
+- **One instance** — starting the program again, e.g. by opening a `.autachi-vpn`
   file, tells the running tray to open the window. Linux desktops without tray
   icons (e.g. GNOME without an extension) only get the window.
 
-The app has no state of its own. Only "Show the PeerLAN icon when I log in" is
+The app has no state of its own. Only "Show the Autachi VPN icon when I log in" is
 stored, in the login items of your system.
 
 ## Create a network
@@ -76,7 +76,7 @@ leave that network and create it again; then all members need a new invite.
 
 ## Packages
 
-All of them contain the `peerlan` command and the desktop app.
+All of them contain the `autachi-vpn` command and the desktop app.
 
 | Platform | Build | Install |
 |------|-------|-------|
@@ -86,7 +86,7 @@ All of them contain the `peerlan` command and the desktop app.
 
 The macOS and Windows installers also start the service. Opening a newer one
 updates everything and keeps your configuration, networks and keys. On Linux, run
-`sudo peerlan install` once, and again after each update.
+`sudo autachi-vpn install` once, and again after each update.
 
 Without signatures, macOS and Windows warn about an unknown developer. The build
 scripts describe the variables for signing.
@@ -98,10 +98,10 @@ that installs the packages above. Homebrew only installs casks from a tap, which
 can be a folder on your machine:
 
 ```bash
-tap=$(brew --repository peerlan/local)
+tap=$(brew --repository autachi/local)
 mkdir -p "$tap/Casks"
-scripts/homebrew-cask.sh ../dist > "$tap/Casks/peerlan.rb"
-brew install --cask peerlan/local/peerlan
+scripts/homebrew-cask.sh ../dist > "$tap/Casks/autachi-vpn.rb"
+brew install --cask autachi/local/autachi-vpn
 ```
 
 - **macOS** — the cask runs the `.pkg`, so Homebrew asks for your password.
@@ -125,15 +125,15 @@ Git repository for the cask, here `homebrew-tap` of the GitHub user `YOURNAME`.
 3. Create the cask with their address, commit it and push it:
 
    ```bash
-   scripts/homebrew-cask.sh ../dist https://downloads.example.com/peerlan/0.1.0 \
-     > ../homebrew-tap/Casks/peerlan.rb
+   scripts/homebrew-cask.sh ../dist https://downloads.example.com/autachi-vpn/0.1.0 \
+     > ../homebrew-tap/Casks/autachi-vpn.rb
    ```
 
 Users install it with the following command and get new versions with
 `brew upgrade`:
 
 ```bash
-brew install --cask YOURNAME/tap/peerlan
+brew install --cask YOURNAME/tap/autachi-vpn
 ```
 
 If the repository isn't on GitHub, they first need
@@ -146,7 +146,7 @@ repository of the cask can. Sign the `.pkg` for a public release, see
 
 ## Icon
 
-`peerlan-desktop/src/icon.rs` draws the icon for the tray and the window. After
+`autachi-vpn-desktop/src/icon.rs` draws the icon for the tray and the window. After
 changing it, write the image files of the installers and the iPhone app with
-`cargo run -p peerlan-desktop --example icons`. Android has a copy of the shape in
+`cargo run -p autachi-vpn-desktop --example icons`. Android has a copy of the shape in
 `ic_shield.xml`.

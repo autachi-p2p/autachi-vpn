@@ -1,6 +1,6 @@
-# PeerLAN security model
+# Autachi VPN security model
 
-This document describes PeerLAN's trust model, what protects each layer and
+This document describes Autachi VPN's trust model, what protects each layer and
 the known limitations. Mechanisms are described in their own documents and
 only summarized here:
 
@@ -9,7 +9,7 @@ only summarized here:
 - [Root-signed networks](custom-dns.md) — trust chain, network names and
   snapshots.
 - [Network sync](sync.md) — who receives which snapshot.
-- [DNS setup](dns-setup.md) — how the OS routes queries to PeerLAN.
+- [DNS setup](dns-setup.md) — how the OS routes queries to Autachi VPN.
 - [Hidden relays](hidden-relay.md) — handshake, sessions and what they don't
   protect against.
 
@@ -28,7 +28,7 @@ only summarized here:
 
 ## Trust model
 
-PeerLAN trusts:
+Autachi VPN trusts:
 
 - iroh's QUIC/TLS 1.3 implementation and Ed25519 keys;
 - the composite ML-DSA-87 / ECDSA P-384 signatures of grants and snapshots,
@@ -36,9 +36,9 @@ PeerLAN trusts:
   [Signatures](custom-dns.md#signatures));
 - the local operating system: file permissions, process isolation and the
   TUN device, which only root can create;
-- roots that the operator explicitly imported with `peerlan network import`.
+- roots that the operator explicitly imported with `autachi-vpn network import`.
 
-PeerLAN does not trust:
+Autachi VPN does not trust:
 
 - the network path, relays or ISPs: all traffic is encrypted end to end
   between the two endpoints, and relays only see encrypted QUIC packets;
@@ -70,7 +70,7 @@ their secret keys, so the sender of every received packet is known.
 ## Source address verification
 
 A malicious peer could put any source address into its IPv6 packets, for
-example another peer's overlay address. PeerLAN therefore checks every
+example another peer's overlay address. Autachi VPN therefore checks every
 received packet before the firewall:
 
 1. QUIC authenticates the connection, so the sender's EndpointID is known.
@@ -86,17 +86,17 @@ local `routes` policy explicitly assigned to it.
 ## Node key
 
 The node key is `state/secret.key` in the system config directory
-(`/etc/peerlan/` on Linux, `/Library/Application Support/peerlan/` on macOS,
-`%ProgramData%\peerlan\` on Windows). It holds the raw 32-byte Ed25519 secret
+(`/etc/autachi-vpn/` on Linux, `/Library/Application Support/autachi-vpn/` on macOS,
+`%ProgramData%\autachi-vpn\` on Windows). It holds the raw 32-byte Ed25519 secret
 key.
 
 - The daemon generates it on first start from the OS random number generator
-  and is its only reader and writer. The CLI never touches it; `peerlan info`
+  and is its only reader and writer. The CLI never touches it; `autachi-vpn info`
   asks the daemon for the public identity.
 - On Unix it is written atomically with mode `0600`, owned by root. All other
   private state files (root and signing keys, policies) are written the same
   way. On Windows, where files inherit the permissions of their folder, the
-  daemon and `peerlan install` restrict `%ProgramData%\peerlan\` to
+  daemon and `autachi-vpn install` restrict `%ProgramData%\autachi-vpn\` to
   SYSTEM and Administrators. By default every user can read folders under
   `%ProgramData%` and create new ones, so the daemon first checks that the
   folder and everything in it belong to SYSTEM or Administrators. Otherwise
@@ -129,7 +129,7 @@ described in [Root-signed networks](custom-dns.md). Security-relevant rules:
   grant has to be imported by hand on each device.
 - The embedded root grant is not an implicit trust anchor. Sync only accepts
   it when its key ID and network name match the locally trusted root. The trust
-  decision is the explicit `peerlan network import`.
+  decision is the explicit `autachi-vpn network import`.
 - An expired signing grant is not used to serve state; importing an expired
   snapshot only uses its seeds to fetch a current chain.
 - Clients only receive the servers snapshot; the clients list is only
@@ -147,18 +147,18 @@ described in [Root-signed networks](custom-dns.md). Security-relevant rules:
 
 - Only root (or the mobile VPN service) can change the OS DNS configuration.
 - In the default split mode, only trusted root domains are routed to
-  PeerLAN's resolver at `200::53`; other queries stay on the system resolver.
-  With `dns_upstreams` (strict mode), all queries go through PeerLAN to the
+  Autachi VPN's resolver at `200::53`; other queries stay on the system resolver.
+  With `dns_upstreams` (strict mode), all queries go through Autachi VPN to the
   configured DoH/DoT servers.
 - The configuration is tied to the process or TUN interface on macOS and
-  Linux and disappears when PeerLAN stops; `/etc/resolv.conf` is never
+  Linux and disappears when Autachi VPN stops; `/etc/resolv.conf` is never
   touched. Windows NRPT rules are removed on shutdown or with
-  `peerlan --cleanup-dns`.
+  `autachi-vpn --cleanup-dns`.
 
 ## Local control channel
 
-The daemon owns a Unix socket (Linux `/run/peerlan/peerlan.sock`, macOS
-`/var/run/peerlan.sock`) or a Windows named pipe. The socket is reachable by
+The daemon owns a Unix socket (Linux `/run/autachi-vpn/autachi-vpn.sock`, macOS
+`/var/run/autachi-vpn.sock`) or a Windows named pipe. The socket is reachable by
 local users, but authority comes from kernel-authenticated peer credentials:
 
 - read-only requests (status/info, network list/show, policy dumps) are open to
@@ -166,7 +166,7 @@ local users, but authority comes from kernel-authenticated peer credentials:
 - mutations, including changes to `config.yaml`, require root or the configured
   operator. So does reading `config.yaml`, because DNS server URLs can contain a
   personal ID;
-- `peerlan operator set <user>` itself requires root.
+- `autachi-vpn operator set <user>` itself requires root.
 
 The daemon verifies the Windows pipe owner is LocalSystem before the CLI talks
 to it, and refuses a squatted pipe. State files remain root-owned; the CLI
@@ -176,7 +176,7 @@ instead of asking the daemon to open client paths. Requests are limited to
 
 ## Resource limits
 
-PeerLAN bounds the memory and work a peer can cause:
+Autachi VPN bounds the memory and work a peer can cause:
 
 - Failed dials to a peer are suppressed for 2 seconds.
 - Per-peer send queues are bounded (CoDel plus a hard limit of 2048 packets).
@@ -268,15 +268,15 @@ allowed without a port check.
 
 IPv6 routers can announce routes, and the most specific route wins. A malicious
 Wi-Fi could announce `200::/64`, which beats the tunnel's `200::/8`, and then
-answer PeerLAN's DNS queries.
+answer Autachi VPN's DNS queries.
 
-**Mitigation**: PeerLAN routes exactly `200::53/128` into the tunnel, and no
+**Mitigation**: Autachi VPN routes exactly `200::53/128` into the tunnel, and no
 route is more specific. On Linux it also has the lowest metric.
 
 ### QUIC or dependency vulnerabilities
 
 Bugs in iroh, QUIC, TLS or other dependencies may break these guarantees.
-Keep PeerLAN updated and watch iroh's security advisories.
+Keep Autachi VPN updated and watch iroh's security advisories.
 
 ## Limitations
 

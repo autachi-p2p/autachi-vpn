@@ -1,11 +1,11 @@
 #!/bin/sh
 # Builds the Windows (x86_64) command, the desktop app and their installer in a
 # container: cargo-zigbuild cross-compiles both programs and wixl packs them
-# with Wintun into an MSI (installer/peerlan.wxs).
+# with Wintun into an MSI (installer/autachi-vpn.wxs).
 #
 #   scripts/build-windows.sh OUTPUT_DIR
 #
-# Writes peerlan.exe, peerlan-desktop.exe, wintun.dll with its license and peerlan-VERSION-x64.msi.
+# Writes autachi-vpn.exe, autachi-vpn-desktop.exe, wintun.dll with its license and autachi-vpn-VERSION-x64.msi.
 # The version is the workspace version in Cargo.toml.
 #
 # SIGN_COMMAND signs in place: it is called with the path of each program before
@@ -13,7 +13,7 @@
 # osslsigncode. Without it all stay unsigned and Windows warns about them.
 #
 # Like build-linux.sh, this streams the sources into the container and keeps
-# build output and crates in the volumes peerlan-target and peerlan-cargo.
+# build output and crates in the volumes autachi-vpn-target and autachi-vpn-cargo.
 set -eu
 
 mkdir -p "$1"
@@ -22,7 +22,7 @@ output=$(cd "$1" && pwd)
 project=$(cd "$(dirname "$0")/.." && pwd)
 root=$(dirname "$project")
 runtime=${CONTAINER_RUNTIME:-$(command -v podman >/dev/null 2>&1 && echo podman || echo docker)}
-builder=localhost/peerlan-windows-builder:latest
+builder=localhost/autachi-vpn-windows-builder:latest
 target=x86_64-pc-windows-gnu
 version=$(sed -n '/^\[workspace.package\]/,/^\[profile/s/^version = "\(.*\)"/\1/p' "$project/Cargo.toml")
 # The official DLL, signed by WireGuard. The tun-rs crate contains it, so it needs
@@ -51,44 +51,44 @@ sign() {
 }
 
 COPYFILE_DISABLE=1 tar -C "$root" --exclude target --exclude .git \
-    --exclude peerlan-mobile-apps -cf - peerlan iroh-utils iroh noq net-tools getifs |
+    --exclude autachi-vpn-mobile-apps -cf - autachi-vpn iroh-utils iroh noq net-tools getifs |
   "$runtime" run --rm -i \
-    -v peerlan-cargo:/usr/local/cargo/registry \
-    -v peerlan-target:/target -e CARGO_TARGET_DIR=/target \
+    -v autachi-vpn-cargo:/usr/local/cargo/registry \
+    -v autachi-vpn-target:/target -e CARGO_TARGET_DIR=/target \
     "$builder" sh -c "
       set -e
-      mkdir /src /out && tar -C /src -xf - && cd /src/peerlan
+      mkdir /src /out && tar -C /src -xf - && cd /src/autachi-vpn
       cargo fetch --locked --target $target >&2
       wintun=\$(echo /usr/local/cargo/registry/src/*/tun-rs-$tun_rs/vendor/wintun-$wintun_version)
       echo \"$wintun_sha256  \$wintun/amd64.dll\" | sha256sum -c - >&2
-      cargo zigbuild --release --locked --target $target -p peerlan-cli -p peerlan-desktop --bins >&2
-      cp /target/$target/release/peerlan.exe /target/$target/release/peerlan-desktop.exe /out/
+      cargo zigbuild --release --locked --target $target -p autachi-vpn-cli -p autachi-vpn-desktop --bins >&2
+      cp /target/$target/release/autachi-vpn.exe /target/$target/release/autachi-vpn-desktop.exe /out/
       cp \$wintun/amd64.dll /out/wintun.dll
       cp \$wintun/LICENSE.txt /out/wintun-LICENSE.txt
       cp LICENSE /out/LICENSE.txt
       cp NOTICE /out/NOTICE.txt
-      cp installer/peerlan.wxs installer/peerlan.ico /out/
+      cp installer/autachi-vpn.wxs installer/autachi-vpn.ico /out/
       tar -C /out -cf - .
     " > "$staging/files.tar"
 mkdir "$staging/files"
 tar -C "$staging/files" -xf "$staging/files.tar"
-sign "$staging/files/peerlan.exe"
-sign "$staging/files/peerlan-desktop.exe"
+sign "$staging/files/autachi-vpn.exe"
+sign "$staging/files/autachi-vpn-desktop.exe"
 
-msi=peerlan-$version-x64.msi
+msi=autachi-vpn-$version-x64.msi
 COPYFILE_DISABLE=1 tar -C "$staging/files" -cf - . |
   "$runtime" run --rm -i "$builder" sh -c "
     set -e
     mkdir /msi && cd /msi && tar -xf -
     # wixl reports unsupported elements as GLib criticals and drops them.
-    G_DEBUG=fatal-criticals wixl -a x64 -D Version=$version -o /tmp/peerlan.msi peerlan.wxs >&2
+    G_DEBUG=fatal-criticals wixl -a x64 -D Version=$version -o /tmp/autachi-vpn.msi autachi-vpn.wxs >&2
     # wixl 0.106 inverts Permanent, so uninstalling would leave PATH changed.
     # In the name, = sets, - removes when uninstalling and * is the system PATH.
-    msibuild /tmp/peerlan.msi -q \"UPDATE Environment SET Name = '=-*PATH'\"
-    cat /tmp/peerlan.msi
+    msibuild /tmp/autachi-vpn.msi -q \"UPDATE Environment SET Name = '=-*PATH'\"
+    cat /tmp/autachi-vpn.msi
   " > "$staging/$msi"
 sign "$staging/$msi"
 
-cp "$staging/files/peerlan.exe" "$staging/files/peerlan-desktop.exe" "$staging/files/wintun.dll" \
+cp "$staging/files/autachi-vpn.exe" "$staging/files/autachi-vpn-desktop.exe" "$staging/files/wintun.dll" \
   "$staging/files/wintun-LICENSE.txt" "$staging/$msi" "$output/"
 echo "$output/$msi"

@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1
 
-# peerlan container image (Alpine, statically linked musl binary).
+# Autachi VPN container image (Alpine, statically linked musl binary).
 #
 # Build context: a directory containing these sibling checkouts:
 #
 #   Dockerfile
-#   peerlan/       this repository
+#   autachi-vpn/   this repository
 #   iroh-utils/, iroh/, noq/, net-tools/, getifs/    its path dependencies
 #
 # `docker-publish.sh` stages such a context automatically.
@@ -19,7 +19,7 @@
 #   -v /etc/resolv.conf:/etc/resolv.conf:ro
 #   -v /etc/nsswitch.conf:/etc/nsswitch.conf:ro
 # or configure the host's split DNS once (systemd-resolved:
-# DNS=200::53, Domains=~peerlan).
+# DNS=200::53, Domains=~vpn).
 
 FROM rust:alpine AS build
 
@@ -27,25 +27,25 @@ FROM rust:alpine AS build
 # gcc + musl-dev, which is all the C/asm in the dependency tree needs.
 WORKDIR /src
 COPY . .
-WORKDIR /src/peerlan
+WORKDIR /src/autachi-vpn
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo build --locked --release -p peerlan-cli \
- && cp target/release/peerlan /usr/local/bin/peerlan
+    cargo build --locked --release -p autachi-vpn-cli \
+ && cp target/release/autachi-vpn /usr/local/bin/autachi-vpn
 
 FROM alpine:latest
 
-LABEL org.opencontainers.image.title="peerlan" \
+LABEL org.opencontainers.image.title="autachi-vpn" \
       org.opencontainers.image.description="Peer-to-peer VPN based on Iroh" \
-      org.opencontainers.image.url="https://github.com/caprimaru/peerlan" \
-      org.opencontainers.image.source="https://github.com/caprimaru/peerlan" \
+      org.opencontainers.image.url="https://github.com/caprimaru/autachi-vpn" \
+      org.opencontainers.image.source="https://github.com/caprimaru/autachi-vpn" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 # ca-certificates is not strictly required (TLS uses embedded WebPKI roots);
 # iproute2 is needed for the `routes:` (router client) config.
 RUN apk add --no-cache ca-certificates iproute2
 
-COPY --from=build /usr/local/bin/peerlan /usr/local/bin/peerlan
+COPY --from=build /usr/local/bin/autachi-vpn /usr/local/bin/autachi-vpn
 
-# PeerLAN must run as root (TUN device creation and DNS configuration).
-ENTRYPOINT ["/usr/local/bin/peerlan"]
+# Autachi VPN must run as root (TUN device creation and DNS configuration).
+ENTRYPOINT ["/usr/local/bin/autachi-vpn"]
 CMD ["serve", "--config", "/data"]

@@ -9,12 +9,12 @@ The following works with one node:
 - Trusted root import, servers snapshot loading and DNS answers for names in
   trusted roots.
 - Firewall parsing and loopback proxy binding.
-- `peerlan network list` / `show`, invite generation and `network export`.
+- `autachi-vpn network list` / `show`, invite generation and `network export`.
 
 ```bash
-sudo peerlan serve
+sudo autachi-vpn serve
 ip -6 addr show <tun-interface>
-dig @200::53 server.mymesh.peerlan AAAA
+dig @200::53 server.mymesh.vpn AAAA
 ```
 
 ## Windows
@@ -44,15 +44,15 @@ dial the node itself. To test local services, use loopback or a second node.
    client).
 2. Start the service on both machines.
 3. List each node under `servers`, or use the derived
-   overlay address from `peerlan info`.
+   overlay address from `autachi-vpn info`.
 
 On A, run an IPv6 service (`python3 -m http.server --bind :: 8080` will do).
 On B:
 
 ```bash
-dig server.mymesh.peerlan AAAA
-ping6 server.mymesh.peerlan
-curl -6 "http://server.mymesh.peerlan:8080/"
+dig server.mymesh.vpn AAAA
+ping6 server.mymesh.vpn
+curl -6 "http://server.mymesh.vpn:8080/"
 ```
 
 Expected:
@@ -65,7 +65,7 @@ Expected:
 **Loading a config** (needs root for the TUN device; checked manually in Linux
 containers, not on macOS or Windows)
 
-- After `peerlan config load` with another `mtu`, `forwarded_port`, `relay` or
+- After `autachi-vpn config load` with another `mtu`, `forwarded_port`, `relay` or
   `relay_proxy`, the TUN device and the UDP ports match the new config.
 - With a `relay.port` that another process uses, the command fails and the old
   config stays active.
@@ -73,13 +73,13 @@ containers, not on macOS or Windows)
 
 ## Automated tests
 
-- `cargo test -p peerlan --lib` — grants, snapshots, network names, config,
+- `cargo test -p autachi-vpn --lib` — grants, snapshots, network names, config,
   firewall access union, endpoint mapping, router permissions, DNS/registry
   and sync (real iroh endpoints between in-process nodes).
-- `cargo test -p peerlan --test e2e` — real iroh endpoints and protocol
+- `cargo test -p autachi-vpn --test e2e` — real iroh endpoints and protocol
   instances without a TUN device: member/non-member acceptance, open
   networks, port checks, outbound-only return paths and routed traffic.
-- `cargo test -p peerlan --test integration` — registry, TUN packet path and key
+- `cargo test -p autachi-vpn --test integration` — registry, TUN packet path and key
   persistence.
 - `cargo test --workspace` — includes mobile FFI tests (config validation,
   invite import/export).
@@ -93,7 +93,7 @@ DNS problems (NXDOMAIN, SERVFAIL, names that do not resolve) are covered in
 
 Run two nodes in the same trusted network with a firewall rule that allows one
 port, then connect from the other node. Check the logs with
-`RUST_LOG=peerlan=debug`.
+`RUST_LOG=autachi_vpn=debug`.
 
 ### "Why does an inbound connection fail?"
 

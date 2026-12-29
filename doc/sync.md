@@ -2,7 +2,7 @@
 
 Signed clients and servers snapshots spread between the nodes of a network.
 Snapshot summaries are pushed; snapshots are pulled. Code:
-`peerlan/src/networks/sync/`.
+`autachi-vpn/src/networks/sync/`.
 
 ## Roles and peer selection
 
@@ -20,7 +20,7 @@ Snapshot summaries are pushed; snapshots are pulled. Code:
 ## Connections
 
 - There is at most one sync connection per peer pair, over
-  `peerlan/network-sync/2`, whichever side opened it. If both sides connect at
+  `autachi-vpn/network-sync/2`, whichever side opened it. If both sides connect at
   the same time, the connection opened by the lower EndpointID wins once both
   are up; the other is closed as a duplicate. A connection carries every
   network the two peers share, so overlapping networks never need extra

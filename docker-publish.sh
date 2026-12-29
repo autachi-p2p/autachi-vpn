@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Build the peerlan image for linux/amd64 and linux/arm64 and push it to
-# ghcr.io/caprimaru/peerlan.
+# Build the Autachi VPN image for linux/amd64 and linux/arm64 and push it to
+# ghcr.io/caprimaru/autachi-vpn.
 #
 # Log in beforehand (user or CI): podman login ghcr.io
 #
@@ -11,19 +11,19 @@ set -euo pipefail
 
 cd -- "$(dirname -- "$0")"
 
-IMAGE="ghcr.io/caprimaru/peerlan"
+IMAGE="ghcr.io/caprimaru/autachi-vpn"
 PLATFORMS="linux/amd64,linux/arm64"
-MANIFEST="localhost/peerlan:publish"
+MANIFEST="localhost/autachi-vpn:publish"
 
 TAGS=("$@")
 ((${#TAGS[@]} > 0)) || TAGS=(latest)
 
 # Stage the build context: the repository plus its path dependencies, without
 # target/, .git/ and mobile app sources.
-CTX="$(mktemp -d "${TMPDIR:-/tmp}/peerlan-build.XXXXXXXX")"
+CTX="$(mktemp -d "${TMPDIR:-/tmp}/autachi-vpn-build.XXXXXXXX")"
 trap 'rm -rf "$CTX"' EXIT
 COPYFILE_DISABLE=1 tar -C .. --exclude target --exclude .git \
-  --exclude peerlan-mobile-apps -cf - peerlan iroh-utils iroh noq net-tools getifs |
+  --exclude autachi-vpn-mobile-apps -cf - autachi-vpn iroh-utils iroh noq net-tools getifs |
   tar -C "$CTX" -xf -
 cp Dockerfile "$CTX/Dockerfile"
 

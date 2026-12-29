@@ -1,0 +1,264 @@
+package com.autachi.vpn
+
+import com.autachi.vpn.resources.Res
+import com.autachi.vpn.resources.copied_relay_key
+import com.autachi.vpn.resources.joined
+import com.autachi.vpn.resources.left_network
+import com.autachi.vpn.resources.not_an_invite
+import com.autachi.vpn.resources.refreshed
+import com.autachi.vpn.resources.settings_copied
+import com.autachi.vpn.resources.settings_pasted
+import com.autachi.vpn.resources.settings_saved
+import com.ensody.reactivestate.derived
+import com.ensody.reactivestate.dispatchers
+import com.ensody.reactivestate.get
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.jetbrains.compose.resources.getString
+
+/**
+ * ViewModel for the Autachi VPN tunnel: start/stop, the resulting state and the
+ * editable settings.
+ *
+ * The platform work lives behind [VpnController]; this ViewModel only owns the
+ * state the UI renders (running flag, node id, settings, joined networks)
+ * and the user actions.  Errors are events, not state: exceptions from the
+ * actions are routed through `launch`'s default error handling and async
+ * tunnel failures are forwarded the same way, so both end up at the UI's
+ * error display.
+ */
+public class VpnViewModel(
+    scope: CoroutineScope,
+    private val service: VpnController,
+) : BaseViewModel(scope) {
+    /** Whether the tunnel is up. */
+    public val isRunning: StateFlow<Boolean> = service.isRunning
+
+    /** Whether the tunnel isn't up yet, but the system keeps trying. */
+    public val isStarting: StateFlow<Boolean> = service.isStarting
+
+    /** This node's stable identity, for display. */
+    public val nodeId: String = service.nodeId()
+
+    /**
+     * The device's Private DNS. In strict mode, the names in the trusted
+     * networks don't work. Android only watches it while this is collected.
+     */
+    public val privateDns: StateFlow<PrivateDnsInfo> = service.privateDns
+
+    /** Live connection stats (established connections + in-progress dials). */
+    public val connectionStats: StateFlow<ConnectionStats> = service.connectionStats
+
+    /** The settings as last saved; null if they couldn't be read. */
+    private val savedSettings = MutableStateFlow<Settings?>(null)
+
+    private val _settings = MutableStateFlow<Settings?>(null)
+
+    /** The settings in the forms, with the user's unsaved changes; null while loading. */
+    public val settings: StateFlow<Settings?> = _settings
+
+    /** Whether the forms differ from what is saved. */
+    public val hasChanges: StateFlow<Boolean> = derived { get(_settings) != get(savedSettings) }
+
+    /** All joined networks. */
+    public val networks: MutableStateFlow<List<NetworkInfo>> = MutableStateFlow(emptyList())
+
+    /** Root fingerprints with a network operation in progress. */
+    public val busyNetworks: MutableStateFlow<Set<String>> = MutableStateFlow(emptySet())
+
+    /** Whether an invite import is in progress. */
+    public val importing: MutableStateFlow<Boolean> = MutableStateFlow(false)
+
+    private val _message = MutableStateFlow<String?>(null)
+
+    /** One-off success messages for the UI. */
+    public val message: StateFlow<String?> = _message
+
+    /** Marks the current [message] as shown. */
+    public fun clearMessage() {
+        _message.value = null
+    }
+
+    init {
+        onInit.observe {
+            // Forward async tunnel failures (e.g. VPN slot taken) as error
+            // events, the same channel `launch` uses for exceptions.
+            launch(longRunning = true) {
+                service.errors.collect { this@VpnViewModel.onError(VpnStartException(it)) }
+            }
+
+            launch {
+                networks.value = service.listNetworks()
+            }
+
+            launch { loadSettings() }
+        }
+    }
+
+    /** Bring the tunnel up. */
+    public fun start() {
+        launch { service.start() }
+    }
+
+    /** Tear the tunnel down. */
+    public fun stop() {
+        launch { service.stop() }
+    }
+
+    private suspend fun loadSettings() {
+        try {
+            val settings = service.readSettings(service.documents.value)
+            savedSettings.value = settings
+            _settings.value = settings
+        } catch (e: SettingsException) {
+            // Saving replaces the broken settings with the defaults.
+            _settings.value = service.readSettings(SettingsDocuments())
+            throw e
+        }
+    }
+
+    /** The user edited the forms. */
+    public fun updateSettings(settings: Settings) {
+        _settings.value = settings
+    }
+
+    /** Check and persist the settings and (when running) restart the tunnel with them. */
+    public fun saveSettings() {
+        val settings = _settings.value ?: return
+        launch {
+            service.saveDocuments(service.writeSettings(settings))
+            loadSettings()
+            _message.value = getString(Res.string.settings_saved)
+        }
+    }
+
+    /** Discard unsaved changes. */
+    public fun revertSettings() {
+        launch { loadSettings() }
+    }
+
+    /** Put the parts of the settings that [yaml] contains into the forms. */
+    public fun pasteSettings(yaml: String) {
+        val settings = _settings.value ?: return
+        launch {
+            _settings.value = service.replaceSettings(settings, yaml)
+            _message.value = getString(Res.string.settings_pasted)
+        }
+    }
+
+    /** Hand the settings in the forms to [copy] as YAML. */
+    public fun copySettings(copy: (String) -> Unit) {
+        val settings = _settings.value ?: return
+        launch {
+            copy(service.writeSettings(settings).yaml)
+            _message.value = getString(Res.string.settings_copied)
+        }
+    }
+
+    /** Hand the public key of this device's hidden relay to [copy]. */
+    public fun copyRelayKey(copy: (String) -> Unit) {
+        launch {
+            copy(service.relayKey())
+            _message.value = getString(Res.string.copied_relay_key)
+        }
+    }
+
+    private val _inviteToConfirm = MutableStateFlow<PendingInvite?>(null)
+
+    /** An invite for a network this device doesn't trust yet, waiting for the user's OK. */
+    public val inviteToConfirm: StateFlow<PendingInvite?> = _inviteToConfirm
+
+    /**
+     * Checks an invite from the clipboard, a picked file or an opened
+     * `.autachi-vpn` attachment.  A network this device already trusts is updated
+     * right away; a new one waits in [inviteToConfirm], because trusting it
+     * hands it a whole DNS domain.
+     */
+    public fun reviewInvite(invite: String) {
+        launch {
+            // Any file can end up here; every invite is a JWS, i.e. starts like this.
+            if (!invite.trimStart().startsWith("eyJ")) {
+                throw VpnNetworkException(getString(Res.string.not_an_invite))
+            }
+            val info = service.inspectInvite(invite)
+            if (info.trusted) {
+                importInvite(invite)
+            } else {
+                _inviteToConfirm.value = PendingInvite(invite, info)
+            }
+        }
+    }
+
+    /** The user trusts the network in [inviteToConfirm]: import it. */
+    public fun confirmInvite() {
+        val pending = _inviteToConfirm.value ?: return
+        _inviteToConfirm.value = null
+        importInvite(pending.invite)
+    }
+
+    /** The user declined the network in [inviteToConfirm]. */
+    public fun dismissInvite() {
+        _inviteToConfirm.value = null
+    }
+
+    /** Import a one- or two-line invite and refresh the network list. */
+    private fun importInvite(invite: String) {
+        launch {
+            if (importing.value) return@launch
+            importing.value = true
+            try {
+                val network = service.importInvite(invite)
+                reloadNetworks()
+                _message.value = getString(Res.string.joined, network.domain)
+            } finally {
+                importing.value = false
+            }
+        }
+    }
+
+    /** Refresh a network from its seeds/servers and update the list. */
+    public fun refreshNetwork(root: String) {
+        launch {
+            if (root in busyNetworks.value) return@launch
+            busyNetworks.value = busyNetworks.value + root
+            try {
+                val result = service.refreshNetwork(root)
+                val refreshed = getString(Res.string.refreshed, result.succeeded, result.attempted)
+                if (result.succeeded == 0) {
+                    throw VpnNetworkException(
+                        (listOf(refreshed) + result.errors).joinToString("\n"),
+                    )
+                }
+                reloadNetworks()
+                _message.value = refreshed
+            } finally {
+                busyNetworks.value = busyNetworks.value - root
+            }
+        }
+    }
+
+    /** Remove a joined network and update the list. */
+    public fun removeNetwork(root: String) {
+        launch {
+            if (root in busyNetworks.value) return@launch
+            val domain = networks.value.firstOrNull { it.root == root }?.domain ?: root
+            busyNetworks.value = busyNetworks.value + root
+            try {
+                service.removeNetwork(root)
+                reloadNetworks()
+                _message.value = getString(Res.string.left_network, domain)
+            } finally {
+                busyNetworks.value = busyNetworks.value - root
+            }
+        }
+    }
+
+    /** Reloads the network list after a change. */
+    private suspend fun reloadNetworks() {
+        networks.value = service.listNetworks()
+    }
+}
+
+/** An invite waiting for the user to trust its network. */
+public data class PendingInvite(val invite: String, val info: InviteInfo)

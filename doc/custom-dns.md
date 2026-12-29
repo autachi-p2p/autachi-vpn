@@ -1,7 +1,7 @@
-# Root-signed PeerLAN networks
+# Root-signed Autachi VPN networks
 
-PeerLAN networks are root-signed. This document describes the data model,
-the `peerlan network` CLI, servers and clients. A network's
+Autachi VPN networks are root-signed. This document describes the data model,
+the `autachi-vpn network` CLI, servers and clients. A network's
 *members* are its servers and clients; seeds only distribute its state. How snapshots reach other
 nodes is in [Network sync](sync.md); how members are used for access control
 is in [Networking details](networking.md); how the OS routes DNS queries is in
@@ -53,13 +53,13 @@ draft-ietf-jose-pq-composite-sigs (Composite ML-DSA of RFC 10073,
 ## Network names and DNS domains
 
 - A root is identified by exactly one network name. It is a DNS domain plus
-  optional identifiers separated by `@`, for example `mymesh.peerlan`,
-  `mymesh.peerlan@10-dev` or `mymesh.peerlan@10-dev@team`. Identifiers may
+  optional identifiers separated by `@`, for example `mymesh.vpn`,
+  `mymesh.vpn@10-dev` or `mymesh.vpn@10-dev@team`. Identifiers may
   contain ASCII letters, digits, `-`, `_` and `.`, must not be empty and must
   not start or end with `.`; `/`, whitespace and other filesystem-problematic
   symbols are rejected. Everything is lowercase.
-- The DNS domain is the part before the first `@`. `mymesh.peerlan@10-dev`
-  takes over `mymesh.peerlan` and all its subdomains, exactly like the
+- The DNS domain is the part before the first `@`. `mymesh.vpn@10-dev`
+  takes over `mymesh.vpn` and all its subdomains, exactly like the
   unsuffixed name. The identifiers are not part of any DNS name; they only
   make overlapping networks distinguishable in commands, config selectors and
   the trust store.
@@ -67,8 +67,8 @@ draft-ietf-jose-pq-composite-sigs (Composite ML-DSA of RFC 10073,
   Their full network names must still be unique.
 - DNS lookups consider every trusted network whose DNS domain covers the
   query, ordered lexically by full network name. The first network that
-  defines the queried name wins, so `mymesh.peerlan` overrides
-  `mymesh.peerlan@10-dev`, which overrides `mymesh.peerlan@20-sales`. Later
+  defines the queried name wins, so `mymesh.vpn` overrides
+  `mymesh.vpn@10-dev`, which overrides `mymesh.vpn@20-sales`. Later
   networks still supply names that earlier networks do not define.
 - A query for an unknown name inside the DNS domain is answered from the
   current snapshot (NXDOMAIN). A passive mobile client refreshes a cache older
@@ -92,7 +92,7 @@ draft-ietf-jose-pq-composite-sigs (Composite ML-DSA of RFC 10073,
 `network.yaml` is the editable source for one network:
 
 ```yaml
-domain: mymesh.peerlan@10-dev
+domain: mymesh.vpn@10-dev
 open: false
 seeds:
   - endpoint: <endpoint-id-z32>
@@ -106,10 +106,10 @@ relay_sets:
     data_over_relay: false
   - hidden_relays:
       - host: relay3.example.com:7341
-        key: <output of `peerlan relay-key` on the relay>
+        key: <output of `autachi-vpn relay-key` on the relay>
     data_over_relay: true
 servers:
-  - name: server.mymesh.peerlan
+  - name: server.mymesh.vpn
     value: <endpoint-id-z32>
 clients:
   - endpoint: <endpoint-id-z32>
@@ -136,7 +136,7 @@ clients:
   and DNS (iroh.link), which then learn their endpoint IDs and addresses.
   `relay_sets` lists custom relays; their tokens are part of the
   signing grant and visible to every node that receives it. `hidden_relays` are
-  served by PeerLAN nodes, see [Hidden relays](hidden-relay.md); a set has
+  served by Autachi VPN nodes, see [Hidden relays](hidden-relay.md); a set has
   either `relays` or `hidden_relays`, not both. A network needs
   `n0: true` or at least one relay set, otherwise it is unreachable and
   rejected on import and sync. n0's own relays may not appear in
@@ -164,13 +164,13 @@ Create the root and signing keys from `network.yaml`. By default both are
 stored in daemon state and reused by later commands:
 
 ```bash
-peerlan network key generate root network.yaml --root-valid-days 0
+autachi-vpn network key generate root network.yaml --root-valid-days 0
 ```
 
 Keep the root offline only when that separation is wanted:
 
 ```bash
-peerlan network key generate root network.yaml --offline
+autachi-vpn network key generate root network.yaml --offline
 # root: <network-yaml-dir>/<network-name>.root.json
 # signing key: still stored in daemon state
 ```
@@ -183,7 +183,7 @@ Both commands ask for a password for the root key. Leave it empty or pass
 signing-key generation; create it later with:
 
 ```bash
-peerlan network key generate signing \
+autachi-vpn network key generate signing \
   network.yaml \
   --root <network-name>.root.json \
   --valid-days 365
@@ -196,7 +196,7 @@ a local signing file instead.
 Import existing keys into daemon state:
 
 ```bash
-peerlan network key import --root root.json --signing signing.json
+autachi-vpn network key import --root root.json --signing signing.json
 ```
 
 Importing only `--signing` is enough when the root stays offline. A provided
@@ -209,7 +209,7 @@ really don't need them anymore.
 Back up stored keys, or move the root key offline by deleting it afterwards:
 
 ```bash
-peerlan network key export <root-key-id-or-network-name> --root root.json --signing signing.json
+autachi-vpn network key export <root-key-id-or-network-name> --root root.json --signing signing.json
 ```
 
 ### Root key password
@@ -217,10 +217,10 @@ peerlan network key export <root-key-id-or-network-name> --root root.json --sign
 Add or change the password of a root key, or remove it:
 
 ```bash
-peerlan network key password <root-key-id-or-network-name>
-peerlan network key password <root-key-id-or-network-name> --remove
+autachi-vpn network key password <root-key-id-or-network-name>
+autachi-vpn network key password <root-key-id-or-network-name> --remove
 # for an offline root or a backup:
-peerlan network key password --file <network-name>.root.json
+autachi-vpn network key password --file <network-name>.root.json
 ```
 
 `key generate signing` asks for the password when it needs the root key. Publishing
@@ -241,9 +241,9 @@ because every invite contains it.
 Delete stored keys with:
 
 ```bash
-peerlan network key delete <root-key-id-or-network-name>
+autachi-vpn network key delete <root-key-id-or-network-name>
 # delete only the root:
-peerlan network key delete <root-key-id-or-network-name> --signing=false
+autachi-vpn network key delete <root-key-id-or-network-name> --signing=false
 ```
 
 Both `--root` and `--signing` default to true. Missing files are ignored; only
@@ -255,7 +255,7 @@ remove the trusted network snapshot.
 Publish the network:
 
 ```bash
-peerlan network import network.yaml
+autachi-vpn network import network.yaml
 ```
 
 Import signs with the signing key already in daemon state. `--signing <file>`
@@ -267,8 +267,8 @@ To change seeds, relays or the `open` flag, edit `network.yaml`, create a new
 signing grant with the root key and import again:
 
 ```bash
-peerlan network key generate signing network.yaml   # --root <file> if it's offline
-peerlan network import network.yaml
+autachi-vpn network key generate signing network.yaml   # --root <file> if it's offline
+autachi-vpn network import network.yaml
 ```
 
 Nodes receive the new grant through the relays they already know. So when you
@@ -282,9 +282,9 @@ automatically; there is no post-import one-shot sync.
 `create` creates the keys and does the initial import in one step:
 
 ```bash
-peerlan network create network.yaml
+autachi-vpn network create network.yaml
 # or, with an offline root:
-peerlan network create network.yaml --offline
+autachi-vpn network create network.yaml --offline
 ```
 
 It refuses to replace a network or stored keys with the same name. To start over,
@@ -307,7 +307,7 @@ The daemon state holds the reusable keys and signed snapshots:
 
 With `--offline`/`--out`, the root file lives outside state instead. The root
 file must be backed up. The signing file may be copied to other nodes that need
-to publish clients or servers updates. `sync.json` is managed by PeerLAN. All
+to publish clients or servers updates. `sync.json` is managed by Autachi VPN. All
 private files are mode `0600`.
 
 ### Exporting
@@ -316,7 +316,7 @@ Dump the current full state as an editable `network.yaml` (seeds and
 servers only):
 
 ```bash
-peerlan network export <root-key-id-or-network-name> --out ./network.yaml
+autachi-vpn network export <root-key-id-or-network-name> --out ./network.yaml
 ```
 
 The YAML is written in the order `domain`, `open`, `seeds`, `n0`,
@@ -325,7 +325,7 @@ Clients and seeds are sorted by description and then by the z32 endpoint, so
 related entries stay together. Edit the file, then re-import it:
 
 ```bash
-peerlan network import ./network.yaml --signing mymesh.signing
+autachi-vpn network import ./network.yaml --signing mymesh.signing
 ```
 
 ### Invites
@@ -336,7 +336,7 @@ client invite: the signed servers snapshot, which carries everything a new node 
 export it:
 
 ```bash
-peerlan network invite <root-key-id-or-network-name> --out network.peerlan
+autachi-vpn network invite <root-key-id-or-network-name> --out network.autachi-vpn
 ```
 
 The new node's EndpointID must already be listed as a client or server (or the
@@ -346,7 +346,7 @@ When the target is offline from the seeds or needs a full state re-sync, a
 node with full state can export an invite for one target endpoint instead:
 
 ```bash
-peerlan network invite <root-key-id-or-network-name> --to <endpoint-id> --out server.peerlan
+autachi-vpn network invite <root-key-id-or-network-name> --to <endpoint-id> --out server.autachi-vpn
 ```
 
 - A seed or server gets a full two-line invite: servers JWS, then
@@ -359,16 +359,16 @@ peerlan network invite <root-key-id-or-network-name> --to <endpoint-id> --out se
 Import a client or full invite:
 
 ```bash
-peerlan network import client.peerlan
-peerlan network import server.peerlan
+autachi-vpn network import client.autachi-vpn
+autachi-vpn network import server.autachi-vpn
 ```
 
 Instead of a file, the invite can be passed directly or through stdin, e.g.
 when it was sent as text:
 
 ```bash
-peerlan network import 'eyJhbGciOi...'
-ssh seed 'peerlan network invite mymesh.peerlan' | peerlan network import -
+autachi-vpn network import 'eyJhbGciOi...'
+ssh seed 'autachi-vpn network invite mymesh.vpn' | autachi-vpn network import -
 ```
 
 An argument that starts with `eyJ` is the invite itself, `-` reads the invite
@@ -387,10 +387,10 @@ rejected. Different names may share a DNS domain.
 ### Inspecting
 
 ```bash
-peerlan network list
-peerlan network show <root-key-id-or-network-name>
-peerlan network refresh <root-key-id-or-network-name>
-peerlan network remove <root-key-id-or-network-name>
+autachi-vpn network list
+autachi-vpn network show <root-key-id-or-network-name>
+autachi-vpn network refresh <root-key-id-or-network-name>
+autachi-vpn network remove <root-key-id-or-network-name>
 ```
 
 `remove` leaves the network and deletes everything stored about it, including its
@@ -411,27 +411,27 @@ etc.) are plain DNS records and don't make anybody a member.
 
 ```yaml
 servers:
-  - name: alice.mymesh.peerlan
+  - name: alice.mymesh.vpn
     value: <endpoint-id-z32>
 
-  - name: www.mymesh.peerlan
+  - name: www.mymesh.vpn
     type: A
     value: 192.0.2.10
 
-  - name: long-lived.mymesh.peerlan
+  - name: long-lived.mymesh.vpn
     ttl: 3600
     value: <endpoint-id-z32>
 
   # Several names for one peer.
-  - name: [db.mymesh.peerlan, cache.mymesh.peerlan]
+  - name: [db.mymesh.vpn, cache.mymesh.vpn]
     value: <endpoint-id-z32>
 
   # Several addresses for one name (returned in random order).
-  - name: sync.mymesh.peerlan
+  - name: sync.mymesh.vpn
     value: [<endpoint-id-z32>, <endpoint-id-z32>, 2001:db8::5]
 
   # TXT: the list is the character-strings of one TXT record.
-  - name: info.mymesh.peerlan
+  - name: info.mymesh.vpn
     type: TXT
     value: [first string, second string]
 ```
@@ -452,7 +452,7 @@ servers:
   resolves to the peer's overlay IPv6 address.
 - `A` values are IPv4 literals.
 - CNAME/MX/NS/SRV/PTR values are DNS names.
-- The `.peerlan` suffix is not special.
+- The `.vpn` suffix is not special.
 
 ## Clients
 

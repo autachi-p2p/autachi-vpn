@@ -1,5 +1,15 @@
 Start with doc/arch.md for how the pieces fit together.
 
+# Names
+
+The product is called Autachi VPN and used to be PeerLAN. The old name stays
+only where an existing installation still has it:
+
+- `install` (`service.rs`) and the macOS package take over the service and config
+  directory of PeerLAN. PeerLAN never ran on Windows.
+- The iPhone app takes over the data of the PeerLAN app at its first start
+  (`IosPeerLanImport.kt`). Its App Group is in the entitlements for this.
+
 # Code
 
 - Keep the code simple and its doc comments current. Link to doc/ for

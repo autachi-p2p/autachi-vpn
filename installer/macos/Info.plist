@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key>
-  <string>com.ensody.peerlan.desktop</string>
+  <string>com.autachi.vpn.desktop</string>
   <key>CFBundleName</key>
-  <string>PeerLAN</string>
+  <string>Autachi VPN</string>
   <key>CFBundleExecutable</key>
-  <string>peerlan-desktop</string>
+  <string>autachi-vpn-desktop</string>
   <key>CFBundleIconFile</key>
-  <string>PeerLAN</string>
+  <string>AutachiVPN</string>
   <!-- macOS shows its own dialogs only in these languages. -->
   <key>CFBundleLocalizations</key>
   <array>
@@ -71,9 +71,9 @@
   <array>
     <dict>
       <key>UTTypeIdentifier</key>
-      <string>com.ensody.peerlan.invite</string>
+      <string>com.autachi.vpn.invite</string>
       <key>UTTypeDescription</key>
-      <string>PeerLAN Invite</string>
+      <string>Autachi VPN Invite</string>
       <key>UTTypeConformsTo</key>
       <array>
         <string>public.data</string>
@@ -82,7 +82,7 @@
       <dict>
         <key>public.filename-extension</key>
         <array>
-          <string>peerlan</string>
+          <string>autachi-vpn</string>
         </array>
       </dict>
     </dict>
@@ -91,14 +91,14 @@
   <array>
     <dict>
       <key>CFBundleTypeName</key>
-      <string>PeerLAN Invite</string>
+      <string>Autachi VPN Invite</string>
       <key>CFBundleTypeRole</key>
       <string>Viewer</string>
       <key>LSHandlerRank</key>
       <string>Owner</string>
       <key>LSItemContentTypes</key>
       <array>
-        <string>com.ensody.peerlan.invite</string>
+        <string>com.autachi.vpn.invite</string>
       </array>
     </dict>
   </array>

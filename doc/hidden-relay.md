@@ -1,12 +1,12 @@
 # Hidden relays
 
-Note: PeerLAN and other p2p solutions depend on coordination servers (like
+Note: Autachi VPN and other p2p solutions depend on coordination servers (like
 iroh-relay) to find and connect to other peers. For full decentralization
 you might want to self-host iroh-relay. But self-hosting on the public Internet
 comes with risks, especially in the age of AI-based cyber attacks.
 
 A hidden relay allows self-hosting a relay with significantly reduced attack
-surface: PeerLAN itself serves the relay on a single UDP port which never
+surface: Autachi VPN itself serves the relay on a single UDP port which never
 responds to anyone except the members of your network. So nobody else can use
 it or even see that the service exists at all.
 
@@ -22,7 +22,7 @@ So for increased privacy and reducing the risks of outages and cyber attacks,
 you might want to self-host a relay. For simpler decentralization and high
 availability, we do that without any iroh-dns-server.
 
-PeerLAN comes with a built-in hidden relay solution. The client side works
+Autachi VPN comes with a built-in hidden relay solution. The client side works
 automatically on all operating systems. The server side works on Linux, macOS
 and Windows and needs no firewall rules apart from letting its UDP port through.
 Other iroh-based apps on your devices can use the same relays (see
@@ -37,8 +37,8 @@ network config.
 
 Note: Open networks ignore the clients list and can't use hidden relays.
 
-1. Enable the relay in the server's `config.yaml` (`peerlan config dump`, edit,
-   `peerlan config load`):
+1. Enable the relay in the server's `config.yaml` (`autachi-vpn config dump`, edit,
+   `autachi-vpn config load`):
 
    ```yaml
    relay:
@@ -60,7 +60,7 @@ Note: Open networks ignore the clients list and can't use hidden relays.
    `state/relay.key`):
 
    ```sh
-   peerlan relay-key
+   autachi-vpn relay-key
    ```
 
 4. Add the relay to the `network.yaml`:
@@ -70,23 +70,23 @@ Note: Open networks ignore the clients list and can't use hidden relays.
    relay_sets:
      - hidden_relays:
          - host: home1.dyndns.example:7341
-           key: <output of peerlan relay-key>
+           key: <output of autachi-vpn relay-key>
          - host: ["203.0.113.5:443", "[2001:db8::5]:443"]
            key: <another relay's key>
        data_over_relay: true
    ```
 
-   For a new network, continue with `peerlan network create network.yaml`. In an
+   For a new network, continue with `autachi-vpn network create network.yaml`. In an
    existing network, the root key has to sign the new relays:
 
    ```sh
-   peerlan network key generate signing network.yaml
-   peerlan network import network.yaml
+   autachi-vpn network key generate signing network.yaml
+   autachi-vpn network import network.yaml
    ```
 
 `host` is one or several public DNS names or IP addresses of the same relay,
 each with its port.
-They must not be names within your PeerLAN network, because the relay is needed
+They must not be names within your Autachi VPN network, because the relay is needed
 to reach the network in the first place.
 
 A relay is reachable for new members without any other relay: their invite
@@ -227,12 +227,12 @@ packet of the two peers, which is end-to-end encrypted: the relay can't read it.
 ## Other apps
 
 Other iroh-based apps on a member's device can use the network's hidden relays
-without being a member themselves. PeerLAN is their proxy: the app sends its
-packets to PeerLAN on localhost, and PeerLAN forwards them through its own
+without being a member themselves. Autachi VPN is their proxy: the app sends its
+packets to Autachi VPN on localhost, and Autachi VPN forwards them through its own
 session with the relay. The app never learns the relay's key or address.
 
-1. Enable the proxy in PeerLAN's `config.yaml` (`peerlan config dump`, edit,
-   `peerlan config load`):
+1. Enable the proxy in Autachi VPN's `config.yaml` (`autachi-vpn config dump`, edit,
+   `autachi-vpn config load`):
 
    ```yaml
    relay_proxy:
@@ -241,10 +241,10 @@ session with the relay. The app never learns the relay's key or address.
 
    The proxy is off by default and there is no default port. It only listens on
    `127.0.0.1`, so other devices can't reach it. If the port is already in use,
-   PeerLAN logs an error and runs without the proxy.
+   Autachi VPN logs an error and runs without the proxy.
 
 2. Tell the app the proxy's address and the network's name, e.g.
-   `127.0.0.1:7342/mymesh.peerlan`. The app has to support this with the
+   `127.0.0.1:7342/mymesh.vpn`. The app has to support this with the
    `iroh-utils` crate (see its `proxied_relay` example).
 
 In a container, the app needs host networking to reach the proxy.
@@ -253,31 +253,31 @@ Example: an app with the endpoint ID E on Alice's laptop talks to another app
 with the endpoint ID F through relay R:
 
 ```
-app     -> PeerLAN  relays of mymesh.peerlan?
-PeerLAN -> app      R
-app     -> PeerLAN  register E with R
-PeerLAN -> app      first sign this code C
-app     -> PeerLAN  register E with R, signature of R and C
-PeerLAN -> relay    register E, signature
-relay   -> PeerLAN  registered
-PeerLAN -> app      registered
-app     -> PeerLAN  for F: QUIC packet
-PeerLAN -> relay    from E, for F: QUIC packet
+app     -> VPN      relays of mymesh.vpn?
+VPN     -> app      R
+app     -> VPN      register E with R
+VPN     -> app      first sign this code C
+app     -> VPN      register E with R, signature of R and C
+VPN     -> relay    register E, signature
+relay   -> VPN      registered
+VPN     -> app      registered
+app     -> VPN      for F: QUIC packet
+VPN     -> relay    from E, for F: QUIC packet
 ```
 
-The signature proves that the app owns E. The code belongs to PeerLAN's current
+The signature proves that the app owns E. The code belongs to Autachi VPN's current
 session with the relay, so the signature is useless in any other session.
-PeerLAN checks the signature too, before it passes it on: the relay's answer
+Autachi VPN checks the signature too, before it passes it on: the relay's answer
 only names E, so otherwise another local program could send a forged signature
 for E just when the real app registers, and receive E's packets as well. The
-app repeats its registration every 15 seconds. If PeerLAN has a new session by
+app repeats its registration every 15 seconds. If Autachi VPN has a new session by
 then, it answers with the new code and the app signs again.
 
-The app also asks PeerLAN for the device's public IP address, so that hole
-punching works. Direct connections between apps bypass PeerLAN completely.
+The app also asks Autachi VPN for the device's public IP address, so that hole
+punching works. Direct connections between apps bypass Autachi VPN completely.
 
 A QUIC packet that goes through the proxy can have up to 1355 bytes. With all
-headers it then fills the usual 1500 bytes of an Internet packet between PeerLAN
+headers it then fills the usual 1500 bytes of an Internet packet between Autachi VPN
 and the relay.
 
 ## What a hidden relay doesn't protect against
@@ -296,7 +296,7 @@ and the relay.
   stops former members. Nobody gets a session this way, and existing sessions
   continue to work.
 - **Local apps.** If the [proxy](#other-apps) is enabled, every app and user on
-  the device can use the relays through it. While PeerLAN isn't running, another
+  the device can use the relays through it. While Autachi VPN isn't running, another
   local program could take the port and pretend to be the proxy. It would see
   who the apps talk to and could block their packets, but not read them, because
   the QUIC packets are end-to-end encrypted.

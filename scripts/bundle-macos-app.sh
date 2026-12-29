@@ -3,7 +3,7 @@
 #
 #   scripts/bundle-macos-app.sh PROGRAM APP
 #
-# PROGRAM: e.g. target/release/peerlan-desktop. APP: e.g. dist/PeerLAN.app,
+# PROGRAM: e.g. target/release/autachi-vpn-desktop. APP: e.g. "dist/Autachi VPN.app",
 # which gets replaced. For APP_IDENTITY see build-macos.sh.
 set -eu
 
@@ -17,16 +17,16 @@ trap 'rm -rf "$staging"' EXIT
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$program" "$app/Contents/MacOS/peerlan-desktop"
+cp "$program" "$app/Contents/MacOS/autachi-vpn-desktop"
 sed "s/@VERSION@/$version/" "$project/installer/macos/Info.plist" > "$app/Contents/Info.plist"
 
 icon=$project/installer/macos/icon.png
-iconset=$staging/PeerLAN.iconset
+iconset=$staging/AutachiVPN.iconset
 mkdir "$iconset"
 for size in 16 32 128 256 512; do
   sips -z $size $size "$icon" --out "$iconset/icon_${size}x$size.png" >/dev/null
   sips -z $((size * 2)) $((size * 2)) "$icon" --out "$iconset/icon_${size}x$size@2x.png" >/dev/null
 done
-iconutil -c icns -o "$app/Contents/Resources/PeerLAN.icns" "$iconset"
+iconutil -c icns -o "$app/Contents/Resources/AutachiVPN.icns" "$iconset"
 
 "$project/scripts/sign-macos.sh" "$app"

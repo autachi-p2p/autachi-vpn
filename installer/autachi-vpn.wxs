@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Windows installer, compiled with wixl by scripts/build-windows.sh.
+
+     Installs autachi-vpn.exe, wintun.dll and the desktop app, adds them to PATH,
+     registers and starts the service and opens the firewall. Installing a newer (or the same)
+     version replaces the installed one; the configuration and node key in
+     %ProgramData%\autachi-vpn are never touched, not even when uninstalling.
+
+     UpgradeCode identifies Autachi VPN across versions and must never change. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Autachi VPN" Language="1033" Manufacturer="Ensody"
+           Version="$(var.Version)" UpgradeCode="7D0B0E7C-52C5-4E0D-9C43-5B1C5A6F2E91">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"
+             Description="Autachi peer-to-peer VPN" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Autachi VPN is already installed." />
+    <Media Id="1" Cabinet="autachi-vpn.cab" EmbedCab="yes" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="Autachi VPN">
+          <Component Id="CommandExe" Guid="BFE223CA-D1CC-4A57-A46B-C7EF2E14AE44">
+            <File Id="CommandExe" Name="autachi-vpn.exe" Source="autachi-vpn.exe" KeyPath="yes" />
+            <!-- UserSID is the installing user, who gets operator access on
+                 the first start. -->
+            <ServiceInstall Id="Service" Name="autachi-vpn" DisplayName="Autachi VPN"
+                            Description="Autachi peer-to-peer VPN" Type="ownProcess"
+                            Start="auto" ErrorControl="normal"
+                            Arguments="service --operator [UserSID]" />
+            <ServiceControl Id="StopService" Name="autachi-vpn" Stop="both" Remove="uninstall"
+                            Wait="yes" />
+            <!-- Doesn't wait: a node that fails, e.g. because of an invalid
+                 config.yaml, must not make the installation fail. -->
+            <ServiceControl Id="StartService" Name="autachi-vpn" Start="install" Wait="no" />
+            <Environment Id="CommandPath" Name="PATH" Value="[INSTALLDIR]" Action="set"
+                         Part="last" System="yes" />
+            <!-- Lets `autachi-vpn uninstall` point to Settings instead. -->
+            <RegistryValue Root="HKLM" Key="Software\Autachi VPN" Name="InstalledByMsi"
+                           Type="integer" Value="1" />
+          </Component>
+          <Component Id="DesktopExe" Guid="A6A58E6D-B6B6-42AB-8A7B-165D01D9621A">
+            <File Id="DesktopExe" Name="autachi-vpn-desktop.exe" Source="autachi-vpn-desktop.exe"
+                  KeyPath="yes" />
+            <File Id="Icon" Name="autachi-vpn.ico" Source="autachi-vpn.ico" />
+            <!-- Opens invites. -->
+            <RegistryValue Root="HKLM" Key="Software\Classes\.autachi-vpn" Type="string"
+                           Value="Autachi.VPN.Invite" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\Autachi.VPN.Invite" Type="string"
+                           Value="Autachi VPN Invite" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\Autachi.VPN.Invite\DefaultIcon"
+                           Type="string" Value="[INSTALLDIR]autachi-vpn.ico" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\Autachi.VPN.Invite\shell\open\command"
+                           Type="string"
+                           Value="&quot;[INSTALLDIR]autachi-vpn-desktop.exe&quot; &quot;%1&quot;" />
+          </Component>
+          <Component Id="WintunDll" Guid="750037C3-520A-4044-A39A-8B5CE92845CA">
+            <File Id="WintunDll" Name="wintun.dll" Source="wintun.dll" KeyPath="yes" />
+          </Component>
+          <Component Id="Licenses" Guid="C0A97C50-1A82-4F49-8A22-CA03DDD60465">
+            <File Id="License" Name="LICENSE.txt" Source="LICENSE.txt" KeyPath="yes" />
+            <File Id="Notice" Name="NOTICE.txt" Source="NOTICE.txt" />
+            <File Id="WintunLicense" Name="wintun-LICENSE.txt" Source="wintun-LICENSE.txt" />
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="StartMenu" Guid="B187FA53-CB86-46E2-9219-7872847BE947">
+          <Shortcut Id="StartMenu" Name="Autachi VPN" Target="[INSTALLDIR]autachi-vpn-desktop.exe"
+                    WorkingDirectory="INSTALLDIR" Icon="autachi-vpn.ico" />
+          <RegistryValue Root="HKLM" Key="Software\Autachi VPN" Name="StartMenu" Type="integer"
+                         Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </Directory>
+    <Icon Id="autachi-vpn.ico" SourceFile="autachi-vpn.ico" />
+
+    <Feature Id="Main" Title="Autachi VPN" Level="1">
+      <ComponentRef Id="CommandExe" />
+      <ComponentRef Id="DesktopExe" />
+      <ComponentRef Id="StartMenu" />
+      <ComponentRef Id="WintunDll" />
+      <ComponentRef Id="Licenses" />
+    </Feature>
+
+    <CustomAction Id="AddFirewallRule" FileKey="CommandExe" ExeCommand="windows-firewall"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="RemoveFirewallRule" FileKey="CommandExe"
+                  ExeCommand="windows-firewall --remove"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <InstallExecuteSequence>
+      <!-- Inside the transaction, so a failed update restores the old version. -->
+      <RemoveExistingProducts After="InstallInitialize" />
+      <Custom Action="AddFirewallRule" After="InstallFiles">NOT REMOVE</Custom>
+      <Custom Action="RemoveFirewallRule" After="StopServices">REMOVE="ALL"</Custom>
+    </InstallExecuteSequence>
+  </Product>
+</Wix>

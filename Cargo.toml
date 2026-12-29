@@ -1,5 +1,5 @@
 [workspace]
-members = ["peerlan", "peerlan-cli", "peerlan-desktop", "peerlan-mobile"]
+members = ["autachi-vpn", "autachi-vpn-cli", "autachi-vpn-desktop", "autachi-vpn-mobile"]
 resolver = "2"
 
 [workspace.package]
@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 
 # Dependencies keep only line tables: backtraces still show file and line,
-# while object files, links and target/ shrink. PeerLAN's own crates keep full
+# while object files, links and target/ shrink. Autachi VPN's own crates keep full
 # debug info for the debugger.
 [profile.dev.package."*"]
 debug = "line-tables-only"
@@ -51,8 +51,7 @@ windows-service = "0.8"
 yaml_serde = "0.10"
 
 # Local clones until the changes are released upstream:
-# - noq branch `peerlan`: count queued datagram overhead in
-#   send_buffer_space, send transmits outside the connection lock on a
+# - noq branch `autachi-vpn`: send transmits outside the connection lock on a
 #   separate flusher task, larger transmit batches.
 # - net-tools branch `fix/send-coop-budget`: netwatch's UDP sender ignores
 #   tokio's cooperative budget, which made iroh silently drop transmits.

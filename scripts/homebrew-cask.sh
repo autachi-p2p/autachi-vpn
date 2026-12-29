@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prints the Homebrew cask that installs the packages of PeerLAN on macOS and
+# Prints the Homebrew cask that installs the packages of Autachi VPN on macOS and
 # Linux.
 #
 #   scripts/homebrew-cask.sh PACKAGE_DIR [BASE_URL]
@@ -9,11 +9,11 @@
 # packages from BASE_URL, by default directly from PACKAGE_DIR.
 #
 # For a release, upload the packages to BASE_URL and put the output into
-# Casks/peerlan.rb of a tap, i.e. a Git repository named homebrew-SOMETHING.
+# Casks/autachi-vpn.rb of a tap, i.e. a Git repository named homebrew-SOMETHING.
 #
 # macOS gets the .pkg, because the service runs as root: Homebrew's own folders
 # belong to a user, who could then replace the program and get root access. On
-# Linux, `peerlan install` copies the program to a safe folder for that reason.
+# Linux, `autachi-vpn install` copies the program to a safe folder for that reason.
 set -eu
 
 packages=$(cd "$1" && pwd)
@@ -29,16 +29,16 @@ source_of() {
   echo "$2url \"$base_url/$1\""
 }
 
-macos=$(source_of "peerlan-$version.pkg" "    ")
-linux_arm=$(source_of "peerlan-$version-linux-aarch64.tar.gz" "      ")
-linux_intel=$(source_of "peerlan-$version-linux-x86_64.tar.gz" "      ")
+macos=$(source_of "autachi-vpn-$version.pkg" "    ")
+linux_arm=$(source_of "autachi-vpn-$version-linux-aarch64.tar.gz" "      ")
+linux_intel=$(source_of "autachi-vpn-$version-linux-x86_64.tar.gz" "      ")
 if [ -z "$macos$linux_arm$linux_intel" ]; then
-  echo "No packages of PeerLAN $version in $packages" >&2
+  echo "No packages of Autachi VPN $version in $packages" >&2
   exit 1
 fi
 
 cat <<EOF
-cask "peerlan" do
+cask "autachi-vpn" do
   version "$version"
 
 EOF
@@ -50,12 +50,12 @@ $macos
 
     depends_on macos: :big_sur
 
-    pkg "peerlan-$version.pkg"
+    pkg "autachi-vpn-$version.pkg"
 
-    # The networks and keys in /Library/Application Support/peerlan stay.
-    uninstall launchctl: "com.ensody.peerlan",
-              quit:      "com.ensody.peerlan.desktop",
-              pkgutil:   "com.ensody.peerlan.pkg"
+    # The networks and keys in /Library/Application Support/autachi-vpn stay.
+    uninstall launchctl: "com.autachi.vpn",
+              quit:      "com.autachi.vpn.desktop",
+              pkgutil:   "com.autachi.vpn.pkg"
   end
 EOF
 fi
@@ -77,24 +77,24 @@ if [ -n "$linux_arm$linux_intel" ]; then
   # with that path when the user logs in.
   cat <<'EOF'
 
-    binary "bin/peerlan"
-    artifact "bin/peerlan-desktop",
-             target: "#{HOMEBREW_PREFIX}/bin/peerlan-desktop"
-    artifact "share/applications/com.ensody.peerlan.desktop",
-             target: "#{Dir.home}/.local/share/applications/com.ensody.peerlan.desktop"
-    artifact "share/icons/hicolor/256x256/apps/com.ensody.peerlan.png",
-             target: "#{Dir.home}/.local/share/icons/hicolor/256x256/apps/com.ensody.peerlan.png"
-    artifact "share/mime/packages/com.ensody.peerlan.xml",
-             target: "#{Dir.home}/.local/share/mime/packages/com.ensody.peerlan.xml"
+    binary "bin/autachi-vpn"
+    artifact "bin/autachi-vpn-desktop",
+             target: "#{HOMEBREW_PREFIX}/bin/autachi-vpn-desktop"
+    artifact "share/applications/com.autachi.vpn.desktop",
+             target: "#{Dir.home}/.local/share/applications/com.autachi.vpn.desktop"
+    artifact "share/icons/hicolor/256x256/apps/com.autachi.vpn.png",
+             target: "#{Dir.home}/.local/share/icons/hicolor/256x256/apps/com.autachi.vpn.png"
+    artifact "share/mime/packages/com.autachi.vpn.xml",
+             target: "#{Dir.home}/.local/share/mime/packages/com.autachi.vpn.xml"
 
     # Desktops usually don't look for programs in Homebrew's folder.
     preflight_steps do
-      inreplace "share/applications/com.ensody.peerlan.desktop",
-                "Exec=peerlan-desktop",
-                "Exec={{HOMEBREW_PREFIX}}/bin/peerlan-desktop"
+      inreplace "share/applications/com.autachi.vpn.desktop",
+                "Exec=autachi-vpn-desktop",
+                "Exec={{HOMEBREW_PREFIX}}/bin/autachi-vpn-desktop"
     end
 
-    # Lets the desktop open .peerlan files with the app. Not with ~ because a
+    # Lets the desktop open .autachi-vpn files with the app. Not with ~ because a
     # step has a temporary home folder.
     postflight_steps do
       run "/bin/sh",
@@ -108,10 +108,10 @@ if [ -n "$linux_arm$linux_intel" ]; then
     caveats <<~EOS
       The VPN runs as a service. Start it now and update it after each
       `brew upgrade` with:
-        sudo #{HOMEBREW_PREFIX}/bin/peerlan install
+        sudo #{HOMEBREW_PREFIX}/bin/autachi-vpn install
 
-      Before you uninstall PeerLAN, remove the service with:
-        sudo #{HOMEBREW_PREFIX}/bin/peerlan uninstall
+      Before you uninstall Autachi VPN, remove the service with:
+        sudo #{HOMEBREW_PREFIX}/bin/autachi-vpn uninstall
     EOS
   end
 EOF
@@ -119,8 +119,8 @@ fi
 
 cat <<'EOF'
 
-  name "PeerLAN"
+  name "Autachi VPN"
   desc "Peer-to-peer VPN"
-  homepage "https://github.com/caprimaru/peerlan"
+  homepage "https://github.com/caprimaru/autachi-vpn"
 end
 EOF

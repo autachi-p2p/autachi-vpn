@@ -3,13 +3,13 @@
 Status: analysis and proposal. The remaining performance items are not
 implemented.
 
-Scope: the PeerLAN data plane (`peerlan/src/tun.rs`, `protocol.rs`, `firewall.rs`,
+Scope: the Autachi VPN data plane (`autachi-vpn/src/tun.rs`, `protocol.rs`, `firewall.rs`,
 `mapping.rs`, `node.rs`) on desktop and mobile, with iroh 1.5 / noq 1.5 as the
 transport. The goal is to move from the current one-packet-at-a-time pipeline to
 a batched, allocation-light path whose backpressure and queueing behavior are
 under our control.
 
-PeerLAN is still in development and has no deployed production peers, so wire
+Autachi VPN is still in development and has no deployed production peers, so wire
 changes do not need a compatibility path: bump the data ALPN and require both
 ends to run the new build. This document assumes that.
 
@@ -24,7 +24,7 @@ Sources:
 
 ## TL;DR
 
-**Measured on the arm64 test pair (§2.6):** library bugs, not PeerLAN's own
+**Measured on the arm64 test pair (§2.6):** library bugs, not Autachi VPN's own
 packet path, capped throughput at ~220 Mbit/s with heavy loss: iroh silently
 dropped transmits that netwatch refused because of tokio's cooperative budget,
 noq held its connection lock across every `sendmsg`, the iroh-utils relay
@@ -53,7 +53,7 @@ Open work, in priority order (details in §4, order in §5):
    (§4.5). TUN I/O is batched on every platform (§2.3).
 5. **Restore macOS UDP backpressure / Apple fast datapath** if we are willing
    to carry a small iroh/noq patch (§4.4). This is the one optimization that
-   cannot be done entirely inside PeerLAN today; iroh 1.5 does not expose the
+   cannot be done entirely inside Autachi VPN today; iroh 1.5 does not expose the
    socket hook needed to enable noq-udp's `fast-apple-datapath` runtime path,
    and noq uses an unconnected UDP socket whose XNU sends never report queue
    pressure.
@@ -62,7 +62,7 @@ Open work, in priority order (details in §4, order in §5):
 
 ### 1.1 Rayfish
 
-Rayfish's data plane is closest to PeerLAN's (QUIC datagrams carrying IP, one
+Rayfish's data plane is closest to Autachi VPN's (QUIC datagrams carrying IP, one
 connection per peer identity) and its post is a direct list of what it took to
 make QUIC competitive with Tailscale on a fast link. The numbers below are from
 two Linux cloud VMs with two dedicated vCPUs each, direct paths, and `iperf3`;
@@ -71,7 +71,7 @@ macOS numbers.
 
 | Change | Problem | Published effect |
 |---|---|---|
-| Datagrams, not streams | A second retransmission loop under TCP and head-of-line blocking | PeerLAN already does this; no action |
+| Datagrams, not streams | A second retransmission loop under TCP and head-of-line blocking | Autachi VPN already does this; no action |
 | Loss-tolerant congestion controller | Outer Cubic and inner TCP both back off for one lost packet | 0.1% loss: 9.0→12.2 Mbit/s; 1%: 2.3→3.0; p99 67→42 ms. No change at 0% loss |
 | Batching on both sides of the daemon | One syscall / wake / lock per packet | 375→1,411 Mbit/s from batching alone (1,551 with LTO and fewer ACKs); 5.9→1.9 CPU cores per Gbit/s (1.7 with the rest); 95% of Tailscale |
 | FQ-CoDel send queue | A fixed queue is always too deep or too shallow | 73 MB burst: 2.5-3.8 s→0.7-1.2 s; small flow during flood: 0.35→0.54 Mbit/s; peak throughput -13% (shipped) / -33% (benchmark build) |
@@ -133,13 +133,13 @@ The XNU findings that matter:
   MTU-sized TCP segments can be coalesced before writing to the TUN. Only TCP
   can be merged; UDP is message-based and must stay separate.
 
-The direct lesson for PeerLAN: on macOS, TUN batching is under our control and
+The direct lesson for Autachi VPN: on macOS, TUN batching is under our control and
 is the largest single step. UDP batching and backpressure depend on the QUIC
 stack's socket layer, which iroh/noq owns.
 
-### 1.3 What transfers to PeerLAN
+### 1.3 What transfers to Autachi VPN
 
-| Mechanism | PeerLAN today | Applicability |
+| Mechanism | Autachi VPN today | Applicability |
 |---|---|---|
 | QUIC datagrams | Already used | No change |
 | Fragmentation below IP | Implemented lazily; whole packets unchanged | Done; see `fragment.rs` |
@@ -153,7 +153,7 @@ stack's socket layer, which iroh/noq owns.
 | UDP `sendmsg_x` fast path | Compiled in but runtime-disabled | Requires iroh socket hook |
 | TCP coalescing on TUN writes | Linux via tun-rs GRO; macOS missing | Optional, macOS (§4.1) |
 
-## 2. PeerLAN today
+## 2. Autachi VPN today
 
 ### 2.1 Data flow
 
@@ -166,7 +166,7 @@ OS -> TunReader::read_batch (up to 64 packets, one copy each) -> handle_packet
     -> QUIC connection lookup -> whole packet or fragment datagrams
 
 QUIC datagram_reader (read_many_datagrams, up to 32)
-    -> reassemble PeerLAN fragments
+    -> reassemble Autachi VPN fragments
     -> PacketPath::process_data_packet: source check, firewall/conntrack
     -> from_network_tx (bounded, 8192; one send per packet)
     -> TUN writer task (recv_many, up to 64) -> TunWriter::write
@@ -294,11 +294,11 @@ QuicTransportConfig::builder()
 path MTU; this distinction matters when reasoning about whether a TUN packet
 fits before PMTUD settles.
 
-Relevant defaults from noq 1.5 that PeerLAN inherits:
+Relevant defaults from noq 1.5 that Autachi VPN inherits:
 
 - Congestion controller: Cubic.
 - `initial_mtu`: 1200; `min_mtu`: 1200.
-- `datagram_send_buffer_size`: 1 MiB. PeerLAN lowers it to 256 KiB (it used
+- `datagram_send_buffer_size`: 1 MiB. Autachi VPN lowers it to 256 KiB (it used
   to raise it to 5 MiB). The buffer only bridges the time until the
   congestion window opens, so ~2 ms of drain is enough; a deeper buffer is a
   FIFO the per-peer CoDel queue cannot manage. With the fixed send path
@@ -307,12 +307,12 @@ Relevant defaults from noq 1.5 that PeerLAN inherits:
   336 vs 386 Mbit/s, because the sender could not refill it quickly enough.)
   The sender still checks free space before each batch and a full buffer
   never wedges the worker.
-- `datagram_receive_buffer_size`: 1.25 MB; PeerLAN raises it to 4 MiB because
+- `datagram_receive_buffer_size`: 1.25 MB; Autachi VPN raises it to 4 MiB because
   bursts overflowed the default at ~80k packets/s (§2.6, fix 6).
-- `enable_segmentation_offload`: true; PeerLAN keeps noq's default. (Its
+- `enable_segmentation_offload`: true; Autachi VPN keeps noq's default. (Its
   microbursts were once suspected of causing loss; that was fix 1 in §2.6,
   and with fix 3 GSO nearly doubled throughput.)
-- Loss detection: PeerLAN sets `packet_threshold = 16` and
+- Loss detection: Autachi VPN sets `packet_threshold = 16` and
   `time_threshold = 2.0` (defaults 3 and 1.125). DATAGRAM frames are never
   retransmitted, so loss detection only drives congestion control, and
   tolerating reordering avoids cutting the window when every packet arrives
@@ -329,7 +329,7 @@ every platform, including tests; the mobile apps size their VPN interface from
 `Node::tun_mtu`, so a configured `mtu` reaches the OS interface too.
 
 UDP socket buffers: netwatch requests 7 MiB `SO_RCVBUF`/`SO_SNDBUF`, but
-Linux clamps them to `net.core.rmem_max`/`wmem_max`, and PeerLAN logs a
+Linux clamps them to `net.core.rmem_max`/`wmem_max`, and Autachi VPN logs a
 startup warning when either is below 8 MiB. Raising both to 16 MiB on the test
 pair is general hardening, not a measured fix (`UdpRcvbufErrors` stayed 0):
 
@@ -337,9 +337,9 @@ pair is general hardening, not a measured fix (`UdpRcvbufErrors` stayed 0):
 sudo sysctl -w net.core.rmem_max=16777216 net.core.wmem_max=16777216
 ```
 
-Persist it in `/etc/sysctl.d/99-peerlan.conf` on both peers.
+Persist it in `/etc/sysctl.d/99-autachi-vpn.conf` on both peers.
 
-There is no `[profile.release]` section in the PeerLAN workspace, so LTO and
+There is no `[profile.release]` section in the Autachi VPN workspace, so LTO and
 codegen-units 1 are not enabled. `tracing` is built with
 `release_max_level_info`, which correctly strips `debug!`/`trace!` from release
 builds, but `warn!` remains and several warning sites are per-packet.
@@ -427,7 +427,7 @@ worse here (TCP 460-590, UDP 260-340 Mbit/s): it underestimates the bandwidth.
 `Datagrams::send_buffer_space()` subtracted only the queued payload bytes,
 while the actual limit check counts 32 bytes of overhead per queued datagram.
 With ~750 datagrams queued in a 1 MiB buffer it overstated the space by ~24 KB,
-so PeerLAN's precheck let a batch through and `send_many_datagrams` (drop
+so Autachi VPN's precheck let a batch through and `send_many_datagrams` (drop
 oldest) discarded already-queued datagrams. Inner TCP saw these as losses
 (hundreds of fast retransmits and RTOs per 10 s run, with QUIC reporting 0
 lost). Fix (local `../noq`, `noq-proto/src/connection/datagrams.rs`, with a
@@ -449,11 +449,11 @@ then waited for the flusher in 87% of its polls.
 DATAGRAM frames until the application reads them and drops the oldest
 silently when its buffer (default 1.25 MB, ~950 datagrams) is full. At
 ~80k packets/s the receiver's connection driver queued bursts faster than
-PeerLAN's datagram reader got scheduled: ~100 drops per 10 s run, matching
-the inner TCP retransmits. PeerLAN now sets `datagram_receive_buffer_size` to
+Autachi VPN's datagram reader got scheduled: ~100 drops per 10 s run, matching
+the inner TCP retransmits. Autachi VPN now sets `datagram_receive_buffer_size` to
 4 MiB (no drops measured).
 
-**7. Burst losses from the tail-dropping per-peer queue (PeerLAN).** Once
+**7. Burst losses from the tail-dropping per-peer queue (Autachi VPN).** Once
 the flusher limits the rate, the per-peer queue (then 1024 packets, tail
 drop) filled in TCP bursts and dropped runs of consecutive packets: ~1000
 inner TCP retransmits per 10 s run. The queue now uses CoDel (`codel.rs`,
@@ -540,7 +540,7 @@ Only open work is listed here; finished work and its measurements are in §2
 (see §2.6 for the measured fixes). Each section lists the problem, the
 proposed change, the technical details needed to implement it, and the
 expected effect. Effects marked "published" come from Rayfish or Firezone;
-"expected" is an estimate for PeerLAN and must be measured.
+"expected" is an estimate for Autachi VPN and must be measured.
 
 ### 4.1 TCP coalescing on macOS TUN writes
 
@@ -636,7 +636,7 @@ works against battery; do not enable it there by default.
 
 ### 4.4 macOS UDP backpressure and Apple fast datapath
 
-This is the one area where PeerLAN cannot get the Firezone result purely inside
+This is the one area where Autachi VPN cannot get the Firezone result purely inside
 its own code.
 
 **Problem.** iroh 1.5 uses unconnected UDP sockets (one per address family) for
@@ -673,7 +673,7 @@ at noq's own buffer, not at the kernel/interface.
    restore the backpressure signal. Do not claim this solves the problem.
 
 **Expected effect.** Published: Firezone 1.16→1.73 Gbit/s from connected
-sockets/backpressure and 1.73→2.63 from UDP batching, on macOS. PeerLAN's TUN
+sockets/backpressure and 1.73→2.63 from UDP batching, on macOS. Autachi VPN's TUN
 batching (4.1) is independent and should be done regardless; the UDP socket
 work is a dependency-level project with upstream maintenance cost.
 
@@ -689,7 +689,7 @@ each direction.
 
 - Batch the Swift side with `sendmsg_x`/`recvmsg_x` too. `msghdr_x` is not in
   a public header, so this needs a small C shim in the extension target (or a
-  Rust FFI helper in `peerlan-mobile` that the bridge calls with the packet
+  Rust FFI helper in `autachi-vpn-mobile` that the bridge calls with the packet
   array).
 - Or remove the socketpair: the provider could pass the core the extension's
   own utun fd (found by scanning descriptors for a utun control socket, as
@@ -743,7 +743,7 @@ forwarding, and an IOMMU map/unmap per segment.
 **Candidates.**
 
 - Host: IOMMU passthrough (`iommu.passthrough=1`) removes the per-segment
-  IOMMU mapping. This is a host setting, not a PeerLAN change.
+  IOMMU mapping. This is a host setting, not an Autachi VPN change.
 - noq: several flusher tasks per connection would parallelize the kernel path
   but reorder packets between them; worth measuring with the raised
   reordering thresholds (§2.4).
@@ -754,7 +754,7 @@ Rayfish exposes a
 `tcp-congestion bbr` setting that selects BBR for TCP connections over the mesh
 routes. This is not outer packet handling, but it is the largest loss-path lever
 for the flows inside the tunnel: in a later local test at 1% loss, switching
-only the inner TCP to BBR carried 84.8 Mbit/s where Cubic carried 3.1. PeerLAN
+only the inner TCP to BBR carried 84.8 Mbit/s where Cubic carried 3.1. Autachi VPN
 could offer the same as an opt-in scoped to the TUN routes, with a fallback to
 the system setting; never change the host-wide default silently.
 
@@ -814,7 +814,7 @@ The work has dependencies; this order keeps the tree shippable.
 
 ## 6. Benchmark and acceptance plan
 
-Do not rely on the Rayfish/Firezone numbers as PeerLAN targets; use them to
+Do not rely on the Rayfish/Firezone numbers as Autachi VPN targets; use them to
 choose what to implement, then measure on our own hardware.
 
 ### Topologies
@@ -845,8 +845,8 @@ measure loss-free sustained throughput, not peak goodput. A lost packet fails
 the batch instead of silently lowering the packet count.
 
 ```bash
-cargo bench -p peerlan --bench packet_path
-cargo bench -p peerlan --bench packet_path -- --quick
+cargo bench -p autachi-vpn --bench packet_path
+cargo bench -p autachi-vpn --bench packet_path -- --quick
 ```
 
 `offered_load` does not require delivery. It runs short unpaced bursts and a
@@ -855,7 +855,7 @@ trial builds a fresh node pair so a backlog from a lossy run cannot contaminate
 the next measurement.
 
 ```bash
-cargo bench -p peerlan --bench offered_load
+cargo bench -p autachi-vpn --bench offered_load
 ```
 
 `receiver_cpu` feeds packets directly into `process_data_packet` with no QUIC
@@ -870,9 +870,9 @@ channel send; the per-peer sender, fragmentation, and QUIC send are covered by
 `packet_path`.
 
 ```bash
-cargo bench -p peerlan --bench receiver_cpu
-cargo bench -p peerlan --bench sender_cpu
-cargo bench -p peerlan --bench receiver_cpu -- --quick
+cargo bench -p autachi-vpn --bench receiver_cpu
+cargo bench -p autachi-vpn --bench sender_cpu
+cargo bench -p autachi-vpn --bench receiver_cpu -- --quick
 ```
 
 `micro` isolates the pieces the optimization changes: tracked/untracked
@@ -881,14 +881,14 @@ lookups with one and ten ranges, and endpoint-map lookups with one and 1000
 entries.
 
 ```bash
-cargo bench -p peerlan --bench micro
+cargo bench -p autachi-vpn --bench micro
 ```
 
 For live outer-QUIC diagnostics, install the service with
-`sudo peerlan install --connection-stats` (or start the daemon with
-`PEERLAN_CONNECTION_STATS=1`). The flag adds
-`Environment=PEERLAN_CONNECTION_STATS=1` to the systemd unit, so the lines go
-to journald; read them with `journalctl -u peerlan -f | grep 'QUIC stats'`.
+`sudo autachi-vpn install --connection-stats` (or start the daemon with
+`AUTACHI_VPN_CONNECTION_STATS=1`). The flag adds
+`Environment=AUTACHI_VPN_CONNECTION_STATS=1` to the systemd unit, so the lines go
+to journald; read them with `journalctl -u autachi-vpn -f | grep 'QUIC stats'`.
 Every five seconds it logs each connection's 5-second deltas and current path
 state:
 
@@ -949,7 +949,7 @@ The same mode also makes the TUN tasks log every five seconds:
 - `send_fairness` is deprecated and does nothing in noq 1.5; ignore it.
 
 Defaults to be aware of: Cubic controller, 1 MiB datagram send buffer, 1200
-initial MTU, segmentation offload enabled, 30 s idle timeout (PeerLAN overrides
+initial MTU, segmentation offload enabled, 30 s idle timeout (Autachi VPN overrides
 to 15 s).
 
 ### `tun-rs` 2.8.x APIs
@@ -958,7 +958,7 @@ to 15 s).
 - `DeviceFramed<BytesCodec, _>` / `DeviceFramedRead` / `DeviceFramedWrite`:
   GSO/GRO-aware read/write, `set_read_buffer_size`.
 - `AsyncDevice::recv_multiple` / `send_multiple` (Linux) with `GROTable` and
-  `IDEAL_BATCH_SIZE`; PeerLAN uses the framed wrappers instead.
+  `IDEAL_BATCH_SIZE`; Autachi VPN uses the framed wrappers instead.
 - `AsyncDevice::recv` / `send` (all platforms; per-packet fallback).
 - On macOS/iOS, batched utun access is not exposed by `tun-rs`; use a duplicate
   fd plus `recvmsg_x`/`sendmsg_x` as in Rayfish's `src/tun/apple.rs`.
@@ -975,7 +975,7 @@ to 15 s).
   1280; 8 MiB-class receive buffer for bursts.
 
 Rayfish also raises the reliable stream and connection receive windows (8 MiB /
-32 MiB) for bulk transfers. PeerLAN's packet data plane uses datagrams, so this
+32 MiB) for bulk transfers. Autachi VPN's packet data plane uses datagrams, so this
 only matters for network sync or future file streams, not the hot path.
 
 ### Firezone XNU notes

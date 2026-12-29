@@ -1,8 +1,8 @@
-# PeerLAN networking details
+# Autachi VPN networking details
 
 ## IPv6 address allocation
 
-PeerLAN uses `0200::/8` for its overlay. The first byte is fixed; the remaining
+Autachi VPN uses `0200::/8` for its overlay. The first byte is fixed; the remaining
 120 bits come from the last 15 bytes of the 32-byte EndpointID.
 
 ```
@@ -35,7 +35,7 @@ queries to `200::53` (split DNS per platform, strict mode with
 
 The members (servers and clients) come from trusted snapshots, not from the config file.
 The daemon owns the firewall document under `state/firewall.yaml`; load it with
-`peerlan firewall load firewall.yaml` (or clear it with `--empty`). Entries only
+`autachi-vpn firewall load firewall.yaml` (or clear it with `--empty`). Entries only
 map permissions to ports:
 
 ```yaml
@@ -82,7 +82,7 @@ ports it may not use, because a closed port answers with RST.
 IPv6 extension headers are parsed before this decision, so TCP/UDP behind a
 Hop-by-Hop, Routing, Destination Options, Fragment, or Authentication header is
 checked against the same rules. If the IP packet is itself an IPv6 fragment
-(after PeerLAN reassembly), the first fragment carries the transport header and
+(after Autachi VPN reassembly), the first fragment carries the transport header and
 is checked normally; later fragments are admitted only while that first-fragment
 verdict is live (5 seconds). Packets the parser cannot classify are dropped.
 Only ICMPv6 is allowed without a port check; other non-TCP/UDP protocols are
@@ -91,10 +91,10 @@ denied because they can encapsulate traffic the port rules cannot inspect.
 ## Router role
 
 A router forwards packets for selected IPv6 ranges on behalf of members of
-selected networks. PeerLAN only moves the packets across the tunnel; the OS does
+selected networks. Autachi VPN only moves the packets across the tunnel; the OS does
 the actual forwarding/NAT.
 
-Router side (`state/routes.yaml`, loaded with `peerlan route load routes.yaml`):
+Router side (`state/routes.yaml`, loaded with `autachi-vpn route load routes.yaml`):
 
 ```yaml
 routed_networks:
@@ -118,7 +118,7 @@ Client side:
 
 ```yaml
 routes:
-  - router: "router.mymesh.peerlan"
+  - router: "router.mymesh.vpn"
     ranges:
       - "2001:db8::/32"
 ```
@@ -155,7 +155,7 @@ firewall:
 
 ## Connection management
 
-- ALPN: `peerlan/1` for packet data, `peerlan/network-sync/2` for snapshot
+- ALPN: `autachi-vpn/1` for packet data, `autachi-vpn/network-sync/2` for snapshot
   sync.
 - One QUIC connection per peer, pooled and reused for datagrams. The TUN
   reader/writer drain up to 64 packets per wakeup; the per-peer sender drains
@@ -210,14 +210,14 @@ firewall:
   opt in with `data_over_relay: true`.
 - Mesh addresses (`0200::/8`) are never advertised, accepted from lookups or
   preferred as paths (iroh-utils excludes `0200::/7`), so iroh connections,
-  PeerLAN's own included, never run through the tunnel. This includes the
+  Autachi VPN's own included, never run through the tunnel. This includes the
   addresses iroh sends to connected peers for hole punching
   (`Builder::local_addr_filter`): a peer would probe them through its own
   tunnel, which dials this node as if an app had sent traffic.
 
 `Path::is_selected` is iroh's transmit preference, not a reachability signal.
 It is chosen by iroh's endpoint-level path selector across all connections to
-an EndpointID and can be unset on a freshly accepted connection. PeerLAN's data
+an EndpointID and can be unset on a freshly accepted connection. Autachi VPN's data
 gate therefore evaluates the selected path when there is one, and otherwise
 allows any candidate path whose transport type the relay policy permits.
 
@@ -238,7 +238,7 @@ Inbound access is checked when the connection is accepted:
 Each network's nodes push snapshot summaries to each other and pull only
 snapshots that are newer than their own. Seeds and servers select
 up to three peers per network, clients one; each peer pair shares one
-connection over `peerlan/network-sync/2` for all its networks. See
+connection over `autachi-vpn/network-sync/2` for all its networks. See
 [Network sync](sync.md) for peer selection, the protocol and mobile behavior.
 
 ## Security properties

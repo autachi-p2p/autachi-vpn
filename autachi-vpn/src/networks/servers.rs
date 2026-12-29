@@ -397,8 +397,6 @@ pub(super) fn normalize_dns_name(name: &str, allow_wildcard: bool) -> Result<Str
 pub type ServersJws = SignedSnapshot<ServersPayload>;
 
 impl SnapshotPayload for ServersPayload {
-    /// The signed format calls this snapshot `dns`.
-    const TYP: &'static str = "peerlan-network-dns+jws";
     const FORMAT: u32 = SERVERS_FORMAT;
     const NAME: &'static str = "servers";
 

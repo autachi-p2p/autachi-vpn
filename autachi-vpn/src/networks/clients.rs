@@ -35,8 +35,6 @@ pub struct ClientsInput {
 pub type ClientsJws = SignedSnapshot<ClientsPayload>;
 
 impl SnapshotPayload for ClientsPayload {
-    /// The signed format calls this snapshot `members`.
-    const TYP: &'static str = "peerlan-network-members+jws";
     const FORMAT: u32 = CLIENTS_FORMAT;
     const NAME: &'static str = "clients";
 

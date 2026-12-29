@@ -434,11 +434,13 @@ pub fn validate_dns_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// There is no `typ`, because one key signs several kinds of documents, but each
+/// payload has a required field that the others reject. Older documents still
+/// have a `typ`, which is ignored.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct JwsHeader {
     pub(crate) alg: String,
     pub(crate) kid: String,
-    pub(crate) typ: String,
 }
 
 pub(crate) struct JwsParts {
@@ -492,10 +494,7 @@ pub(crate) fn sign_jws(header: &JwsHeader, payload: &[u8], key: &GrantSecretKey)
     Ok(format!("{signing_input}.{}", b64_encode(&signature)))
 }
 
-pub(crate) fn check_header(parts: &JwsParts, typ: &str, kid: Fingerprint) -> Result<()> {
-    if parts.header.typ != typ {
-        bail!("unexpected JWS type: {}", parts.header.typ);
-    }
+pub(crate) fn check_key_id(parts: &JwsParts, kid: Fingerprint) -> Result<()> {
     if parts.header.kid != kid.to_hex() {
         bail!("JWS key id does not match the payload key");
     }
@@ -547,7 +546,6 @@ impl RootGrant {
         let header = JwsHeader {
             alg: grant_key::ALG.into(),
             kid: kid.to_hex(),
-            typ: "peerlan-network-root+jws".into(),
         };
         let jws = sign_jws(&header, &serde_json::to_vec(&payload)?, root_key)?;
         Self::parse_and_verify(&jws)
@@ -562,7 +560,7 @@ impl RootGrant {
         }
         let public_key = payload.key.to_public_key()?;
         let kid = payload.key.thumbprint()?;
-        check_header(&parts, "peerlan-network-root+jws", kid)?;
+        check_key_id(&parts, kid)?;
         parts.verify_with(&public_key)?;
         let scope = DomainScope::new(&payload.domain)?;
         let not_before = payload.not_before.as_deref().map(parse_time).transpose()?;
@@ -731,7 +729,6 @@ impl SigningGrant {
         let header = JwsHeader {
             alg: grant_key::ALG.into(),
             kid: kid.to_hex(),
-            typ: "peerlan-network-signing+jws".into(),
         };
         let jws = sign_jws(&header, &serde_json::to_vec(&payload)?, root_key)?;
         Self::parse_and_verify(&jws, root)
@@ -748,7 +745,7 @@ impl SigningGrant {
         let root = RootGrant::parse_and_verify(&payload.root_grant)?;
         let public_key = payload.key.to_public_key()?;
         let kid = payload.key.thumbprint()?;
-        check_header(&parts, "peerlan-network-signing+jws", kid)?;
+        check_key_id(&parts, kid)?;
         parts.verify_with(&root.public_key)?;
 
         let policy = GrantPolicy {
@@ -1076,5 +1073,23 @@ mod tests {
         .unwrap();
         assert_eq!(signing.root.kid, root.kid);
         assert!(SigningGrant::parse_and_verify(&signing.jws, &root).is_ok());
+    }
+
+    /// Grants had a `typ` before; their signature covers it.
+    #[test]
+    fn grants_with_a_type_stay_valid() {
+        let root_key = GrantSecretKey::generate();
+        let root = RootGrant::generate("example.vpn", None, None, &root_key).unwrap();
+        let payload = root.jws.split('.').nth(1).unwrap();
+        let header = serde_json::json!({
+            "alg": grant_key::ALG,
+            "kid": root.kid.to_hex(),
+            "typ": "peerlan-network-root+jws",
+        });
+        let signed = format!("{}.{payload}", b64_encode(header.to_string().as_bytes()));
+        let signature = root_key.sign(signed.as_bytes()).unwrap();
+        let old =
+            RootGrant::parse_and_verify(&format!("{signed}.{}", b64_encode(&signature))).unwrap();
+        assert!(old.is_same(&root));
     }
 }

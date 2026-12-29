@@ -5,7 +5,7 @@
 //! JWS is self-contained up to the root trust anchor.
 
 use super::grant::{
-    JwsHeader, JwsParts, RootGrant, SigningGrant, check_header, format_time, parse_time, sign_jws,
+    JwsHeader, JwsParts, RootGrant, SigningGrant, check_key_id, format_time, parse_time, sign_jws,
 };
 use super::grant_key::{self, GrantSecretKey};
 use anyhow::{Context, Result, bail};
@@ -17,8 +17,6 @@ use time::OffsetDateTime;
 
 /// The content of one kind of signed snapshot.
 pub trait SnapshotPayload: Clone + Serialize + DeserializeOwned {
-    /// The JWS `typ` header.
-    const TYP: &'static str;
     const FORMAT: u32;
     /// Name used in error messages.
     const NAME: &'static str;
@@ -54,7 +52,6 @@ impl<P: SnapshotPayload> SignedSnapshot<P> {
         let header = JwsHeader {
             alg: grant_key::ALG.into(),
             kid: signing.kid.to_hex(),
-            typ: P::TYP.into(),
         };
         let jws = sign_jws(&header, &serde_json::to_vec(&payload)?, signing_key)?;
         Self::parse_embedded(&jws)
@@ -70,7 +67,7 @@ impl<P: SnapshotPayload> SignedSnapshot<P> {
             bail!("unsupported {} format {}", P::NAME, payload.format());
         }
         let signing = SigningGrant::parse_embedded(payload.signing())?;
-        check_header(&parts, P::TYP, signing.kid)?;
+        check_key_id(&parts, signing.kid)?;
         parts.verify_with(&signing.public_key)?;
         let version = parse_time(payload.version())?;
         let payload = payload.normalize(&signing)?;

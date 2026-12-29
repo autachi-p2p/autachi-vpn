@@ -599,7 +599,6 @@ async fn stored_and_sent_names_are_stable() {
             .decode(part.as_bytes())
             .unwrap()
     };
-    let header = |jws: &str| decode(jws.split('.').next().unwrap());
     let payload = |jws: &str| decode(jws.split('.').nth(1).unwrap());
     let versions = zone.read(|state| state.versions());
     let fetched = FetchedNetwork {
@@ -644,11 +643,33 @@ async fn stored_and_sent_names_are_stable() {
         let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
         assert!(!json[key].is_null(), "{case} should use the key {key}");
     }
-    for (jws, typ) in [
-        (&servers.jws, "peerlan-network-dns+jws"),
-        (&clients.jws, "peerlan-network-members+jws"),
-    ] {
-        let header: serde_json::Value = serde_json::from_slice(&header(jws)).unwrap();
-        assert_eq!(header["typ"], typ);
+}
+
+/// The JWS header doesn't tell the kind of a document, so its payload has to.
+#[tokio::test]
+async fn signed_documents_cannot_pass_as_another_kind() {
+    let now = OffsetDateTime::now_utc();
+    let node = Node::new();
+    let network = TestNetwork::new("a.example", &[node.id], now);
+    let (servers, clients) = (network.servers(now, &[]), network.clients(now, &[node.id]));
+    let documents = [
+        ("root grant", &servers.signing.root.jws),
+        ("signing grant", &servers.signing.jws),
+        ("servers", &servers.jws),
+        ("clients", &clients.jws),
+    ];
+    for (kind, jws) in documents {
+        let parsed = [
+            ("root grant", RootGrant::parse_and_verify(jws).err()),
+            ("signing grant", SigningGrant::parse_embedded(jws).err()),
+            ("servers", ServersJws::parse_embedded(jws).err()),
+            ("clients", ClientsJws::parse_embedded(jws).err()),
+        ];
+        for (parsed_as, error) in parsed {
+            // Rejected because of the payload, not e.g. because of its key.
+            let expected = (kind != parsed_as).then(|| format!("invalid {parsed_as} payload"));
+            let error = error.map(|e| e.to_string());
+            assert_eq!(error, expected, "{kind} parsed as {parsed_as}");
+        }
     }
 }

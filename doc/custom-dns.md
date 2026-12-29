@@ -35,6 +35,9 @@ using the post-quantum/traditional composite `ML-DSA-87-ES384` from
 draft-ietf-jose-pq-composite-sigs (Composite ML-DSA of RFC 10073,
 `COMPSIG-MLDSA87-ECDSA-P384-SHA512`):
 
+- The JWS header has only `alg` and `kid`. A `typ`, which older documents have, is
+  ignored: each kind of document has a required payload field that the others
+  reject, so one can't pass as another.
 - A JWK has `kty` `AKP`, `alg` `ML-DSA-87-ES384`, `pub` (ML-DSA-87 public key
   `||` uncompressed P-384 point, 2689 bytes) and, for private keys, `priv`
   (32-byte ML-DSA seed `||` RFC 5915 ECPrivateKey, 96 bytes).

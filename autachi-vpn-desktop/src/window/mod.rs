@@ -123,6 +123,8 @@ struct App {
     screen: Screen,
     /// The screen to show from the next frame on.
     next_screen: Option<Screen>,
+    /// Whether a file dialog is open. The window ignores input until it closes.
+    choosing_file: bool,
     /// What the running task does. Only one runs at a time.
     task: Option<&'static str>,
     notice: Option<Notice>,
@@ -172,6 +174,7 @@ impl App {
             autostart: autostart::is_enabled(),
             screen: Screen::Home,
             next_screen: None,
+            choosing_file: false,
             task: None,
             notice: None,
             join: None,
@@ -254,6 +257,30 @@ impl App {
                 match result {
                     Ok(value) => done(app, value),
                     Err(e) => app.show_error(format!("{e:#}")),
+                }
+            }));
+        });
+    }
+
+    /// Waits for the user to choose a file in `dialog`, then runs `done` unless
+    /// it's cancelled.
+    ///
+    /// Never use the blocking `rfd::FileDialog`: winit panics if macOS delivers
+    /// events while one of its event handlers is blocked, e.g. when the user
+    /// resizes the dialog.
+    fn choose_file(
+        &mut self,
+        dialog: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static,
+        done: impl FnOnce(&mut Self, PathBuf) + Send + 'static,
+    ) {
+        self.choosing_file = true;
+        let update = self.updater();
+        self.runtime.spawn(async move {
+            let file = dialog.await;
+            update(Box::new(move |app| {
+                app.choosing_file = false;
+                if let Some(file) = file {
+                    done(app, file.path().to_owned());
                 }
             }));
         });
@@ -401,6 +428,9 @@ impl App {
         self.dropped_files(&ctx);
         if let Some(screen) = self.next_screen.take() {
             self.screen = screen;
+        }
+        if self.choosing_file {
+            ui.disable();
         }
 
         egui::Panel::left("navigation")

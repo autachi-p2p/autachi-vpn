@@ -115,23 +115,24 @@ impl CreateForm {
             },
             None => None,
         };
-        let mut file = None;
-        if self.offline_root {
-            let name = format!("{}.root.json", self.config.domain.trim());
-            file = rfd::FileDialog::new().set_file_name(name).save_file();
-            if file.is_none() {
-                return;
-            }
-        }
-        let dir = app.config_dir.clone();
         let config = self.config.clone();
         let device = self.device.clone();
-        let storage = RootKeyStorage { file, password };
-        let task = async move { create(&dir, config, device, storage).await };
-        app.run(texts::creating_network(), task, |app, name| {
-            app.reload_networks();
-            network::load(app, name);
-        });
+        let start = move |app: &mut App, file| {
+            let dir = app.config_dir.clone();
+            let storage = RootKeyStorage { file, password };
+            let task = async move { create(&dir, config, device, storage).await };
+            app.run(texts::creating_network(), task, |app, name| {
+                app.reload_networks();
+                network::load(app, name);
+            });
+        };
+        if self.offline_root {
+            let name = format!("{}.root.json", self.config.domain.trim());
+            let dialog = rfd::AsyncFileDialog::new().set_file_name(name).save_file();
+            app.choose_file(dialog, |app, path| start(app, Some(path)));
+        } else {
+            start(app, None);
+        }
     }
 }
 

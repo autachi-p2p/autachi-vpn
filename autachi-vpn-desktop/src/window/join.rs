@@ -50,10 +50,8 @@ impl App {
             self.review_invite(&dialog.text);
         } else if choose_file {
             let files =
-                rfd::FileDialog::new().add_filter(texts::invite_file_type(), &["autachi-vpn"]);
-            if let Some(path) = files.pick_file() {
-                self.open_file(&path);
-            }
+                rfd::AsyncFileDialog::new().add_filter(texts::invite_file_type(), &["autachi-vpn"]);
+            self.choose_file(files.pick_file(), |app, path| app.open_file(&path));
         } else if !cancelled && !modal.should_close() {
             self.join = Some(dialog);
         }

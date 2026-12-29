@@ -224,10 +224,10 @@ impl NetworkPage {
             }
         });
         ui.separator();
-        if ui.button(texts::add_key_file()).clicked()
-            && let Some(path) = rfd::FileDialog::new().pick_file()
-        {
-            import_key(app, &self.zone, path);
+        if ui.button(texts::add_key_file()).clicked() {
+            let zone = self.zone.clone();
+            let dialog = rfd::AsyncFileDialog::new().pick_file();
+            app.choose_file(dialog, move |app, path| import_key(app, &zone, path));
         }
     }
 
@@ -368,16 +368,15 @@ fn full_state_nodes(config: &NetworkConfig) -> Vec<(String, String)> {
 }
 
 fn save_invite(app: &mut App, invite: String, network: &str) {
-    let files = rfd::FileDialog::new()
+    let files = rfd::AsyncFileDialog::new()
         .add_filter(texts::invite_file_type(), &["autachi-vpn"])
         .set_file_name(format!("{}.autachi-vpn", network.replace(['@', '.'], "-")));
-    let Some(path) = files.save_file() else {
-        return;
-    };
-    match std::fs::write(&path, invite) {
-        Ok(()) => app.show_message(texts::saved_file(path.display())),
-        Err(e) => app.show_error(format!("{}: {e}", texts::cant_write(path.display()))),
-    }
+    app.choose_file(files.save_file(), |app, path| {
+        match std::fs::write(&path, invite) {
+            Ok(()) => app.show_message(texts::saved_file(path.display())),
+            Err(e) => app.show_error(format!("{}: {e}", texts::cant_write(path.display()))),
+        }
+    });
 }
 
 fn copy_invite(app: &mut App, invite: String, _network: &str) {
@@ -429,9 +428,13 @@ fn key_store_request(root: &str, json: String) -> Result<ControlRequest> {
 
 fn export_key(app: &mut App, network: String, kind: &'static str) {
     let name = format!("{network}.{kind}.json");
-    let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() else {
-        return;
-    };
+    let files = rfd::AsyncFileDialog::new().set_file_name(name);
+    app.choose_file(files.save_file(), move |app, path| {
+        write_key(app, network, kind, path);
+    });
+}
+
+fn write_key(app: &mut App, network: String, kind: &'static str, path: PathBuf) {
     let dir = app.config_dir.clone();
     let task = async move {
         let request = ControlRequest::NetworkKeyExport { selector: network };

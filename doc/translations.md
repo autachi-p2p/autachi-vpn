@@ -1,9 +1,11 @@
 # Translations
 
-The desktop and mobile apps speak all 24 official languages of the EU. They use
-the language of your system, or English if there is no translation. On Android,
-iOS and macOS, the system settings can also choose another language only for
-PeerLAN.
+The desktop and mobile apps speak all 24 official languages of the EU and
+Bengali, Brazilian Portuguese, Chinese (Simplified and Traditional), Hindi,
+Indonesian, Japanese, Korean, Marathi, Russian, Tamil, Telugu, Thai, Turkish,
+Ukrainian and Vietnamese. They use the language of your system, or English if
+there is no translation. On Android, iOS and macOS, the system settings can also
+choose another language only for PeerLAN.
 
 The `peerlan` command, the log and the technical details of an error (e.g. "can't
 read network.yaml: line 3 …") are always in English.
@@ -43,5 +45,17 @@ wherever a system wants to know it:
 - macOS: `CFBundleLocalizations` in `installer/macos/Info.plist`
 - Linux: `Comment[xx]` in `installer/linux/com.ensody.peerlan.desktop`
 
-The desktop app brings its own font, Roboto. It has Latin, Greek and Cyrillic
-letters. A language with other letters, e.g. Arabic, needs another font.
+For a variant of a language, add the region, e.g. `values-pt-rBR` for Brazilian
+Portuguese. Some folders are only links, because Compose looks for the exact
+region or language code:
+
+- `values-zh-rHK` and `values-zh-rMO` → `values-zh-rTW`: Hong Kong and Macau also
+  use Traditional Chinese.
+- `values-in` → `values-id`: Android calls Indonesian `in`.
+
+The desktop app brings its own font, Roboto, with Latin, Greek and Cyrillic
+letters. For all others, e.g. Chinese or Hindi, it uses the fonts of the system.
+On Linux, a font for the language has to be installed.
+
+The desktop app can't show languages that are written from right to left, e.g.
+Arabic or Hebrew: egui doesn't support them yet.

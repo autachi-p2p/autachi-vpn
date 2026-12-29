@@ -14,12 +14,23 @@ static LANGUAGE: LazyLock<usize> = LazyLock::new(|| best_language(sys_locale::ge
 
 /// The first language that the user prefers and that exists, or else English.
 fn best_language(preferred: impl Iterator<Item = String>) -> usize {
-    let mut indexes = preferred.filter_map(|locale| {
-        // E.g. `de-AT`, or `de_AT.UTF-8` on Linux.
-        let language = locale.split(['-', '_', '.']).next()?.to_lowercase();
-        LANGUAGES.iter().position(|known| *known == language)
-    });
+    let mut indexes = preferred.filter_map(|locale| find_language(&locale));
     indexes.next().unwrap_or(0)
+}
+
+/// Finds `de` for `de-AT`, or for `de_AT.UTF-8` on Linux, and `pt-rBR` for `pt-BR`.
+fn find_language(locale: &str) -> Option<usize> {
+    let mut parts = locale.split(['-', '_', '.']);
+    let language = parts.next()?.to_lowercase();
+    // Chinese can also have a script, e.g. `zh-Hant-US`. Then the region doesn't
+    // tell which characters the user reads.
+    let regions = parts.take_while(|part| *part != "Hans");
+    let regions = regions.map(|part| if part == "Hant" { "TW" } else { part });
+    let mut names: Vec<_> = regions.map(|part| format!("{language}-r{part}")).collect();
+    names.push(language);
+    names
+        .iter()
+        .find_map(|name| LANGUAGES.iter().position(|known| known == name))
 }
 
 fn choose(translations: &[&'static str; LANGUAGES.len()]) -> &'static str {
@@ -41,10 +52,18 @@ mod tests {
 
     #[test]
     fn the_first_known_language_is_used() {
-        let cases: [(&[&str], &str); 5] = [
+        let cases: [(&[&str], &str); 13] = [
             (&["de-AT", "en-US"], "de"),
             (&["de_AT.UTF-8"], "de"),
-            (&["zh-Hans-CN", "fr-CA", "de"], "fr"),
+            (&["tlh", "fr-CA", "de"], "fr"),
+            (&["pt-BR"], "pt-rBR"),
+            (&["pt-PT"], "pt"),
+            (&["zh-Hans-CN"], "zh"),
+            (&["zh-Hans-HK"], "zh"),
+            (&["zh-Hant-US"], "zh-rTW"),
+            (&["zh-TW"], "zh-rTW"),
+            (&["zh_HK.UTF-8"], "zh-rHK"),
+            (&["id-ID"], "id"),
             (&["C"], "en"),
             (&[], "en"),
         ];

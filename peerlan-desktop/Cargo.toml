@@ -24,6 +24,7 @@ eframe = { version = "0.38", default-features = false, features = [
     "default_fonts",
     "experimental",
     "glow",
+    "system_fonts",
     "wayland",
     "x11",
 ] }
@@ -36,6 +37,7 @@ eframe = { version = "0.38", default-features = false, features = [
     "clipboard",
     "default_fonts",
     "experimental",
+    "system_fonts",
     "wgpu",
 ] }
 
@@ -49,6 +51,9 @@ objc2-app-kit = "0.3"
 objc2-foundation = { version = "0.3", features = ["objc2-core-services"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Finds the fonts of the system. Loaded when the app starts, so that it also runs
+# and builds without fontconfig.
+fontique = { version = "0.13", default-features = false, features = ["fontconfig-dlopen"] }
 ksni = "0.4"
 
 [dev-dependencies]

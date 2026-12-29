@@ -2,6 +2,10 @@ package com.ensody.peerlan
 
 import androidx.compose.ui.uikit.OnFocusBehavior
 import androidx.compose.ui.window.ComposeUIViewController
+import platform.Foundation.NSArgumentDomain
+import platform.Foundation.NSLocale
+import platform.Foundation.NSUserDefaults
+import platform.Foundation.preferredLanguages
 import platform.UIKit.UIViewController
 
 /**
@@ -11,6 +15,7 @@ import platform.UIKit.UIViewController
  * resolve it.  Called once by the app at startup.
  */
 public fun MainViewController(): UIViewController {
+    selectTraditionalChinese()
     VpnControllerProvider.register(IosVpnController)
     return ComposeUIViewController(
         // MainUi makes room for the keyboard itself (imePadding). By default,
@@ -19,4 +24,19 @@ public fun MainViewController(): UIViewController {
     ) {
         MainUi()
     }
+}
+
+/**
+ * Compose chooses the translation by language and region, so `zh-Hant-US` would
+ * get Simplified Chinese. Replaces it with `zh-Hant-TW` while the app runs.
+ */
+private fun selectTraditionalChinese() {
+    val language = NSLocale.preferredLanguages.firstOrNull() as? String
+    if (language?.startsWith("zh-Hant") != true) return
+    val defaults = NSUserDefaults.standardUserDefaults
+    val arguments = defaults.volatileDomainForName(NSArgumentDomain)
+    defaults.setVolatileDomain(
+        arguments + ("AppleLanguages" to listOf("zh-Hant-TW")),
+        forName = NSArgumentDomain,
+    )
 }

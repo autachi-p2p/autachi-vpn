@@ -140,16 +140,6 @@ internal object IosVpnController : VpnController {
         return withOptionalBridgeString(vpnBridge.vpn_bridge_node_id(dir)) { it } ?: ""
     }
 
-    override fun dnsEntries(): List<String> {
-        val dir = configDir() ?: return emptyList()
-        return withOptionalBridgeString(
-            vpnBridge.vpn_bridge_dns_entries(dir),
-        ) { it }
-            ?.split('\n')
-            ?.filter { it.isNotBlank() }
-            ?: emptyList()
-    }
-
     override suspend fun listNetworks(): List<NetworkInfo> {
         val response = if (isTunnelConnected()) {
             providerRequest(networkRequest("list"))
@@ -286,8 +276,7 @@ internal object IosVpnController : VpnController {
         }
     }
 
-    override suspend fun saveDocuments(documents: SettingsDocuments) = withContext(Dispatchers.Main) {
-        storeDocuments(documents)
+    override suspend fun restart() = withContext(Dispatchers.Main) {
         if (_isRunning.value || _isStarting.value) {
             // Restart the tunnel so the new config takes effect; the
             // extension loads it on each start.

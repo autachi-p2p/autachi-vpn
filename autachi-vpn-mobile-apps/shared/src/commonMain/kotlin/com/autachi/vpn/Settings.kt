@@ -51,16 +51,13 @@ public data class RelaySettings(public val port: String, public val networks: Ne
 @Serializable
 public data class RouterEntry(public val router: String, public val ranges: List<String>)
 
-/** The YAML documents that the core saves and starts with. */
+/** The YAML documents that older versions of the app saved in the preferences. */
 @Serializable
 public data class SettingsDocuments(
-    public val endpoint: String = "",
-    public val firewall: String = "",
-    public val routes: String = "",
-) {
-    /** One document with all settings.  They have no keys in common. */
-    public val yaml: String get() = endpoint + firewall + routes
-}
+    public val endpoint: String,
+    public val firewall: String,
+    public val routes: String,
+)
 
 /** The settings are invalid, with a message suitable for the UI. */
 public class SettingsException(message: String) : Exception(message)
@@ -109,15 +106,15 @@ private sealed interface SettingsRequest {
 
     @Serializable
     @SerialName("save")
-    data class Save(val documents: SettingsDocuments) : SettingsRequest
+    data class Save(val settings: Settings) : SettingsRequest
 
     @Serializable
-    @SerialName("read")
-    data class Read(val documents: SettingsDocuments) : SettingsRequest
+    @SerialName("import")
+    data class Import(val documents: SettingsDocuments) : SettingsRequest
 
     @Serializable
-    @SerialName("write")
-    data class Write(val settings: Settings) : SettingsRequest
+    @SerialName("toYaml")
+    data class ToYaml(val settings: Settings) : SettingsRequest
 
     @Serializable
     @SerialName("replace")
@@ -131,7 +128,8 @@ private sealed interface SettingsRequest {
 @Serializable
 private data class SettingsResponse(
     val settings: Settings? = null,
-    val documents: SettingsDocuments? = null,
+    val problem: String? = null,
+    val yaml: String? = null,
     val relayKey: String? = null,
     val error: String? = null,
 )
@@ -140,32 +138,44 @@ private val settingsJson = Json { encodeDefaults = true }
 
 /** Gives access to the core's settings, which it saves encrypted. */
 public interface SettingsCore {
-    /** Lets the core read, check, load or save settings, see [readSettings]. */
+    /** Lets the core read, check, load or save settings, see [loadSettings]. */
     public suspend fun settingsRequest(request: String): String
 }
 
-/** The saved settings. With an empty document, the core's defaults apply. */
-public suspend fun SettingsCore.loadDocuments(): SettingsDocuments =
-    request(SettingsRequest.Load).documents ?: SettingsDocuments()
+/** If the saved settings are invalid, [settings] are the defaults and [problem] tells why. */
+internal class LoadedSettings(val settings: Settings, val problem: SettingsException?)
 
-/** Only saves the settings, unlike [VpnController.saveDocuments]. */
-public suspend fun SettingsCore.storeDocuments(documents: SettingsDocuments) {
-    request(SettingsRequest.Save(documents))
+internal suspend fun SettingsCore.loadSettings(): LoadedSettings {
+    val response = request(SettingsRequest.Load)
+    return LoadedSettings(
+        settings = checkNotNull(response.settings),
+        problem = response.problem?.let(::settingsException),
+    )
 }
+
+/** Checks and saves the settings. The tunnel uses them from its next start. */
+internal suspend fun SettingsCore.saveSettings(settings: Settings) {
+    request(SettingsRequest.Save(settings))
+}
+
+/** Takes over the settings of an older version, unless there are newer ones. */
+public suspend fun SettingsCore.importSettings(documents: SettingsDocuments) {
+    request(SettingsRequest.Import(documents))
+}
+
+/** Checks the settings and returns them as one YAML document. */
+internal suspend fun SettingsCore.settingsToYaml(settings: Settings): String =
+    checkNotNull(request(SettingsRequest.ToYaml(settings)).yaml)
+
+private fun settingsException(message: String) =
+    SettingsException(message.replaceFirstChar(Char::uppercase))
 
 private suspend fun SettingsCore.request(request: SettingsRequest): SettingsResponse {
     val text = settingsRequest(settingsJson.encodeToString(request))
     val response = settingsJson.decodeFromString<SettingsResponse>(text)
-    response.error?.let { throw SettingsException(it.replaceFirstChar(Char::uppercase)) }
+    response.error?.let { throw settingsException(it) }
     return response
 }
-
-internal suspend fun SettingsCore.readSettings(documents: SettingsDocuments): Settings =
-    checkNotNull(request(SettingsRequest.Read(documents)).settings)
-
-/** Checks the settings, too. */
-internal suspend fun SettingsCore.writeSettings(settings: Settings): SettingsDocuments =
-    checkNotNull(request(SettingsRequest.Write(settings)).documents)
 
 /** The settings with the parts replaced that [yaml] contains. */
 internal suspend fun SettingsCore.replaceSettings(settings: Settings, yaml: String): Settings =

@@ -34,7 +34,7 @@ internal fun prepareStorage() {
                 .setResourceValue(true, forKey = NSURLIsExcludedFromBackupKey, error = it)
         }
         plainDocuments(APP_GROUP)?.let { documents ->
-            runBlocking { IosVpnController.storeDocuments(documents) }
+            runBlocking { IosVpnController.importSettings(documents) }
             removePlainDocuments()
         }
     } catch (e: StorageException) {

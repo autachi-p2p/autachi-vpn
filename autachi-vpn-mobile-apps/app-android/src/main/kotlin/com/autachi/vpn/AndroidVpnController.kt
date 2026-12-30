@@ -48,13 +48,6 @@ object AndroidVpnController : VpnController {
         return runCatching { VpnRunnerHolder.get(context).nodeId() }.getOrDefault("")
     }
 
-    override fun dnsEntries(): List<String> {
-        val context = appContext ?: return emptyList()
-        return runCatching { VpnRunnerHolder.get(context).dnsEntries() }
-            .onFailure { reportError(it.message ?: it.toString()) }
-            .getOrDefault(emptyList())
-    }
-
     override suspend fun listNetworks(): List<NetworkInfo> {
         val context = appContext ?: return emptyList()
         return VpnRunnerHolder.get(context).listNetworks()
@@ -169,9 +162,8 @@ object AndroidVpnController : VpnController {
         return VpnRunnerHolder.get(context).settingsRequest(request)
     }
 
-    override suspend fun saveDocuments(documents: SettingsDocuments) {
+    override suspend fun restart() {
         val context = appContext ?: return
-        storeDocuments(documents)
         if (_isRunning.value) {
             // Restart the tunnel so the new config takes effect. Both intents
             // run on the service's single-thread executor, so the teardown

@@ -16,10 +16,10 @@ import uniffi.autachi_vpn_mobile.VpnException
 class VpnRunnerImpl(configDir: String, storageKey: ByteArray) : VpnRunner {
     private val node: Node = Node(configDir, storageKey)
 
-    override suspend fun start(documents: SettingsDocuments, tunFd: Int) {
+    override suspend fun start(tunFd: Int) {
         withContext(dispatchers.io) {
             try {
-                node.start(documents.endpoint, documents.firewall, documents.routes, tunFd)
+                node.start(tunFd)
             } catch (e: VpnException) {
                 throw VpnStartException(e.message ?: e.toString())
             }
@@ -70,12 +70,13 @@ class VpnRunnerImpl(configDir: String, storageKey: ByteArray) : VpnRunner {
 
     override fun nodeIpv6(): String = node.nodeIpv6()
 
-    override fun tunMtu(endpointConfigYaml: String): Int = node.tunMtu(endpointConfigYaml).toInt()
-
-    override fun routedRanges(routesYaml: String): List<RoutedRange> =
-        node.routedRanges(routesYaml).map { it.toCommon() }
-
-    override fun dnsEntries(): List<String> = node.dnsEntries()
+    override fun tunnelSettings(): TunnelSettings = node.tunnelSettings().let {
+        TunnelSettings(
+            mtu = it.mtu.toInt(),
+            hasDnsUpstreams = it.hasDnsUpstreams,
+            routedRanges = it.routedRanges.map { range -> range.toCommon() },
+        )
+    }
 
     override suspend fun settingsRequest(request: String): String =
         withContext(dispatchers.io) { node.settingsRequest(request) }
@@ -180,7 +181,7 @@ object VpnRunnerHolder {
     private fun create(context: Context): VpnRunner {
         val runner = VpnRunnerImpl(context.filesDir.path, StorageKey.loadOrCreate(context))
         VpnPrefs.plainDocuments(context)?.let { documents ->
-            runBlocking { runner.storeDocuments(documents) }
+            runBlocking { runner.importSettings(documents) }
             VpnPrefs.removePlainDocuments(context)
         }
         return runner

@@ -258,6 +258,16 @@ pub struct RoutedRange {
     pub prefix_length: u8,
 }
 
+/// See [`Node::tunnel_settings`].
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TunnelSettings {
+    pub mtu: u16,
+    /// Whether the core resolves all DNS names itself.
+    pub has_dns_upstreams: bool,
+    /// The accepted router ranges.
+    pub routed_ranges: Vec<RoutedRange>,
+}
+
 /// Receives live connection stats changes.  The core pushes an update on
 /// every change while the listener is set, so the app doesn't need to poll.
 #[uniffi::export(callback_interface)]
@@ -364,25 +374,19 @@ impl Node {
     /// `VpnService.Builder.establish()` after `detachFd()`, so the fd is
     /// owned by the Rust side from here on) and run it in the background.
     ///
-    /// Starts the tunnel. The three YAML documents are independent: endpoint
-    /// configuration, firewall rules and routing policy. The UI treats them as
-    /// opaque text and restarts the tunnel when any of them changes.
-    pub fn start(
-        &self,
-        endpoint_config_yaml: String,
-        firewall_yaml: String,
-        routes_yaml: String,
-        tun_fd: i32,
-    ) -> Result<(), VpnError> {
+    /// Starts the tunnel with the saved settings. The app has to restart it when
+    /// they change.
+    pub fn start(&self, tun_fd: i32) -> Result<(), VpnError> {
         // Fast path: already running (a running node holds the only valid TUN
         // fd; a second start would need a fresh one).
         if self.is_running() {
             return Err(VpnError::AlreadyStarted);
         }
 
-        let endpoint = parse_endpoint_config(&endpoint_config_yaml).bad_config()?;
-        let firewall = parse_firewall_config(&firewall_yaml).bad_config()?;
-        let routes = parse_routes_config(&routes_yaml).bad_config()?;
+        let documents = settings::load_documents(&self.config_dir).storage()?;
+        let endpoint = parse_endpoint_config(&documents.endpoint).bad_config()?;
+        let firewall = parse_firewall_config(&documents.firewall).bad_config()?;
+        let routes = parse_routes_config(&documents.routes).bad_config()?;
         let runtime = RuntimeConfig {
             endpoint: endpoint.value,
             policy: PolicyConfig {
@@ -390,8 +394,8 @@ impl Node {
                 routing: routes.value,
             },
             documents: PolicyDocuments {
-                firewall: firewall_yaml,
-                routes: routes_yaml,
+                firewall: documents.firewall,
+                routes: documents.routes,
             },
             policy_state_dir: None,
         };
@@ -675,46 +679,41 @@ impl Node {
         }
     }
 
-    /// The accepted router ranges from the routing document — the routes the
-    /// VPN must add so the kernel hands packets for those ranges to Autachi VPN
-    /// (which forwards them to the router peer).
-    pub fn routed_ranges(&self, routes_yaml: String) -> Result<Vec<RoutedRange>, VpnError> {
-        let routes = parse_routes_config(&routes_yaml).bad_config()?;
-        Ok(routes
-            .value
-            .routes
-            .iter()
-            .flat_map(|route| {
-                route.ranges.iter().map(|r| RoutedRange {
-                    address: r.prefix.to_string(),
-                    prefix_length: r.prefix_len,
+    /// What the platform needs from the saved settings to create the VPN
+    /// interface.
+    pub fn tunnel_settings(&self) -> Result<TunnelSettings, VpnError> {
+        let documents = settings::load_documents(&self.config_dir).storage()?;
+        let endpoint = parse_endpoint_config(&documents.endpoint).bad_config()?;
+        let routes = parse_routes_config(&documents.routes).bad_config()?;
+        let ranges = routes.value.routes.iter().flat_map(|route| &*route.ranges);
+        Ok(TunnelSettings {
+            mtu: endpoint.value.mtu,
+            has_dns_upstreams: !endpoint.value.dns_upstreams.is_empty(),
+            routed_ranges: ranges
+                .map(|range| RoutedRange {
+                    address: range.prefix.to_string(),
+                    prefix_length: range.prefix_len,
                 })
-            })
-            .collect())
+                .collect(),
+        })
     }
 
-    /// The TUN MTU the platform VPN interface must use: the endpoint config's
-    /// `mtu`, or the default when the document does not parse (`start` then
-    /// fails anyway).
-    pub fn tun_mtu(&self, endpoint_config_yaml: String) -> u16 {
-        parse_endpoint_config(&endpoint_config_yaml)
-            .map_or(autachi_vpn::DEFAULT_TUN_MTU, |config| config.value.mtu)
+    /// Takes over the settings that an older version of the app saved elsewhere,
+    /// unless there are newer ones.
+    pub fn import_settings(&self, documents: Documents) -> Result<(), VpnError> {
+        settings::import_documents(&self.config_dir, &documents).storage()
     }
 
-    /// The settings that the app saved, or none if it never did.
-    pub fn stored_documents(&self) -> Result<Option<Documents>, VpnError> {
-        settings::load_documents(&self.config_dir).storage()
-    }
-
-    /// Reads, checks and saves the settings documents for the app's forms, see
-    /// the settings module.
+    /// Loads, checks and saves the settings for the app's forms, see the settings
+    /// module.
     pub fn settings_request(&self, request: String) -> String {
         settings::respond(&self.config_dir, &request)
     }
 
     /// The trusted root domains currently served by this node.
     pub fn dns_entries(&self) -> Result<Vec<String>, VpnError> {
-        compute_dns_entries(&self.config_dir)
+        let dns = autachi_vpn::networks::Networks::load(&self.config_dir).start_failed()?;
+        Ok(dns.domains())
     }
 
     /// Whether a node task is currently running (and has not exited on its
@@ -739,12 +738,6 @@ fn open_storage(config_dir: &Path, key: Option<Vec<u8>>) -> anyhow::Result<()> {
         None => anyhow::bail!("there is no storage key"),
     };
     autachi_vpn::storage::open(config_dir, key)
-}
-
-/// The trusted root domains currently served by this node.
-fn compute_dns_entries(config_dir: &Path) -> Result<Vec<String>, VpnError> {
-    let dns = autachi_vpn::networks::Networks::load(config_dir).start_failed()?;
-    Ok(dns.domains())
 }
 
 /// Initialize the tracing subscriber once per process.  `RUST_LOG` wins,
@@ -799,6 +792,13 @@ mod tests {
         Node::new(path, Some(vec![7; 32])).unwrap()
     }
 
+    fn documents(endpoint: &str) -> Documents {
+        Documents {
+            endpoint: endpoint.into(),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn everything_in_the_state_dir_is_encrypted() {
         let dir = TempDir::new().unwrap();
@@ -810,18 +810,16 @@ mod tests {
 
         let node = node_in(&dir);
         assert_eq!(node.node_id(), key.public().to_z32());
-        assert_eq!(node.stored_documents().unwrap(), None);
-        let documents = Documents {
-            endpoint: "mtu: 1300".into(),
-            ..Default::default()
-        };
-        let save = serde_json::json!({ "op": "save", "documents": documents });
-        node.settings_request(save.to_string());
+        let mtu = |node: &Node| node.tunnel_settings().unwrap().mtu;
+        assert_eq!(mtu(&node), autachi_vpn::DEFAULT_TUN_MTU);
+        node.import_settings(documents("mtu: 1300")).unwrap();
+        // Only the first import counts.
+        node.import_settings(documents("mtu: 1400")).unwrap();
         node.settings_request(r#"{"op":"relayKey"}"#.into());
 
         let node = node_in(&dir);
         assert_eq!(node.node_id(), key.public().to_z32());
-        assert_eq!(node.stored_documents().unwrap(), Some(documents));
+        assert_eq!(mtu(&node), 1300);
         for name in ["secret.key", "relay.key", "settings.json"] {
             let contents = std::fs::read(state.join(name)).unwrap();
             assert!(contents.starts_with(b"autachi-encrypted-1\n"), "{name}");
@@ -857,8 +855,16 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let node = node_in(&dir);
         // Invalid YAML surfaces as BadConfig, before any TUN/network work.
-        let result = node.start("dns: [not a bool".into(), String::new(), String::new(), -1);
-        assert!(matches!(result, Err(VpnError::BadConfig(_))));
+        node.import_settings(documents("dns: [not a bool")).unwrap();
+        assert!(matches!(node.start(-1), Err(VpnError::BadConfig(_))));
+        assert!(matches!(
+            node.tunnel_settings(),
+            Err(VpnError::BadConfig(_))
+        ));
+        // The forms show the defaults, so that the user can repair it.
+        let loaded = node.settings_request(r#"{"op":"load"}"#.into());
+        let loaded: serde_json::Value = serde_json::from_str(&loaded).unwrap();
+        assert!(loaded["settings"].is_object() && loaded["problem"].is_string());
     }
 
     #[test]

@@ -13,7 +13,6 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.VpnService
-import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.util.Log
@@ -121,12 +120,12 @@ class VpnTunnelService : VpnService() {
         VpnPrefs.setEnabled(applicationContext, true)
 
         val runner: VpnRunner
-        val documents: SettingsDocuments
+        val settings: TunnelSettings
         try {
             runner = VpnRunnerHolder.get(applicationContext)
-            documents = runBlocking { runner.loadDocuments() }
+            settings = runner.tunnelSettings()
         } catch (t: Throwable) {
-            Log.e(TAG, "could not open the saved data", t)
+            Log.e(TAG, "could not load the saved data", t)
             handleBringUpFailure(t.message ?: t.toString())
             return
         }
@@ -135,14 +134,6 @@ class VpnTunnelService : VpnService() {
         // identity could not be read, so the tunnel still establishes.
         val nodeV6 = runner.nodeIpv6().ifBlank { "0200::1" }
 
-        // The accepted router ranges: the OS must hand packets for these to
-        // the tunnel so the core can forward them to the router peer.  A
-        // config that fails to parse cannot start the node anyway, so a
-        // failure here just leaves the routes out.
-        val routedRanges = runCatching {
-            runner.routedRanges(documents.routes)
-        }.getOrDefault(emptyList())
-
         // When the config declares DoH/DoT upstream servers, the core resolves
         // every query itself (strict-mode DNS): no loopback proxy is launched
         // and none is pointed at the resolver.  Otherwise the resolver is
@@ -150,10 +141,7 @@ class VpnTunnelService : VpnService() {
         // DNS, so foreign lookups keep working while the VPN is up; the
         // loopback proxy forwards through the platform resolver, so Private
         // DNS (DoT/DoH) is honored.
-        val hasConfigDnsUpstreams = documents.endpoint
-            .lineSequence()
-            .any { it.trimStart().startsWith("dns_upstreams:") }
-        if (hasConfigDnsUpstreams) {
+        if (settings.hasDnsUpstreams) {
             Log.i(TAG, "config declares DNS upstreams; skipping loopback DNS proxy")
         } else {
             try {
@@ -166,9 +154,9 @@ class VpnTunnelService : VpnService() {
             }
         }
 
-        val includeIpv6Fallback = needsIpv6Fallback(routedRanges)
+        val includeIpv6Fallback = needsIpv6Fallback(settings.routedRanges)
         val pfd = try {
-            establishTunnel(nodeV6, runner.tunMtu(documents.endpoint), routedRanges, includeIpv6Fallback)
+            establishTunnel(nodeV6, settings, includeIpv6Fallback)
         } catch (t: Throwable) {
             Log.e(TAG, "VpnService.Builder chain or establish() threw", t)
             null
@@ -185,7 +173,7 @@ class VpnTunnelService : VpnService() {
         // fd, so tunnel?.close() on stop is a harmless no-op.
         try {
             runBlocking {
-                runner.start(documents, pfd.detachFd())
+                runner.start(pfd.detachFd())
             }
             Log.i(TAG, "VpnRunner.start succeeded")
             AndroidVpnController.setRunning(true)
@@ -223,8 +211,7 @@ class VpnTunnelService : VpnService() {
     /** Builds (and establishes) the VPN interface with the current route set. */
     private fun establishTunnel(
         nodeV6: String,
-        mtu: Int,
-        routedRanges: List<RoutedRange>,
+        settings: TunnelSettings,
         includeIpv6Fallback: Boolean,
     ): ParcelFileDescriptor? {
         val builder = Builder()
@@ -237,8 +224,8 @@ class VpnTunnelService : VpnService() {
             // unreachable 0.0.0.0/0 to the VPN). Allow the IPv4 family so it
             // falls through to the underlying network instead.
             .allowFamily(android.system.OsConstants.AF_INET)
-            .setMtu(mtu)
-        for (range in routedRanges) {
+            .setMtu(settings.mtu)
+        for (range in settings.routedRanges) {
             builder.addRoute(range.address, range.prefixLength)
         }
         if (includeIpv6Fallback) {
@@ -288,16 +275,13 @@ class VpnTunnelService : VpnService() {
     private fun refreshIpv6FallbackRoute(runner: VpnRunner) {
         // A queued network callback can run after the tunnel was stopped.
         if (tunnel == null) return
-        val documents = runBlocking { runner.loadDocuments() }
-        val routedRanges = runCatching {
-            runner.routedRanges(documents.routes)
-        }.getOrDefault(emptyList())
-        val needed = needsIpv6Fallback(routedRanges)
+        val settings = runner.tunnelSettings()
+        val needed = needsIpv6Fallback(settings.routedRanges)
         if (needed == ipv6FallbackRouteActive) return
 
         val nodeV6 = runner.nodeIpv6().ifBlank { "0200::1" }
         val pfd = try {
-            establishTunnel(nodeV6, runner.tunMtu(documents.endpoint), routedRanges, needed)
+            establishTunnel(nodeV6, settings, needed)
         } catch (t: Throwable) {
             Log.e(TAG, "could not re-establish the VPN for the IPv6 route change", t)
             null

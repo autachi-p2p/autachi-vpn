@@ -1,5 +1,5 @@
-//! The settings as the forms of the mobile apps edit them. The apps store the
-//! same YAML documents that the desktop daemon uses, but only this module reads
+//! The settings as the forms of the mobile apps edit them. They're saved as the
+//! same YAML documents that the desktop daemon uses, but only the core reads
 //! and writes them, so the apps don't need to know YAML.
 
 use anyhow::{Context, Result, ensure};
@@ -65,7 +65,7 @@ struct Route {
     ranges: Vec<String>,
 }
 
-/// The three YAML documents that the apps store.
+/// The three YAML documents that are saved.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct Documents {
     pub endpoint: String,
@@ -77,33 +77,40 @@ fn documents_file(config_dir: &Path) -> PathBuf {
     autachi_vpn::config::state_dir(config_dir).join("settings.json")
 }
 
-/// The saved documents, or none if the app never saved any.
-pub fn load_documents(config_dir: &Path) -> Result<Option<Documents>> {
-    let json = read_optional(&documents_file(config_dir))?;
-    let documents = json.map(|json| serde_json::from_str(&json)).transpose();
-    documents.context("failed to parse the saved settings")
+/// The saved documents. The defaults apply if the app never saved any.
+pub fn load_documents(config_dir: &Path) -> Result<Documents> {
+    match read_optional(&documents_file(config_dir))? {
+        Some(json) => serde_json::from_str(&json).context("failed to parse the saved settings"),
+        None => Ok(Documents::default()),
+    }
+}
+
+fn save_documents(config_dir: &Path, documents: &Documents) -> Result<()> {
+    write_private(&documents_file(config_dir), serde_json::to_vec(documents)?)
+}
+
+/// Takes over the settings that an older version of the app saved elsewhere,
+/// unless there are newer ones.
+pub fn import_documents(config_dir: &Path, documents: &Documents) -> Result<()> {
+    if documents_file(config_dir).try_exists()? {
+        return Ok(());
+    }
+    save_documents(config_dir, documents)
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Request {
-    /// The saved documents.
+    /// The saved settings. If they're invalid, it's the defaults and the `problem`.
     Load,
-    Save {
-        documents: Documents,
-    },
-    Read {
-        documents: Documents,
-    },
     /// Checks the settings, too.
-    Write {
-        settings: Settings,
-    },
+    Save { settings: Settings },
+    /// See [`import_documents`].
+    Import { documents: Documents },
+    /// The checked settings as one YAML document.
+    ToYaml { settings: Settings },
     /// Takes over the parts of the settings that `yaml` contains.
-    Replace {
-        settings: Settings,
-        yaml: String,
-    },
+    Replace { settings: Settings, yaml: String },
     /// The public key of this device's hidden relay.
     RelayKey,
 }
@@ -117,14 +124,22 @@ pub fn respond(config_dir: &Path, request: &str) -> String {
 
 fn answer(config_dir: &Path, request: &str) -> Result<Value> {
     Ok(match serde_json::from_str(request)? {
-        Request::Load => json!({ "documents": load_documents(config_dir)? }),
-        Request::Save { documents } => {
-            let json = serde_json::to_vec(&documents)?;
-            write_private(&documents_file(config_dir), json)?;
+        Request::Load => match Settings::read(&load_documents(config_dir)?) {
+            Ok(settings) => json!({ "settings": settings }),
+            Err(problem) => json!({
+                "settings": Settings::read(&Documents::default())?,
+                "problem": format!("{problem:#}"),
+            }),
+        },
+        Request::Save { settings } => {
+            save_documents(config_dir, &settings.write()?)?;
             json!({})
         }
-        Request::Read { documents } => json!({ "settings": Settings::read(&documents)? }),
-        Request::Write { settings } => json!({ "documents": settings.write()? }),
+        Request::Import { documents } => {
+            import_documents(config_dir, &documents)?;
+            json!({})
+        }
+        Request::ToYaml { settings } => json!({ "yaml": settings.write()?.yaml() }),
         Request::Replace { settings, yaml } => {
             json!({ "settings": settings.replaced_by(&yaml)? })
         }
@@ -134,6 +149,13 @@ fn answer(config_dir: &Path, request: &str) -> Result<Value> {
             json!({ "relayKey": key.public().to_base64() })
         }
     })
+}
+
+impl Documents {
+    /// One document with all settings. They have no keys in common.
+    fn yaml(&self) -> String {
+        format!("{}{}{}", self.endpoint, self.firewall, self.routes)
+    }
 }
 
 impl Settings {
@@ -360,13 +382,7 @@ mod tests {
             let documents = settings.clone().write().unwrap();
             assert_eq!(Settings::read(&documents).unwrap(), settings, "{name}");
             // What the apps copy to the clipboard.
-            let Documents {
-                endpoint,
-                firewall,
-                routes,
-            } = documents;
-            let copied = format!("{endpoint}{firewall}{routes}");
-            let pasted = full().replaced_by(&copied).unwrap();
+            let pasted = full().replaced_by(&documents.yaml()).unwrap();
             assert_eq!(pasted, settings, "{name} copied");
         }
     }

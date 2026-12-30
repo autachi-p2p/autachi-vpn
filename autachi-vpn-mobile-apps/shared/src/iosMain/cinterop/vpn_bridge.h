@@ -13,9 +13,6 @@
 // The node's z32 EndpointID, or NULL when the identity cannot be read.
 const char *vpn_bridge_node_id(const char *config_dir);
 
-// One DNS domain per line for the given config, or NULL on failure.
-const char *vpn_bridge_dns_entries(const char *config_dir);
-
 // All joined networks as JSON, or an error envelope.
 const char *vpn_bridge_dns_list(const char *config_dir);
 

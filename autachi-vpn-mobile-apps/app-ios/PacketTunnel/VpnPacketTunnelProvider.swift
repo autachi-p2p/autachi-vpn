@@ -17,8 +17,6 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
     private let logger = Logger(subsystem: "com.autachi.vpn", category: "PacketTunnel")
     private var bridge: PacketFlowBridge?
     private var node: Node?
-    /// The settings that the node was started with.
-    private var documents = Documents(endpoint: "", firewall: "", routes: "")
     /// Reports network changes and wakeups to the core (iroh can't reliably
     /// detect them inside the tunnel extension); cancelled in `stopNode`.
     private var pathMonitor: NWPathMonitor?
@@ -39,29 +37,19 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
         // Derives the identity (and the tunnel address) from the App Group
         // config dir shared with the app; owns the tokio runtime from here on.
         let node: Node
-        let documents: Documents
+        let settings: NEPacketTunnelNetworkSettings
         do {
             node = try Node(configDir: configDir.path, storageKey: nil)
-            documents = try node.storedDocuments() ?? documentsOfOlderVersion()
+            try importSettingsOfOlderVersion(node)
+            settings = try tunnelNetworkSettings(node)
         } catch {
-            logger.error("could not open the saved data: \(error.localizedDescription)")
+            logger.error("could not load the saved data: \(error.localizedDescription)")
             completionHandler(error)
             return
         }
         self.node = node
-        self.documents = documents
-        let matchDomains = (try? node.dnsEntries()) ?? []
 
-        setTunnelNetworkSettings(
-            tunnelNetworkSettings(
-                nodeIpv6: node.nodeIpv6(),
-                mtu: node.tunMtu(endpointConfigYaml: documents.endpoint),
-                fullDnsProxy: documents.endpoint.split(separator: "\n").contains {
-                    $0.trimmingCharacters(in: .whitespaces).hasPrefix("dns_upstreams:")
-                },
-                matchDomains: matchDomains
-            )
-        ) { [weak self] error in
+        setTunnelNetworkSettings(settings) { [weak self] error in
             guard let self = self else {
                 completionHandler(VpnTunnelError.cancelled)
                 return
@@ -73,7 +61,6 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
             }
             self.startNode(
                 node: node,
-                documents: documents,
                 completionHandler: completionHandler
             )
         }
@@ -81,7 +68,6 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
 
     private func startNode(
         node: Node,
-        documents: Documents,
         completionHandler: @escaping (Error?) -> Void
     ) {
         guard let bridge = PacketFlowBridge(packetFlow: packetFlow) else {
@@ -95,12 +81,7 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
         do {
             // Ownership of the fd transfers to the core; it closes it on stop,
             // which unblocks the pump.
-            try node.start(
-                endpointConfigYaml: documents.endpoint,
-                firewallYaml: documents.firewall,
-                routesYaml: documents.routes,
-                tunFd: bridge.tunFd
-            )
+            try node.start(tunFd: bridge.tunFd)
             logger.info("node started")
 
             // iroh can't detect network changes inside the tunnel extension by
@@ -167,17 +148,13 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
     /// removal only takes effect after the settings are replaced.
     private func refreshDnsSettings() {
         guard let node = node else { return }
-        let endpointConfig = documents.endpoint
-        let matchDomains = (try? node.dnsEntries()) ?? []
-        let fullDnsProxy = endpointConfig.split(separator: "\n").contains {
-            $0.trimmingCharacters(in: .whitespaces).hasPrefix("dns_upstreams:")
+        let settings: NEPacketTunnelNetworkSettings
+        do {
+            settings = try tunnelNetworkSettings(node)
+        } catch {
+            logger.error("could not load the settings: \(error.localizedDescription)")
+            return
         }
-        let settings = tunnelNetworkSettings(
-            nodeIpv6: node.nodeIpv6(),
-            mtu: node.tunMtu(endpointConfigYaml: endpointConfig),
-            fullDnsProxy: fullDnsProxy,
-            matchDomains: matchDomains
-        )
         setTunnelNetworkSettings(settings) { [weak self] error in
             if let error = error {
                 self?.logger.error(
@@ -189,16 +166,13 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    private func tunnelNetworkSettings(
-        nodeIpv6: String,
-        mtu: UInt16,
-        fullDnsProxy: Bool,
-        matchDomains: [String]
-    ) -> NEPacketTunnelNetworkSettings {
+    private func tunnelNetworkSettings(_ node: Node) throws -> NEPacketTunnelNetworkSettings {
+        let saved = try node.tunnelSettings()
+        let matchDomains = (try? node.dnsEntries()) ?? []
         // Autachi VPN has no single remote endpoint, but iOS rejects the settings
         // unless this is an IP address.
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
-        settings.mtu = NSNumber(value: mtu)
+        settings.mtu = NSNumber(value: saved.mtu)
 
         // Route only Autachi VPN's 0200::/8 plus the accepted router ranges into the
         // tunnel; the rest of the traffic keeps using the underlying network,
@@ -206,23 +180,20 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
         // the tunnel itself.  The accepted ranges are added as routes too, so
         // the kernel hands packets for them to autachi-vpn (which forwards them to
         // the router peer).
-        let ipv6 = NEIPv6Settings(addresses: [nodeIpv6], networkPrefixLengths: [128])
+        let ipv6 = NEIPv6Settings(addresses: [node.nodeIpv6()], networkPrefixLengths: [128])
         var v6Routes = [
             NEIPv6Route(destinationAddress: "0200::", networkPrefixLength: 8),
             // The Wi-Fi can announce routes that are more specific than the /8
             // and redirect DNS queries, but nothing beats a /128.
             NEIPv6Route(destinationAddress: "0200::53", networkPrefixLength: 128),
         ]
-        if let node = node,
-           let routedRanges = try? node.routedRanges(routesYaml: documents.routes) {
-            for range in routedRanges {
-                v6Routes.append(
-                    NEIPv6Route(
-                        destinationAddress: range.address,
-                        networkPrefixLength: NSNumber(value: Int(range.prefixLength))
-                    )
+        for range in saved.routedRanges {
+            v6Routes.append(
+                NEIPv6Route(
+                    destinationAddress: range.address,
+                    networkPrefixLength: NSNumber(value: Int(range.prefixLength))
                 )
-            }
+            )
         }
         ipv6.includedRoutes = v6Routes
         settings.ipv6Settings = ipv6
@@ -233,7 +204,7 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
         // VPN is catch-all). When the config declares DoH/DoT upstream servers
         // the core resolves everything itself, so the magic resolver becomes a
         // full forwarding proxy for all queries (strict-mode DNS).
-        if fullDnsProxy {
+        if saved.hasDnsUpstreams {
             // The empty string matches every domain, so all queries go to the
             // tunnel resolver; the core forwards those outside trusted roots to
             // the configured DoH/DoT upstreams.
@@ -384,13 +355,16 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     /// Older versions of the app passed the settings in the VPN configuration.
-    /// iOS can start the tunnel after an update before the app saves them.
-    private func documentsOfOlderVersion() -> Documents {
+    /// iOS can start the tunnel after an update before the app moves them.
+    private func importSettingsOfOlderVersion(_ node: Node) throws {
         let config = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
-        return Documents(
-            endpoint: config?["endpoint_config"] as? String ?? "",
-            firewall: config?["firewall"] as? String ?? "",
-            routes: config?["routes"] as? String ?? ""
+        guard let endpoint = config?["endpoint_config"] as? String else { return }
+        try node.importSettings(
+            documents: Documents(
+                endpoint: endpoint,
+                firewall: config?["firewall"] as? String ?? "",
+                routes: config?["routes"] as? String ?? ""
+            )
         )
     }
 

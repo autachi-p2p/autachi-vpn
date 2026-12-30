@@ -18,6 +18,15 @@ public data class RoutedRange(
     public val prefixLength: Int,
 )
 
+/** What the platform needs from the saved settings to create the VPN interface. */
+public data class TunnelSettings(
+    public val mtu: Int,
+    /** Whether the core resolves all DNS names itself. */
+    public val hasDnsUpstreams: Boolean,
+    /** The accepted router ranges. */
+    public val routedRanges: List<RoutedRange>,
+)
+
 /**
  * Controls the platform's Autachi VPN core (Rust).
  *
@@ -30,13 +39,13 @@ public data class RoutedRange(
  */
 public interface VpnRunner : SettingsCore {
     /**
-     * Build the node around the given TUN fd and run it in the background.
+     * Build the node around the given TUN fd and run it with the saved settings.
      *
      * @param tunFd the OS-created tunnel descriptor, detached and owned by the
      *   core from here on.
-     * @throws VpnStartException when a document is invalid or startup fails.
+     * @throws VpnStartException when the settings are invalid or startup fails.
      */
-    public suspend fun start(documents: SettingsDocuments, tunFd: Int)
+    public suspend fun start(tunFd: Int)
 
     /**
      * Stop the node: the tunnel fd is closed and relay sessions are shut
@@ -97,18 +106,8 @@ public interface VpnRunner : SettingsCore {
     /** This node's derived `0200::/8` IPv6 address (the VPN must bind it). */
     public fun nodeIpv6(): String
 
-    /** The MTU the VPN interface must use for [endpointConfigYaml]. */
-    public fun tunMtu(endpointConfigYaml: String): Int
-
-    /**
-     * The accepted router ranges from `routesYaml` — the routes the VPN must
-     * add so the kernel hands packets for those ranges to autachi-vpn.  Throws
-     * [VpnStartException] when the document is invalid.
-     */
-    public fun routedRanges(routesYaml: String): List<RoutedRange>
-
-    /** The trusted root domains currently served by this node. */
-    public fun dnsEntries(): List<String>
+    /** Throws when the saved settings are invalid. */
+    public fun tunnelSettings(): TunnelSettings
 
     /** All joined networks. */
     public suspend fun listNetworks(): List<NetworkInfo>

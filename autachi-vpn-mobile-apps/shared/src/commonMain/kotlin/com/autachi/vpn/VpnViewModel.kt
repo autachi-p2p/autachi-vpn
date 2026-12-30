@@ -10,7 +10,6 @@ import com.autachi.vpn.resources.settings_copied
 import com.autachi.vpn.resources.settings_pasted
 import com.autachi.vpn.resources.settings_saved
 import com.ensody.reactivestate.derived
-import com.ensody.reactivestate.dispatchers
 import com.ensody.reactivestate.get
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -126,17 +125,12 @@ public class VpnViewModel(
     private suspend fun loadSettings() {
         // If this fails, the forms stay empty, so that saving can't replace
         // settings that exist but couldn't be loaded.
-        val documents = service.loadDocuments()
-        try {
-            val settings = service.readSettings(documents)
-            savedSettings.value = settings
-            _settings.value = settings
-            _loadError.value = null
-        } catch (e: SettingsException) {
-            // Saving replaces the broken settings with the defaults.
-            _settings.value = service.readSettings(SettingsDocuments())
-            throw e
-        }
+        val loaded = service.loadSettings()
+        // Saving replaces broken settings with the defaults.
+        _settings.value = loaded.settings
+        loaded.problem?.let { throw it }
+        savedSettings.value = loaded.settings
+        _loadError.value = null
     }
 
     /** The user edited the forms. */
@@ -148,7 +142,8 @@ public class VpnViewModel(
     public fun saveSettings() {
         val settings = _settings.value ?: return
         launch {
-            service.saveDocuments(service.writeSettings(settings))
+            service.saveSettings(settings)
+            service.restart()
             loadSettings()
             _message.value = getString(Res.string.settings_saved)
         }
@@ -172,7 +167,7 @@ public class VpnViewModel(
     public fun copySettings(copy: (String) -> Unit) {
         val settings = _settings.value ?: return
         launch {
-            copy(service.writeSettings(settings).yaml)
+            copy(service.settingsToYaml(settings))
             _message.value = getString(Res.string.settings_copied)
         }
     }

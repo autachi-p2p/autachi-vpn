@@ -57,9 +57,6 @@ public interface VpnController : SettingsCore {
     /** This node's stable z32 EndpointID. */
     public fun nodeId(): String
 
-    /** The trusted root domains currently served by this node. */
-    public fun dnsEntries(): List<String>
-
     /** All joined networks. */
     public suspend fun listNetworks(): List<NetworkInfo>
 
@@ -102,8 +99,8 @@ public interface VpnController : SettingsCore {
     /** Tear the tunnel down. */
     public suspend fun stop()
 
-    /** Persist the settings; restarts the tunnel when it is running or starting. */
-    public suspend fun saveDocuments(documents: SettingsDocuments)
+    /** Restart the tunnel if it is running or starting, so that it uses the saved settings. */
+    public suspend fun restart()
 }
 
 /**

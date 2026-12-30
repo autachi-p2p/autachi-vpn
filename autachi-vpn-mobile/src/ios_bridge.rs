@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::{Arc, Mutex};
 
-use crate::{IntoVpnError, Node, VpnError, compute_dns_entries, open_storage};
+use crate::{IntoVpnError, Node, VpnError, open_storage};
 use autachi_vpn::keys::FileKeyStore;
 use serde_json::json;
 
@@ -86,23 +86,6 @@ pub extern "C" fn vpn_bridge_node_id(config_dir: *const c_char) -> *mut c_char {
     match node_id(&PathBuf::from(dir)) {
         Some(id) => into_buffer(&id),
         None => null_mut(),
-    }
-}
-
-/// One trusted DNS domain per line, or null on failure. Valid until the next
-/// bridge call.
-#[unsafe(no_mangle)]
-pub extern "C" fn vpn_bridge_dns_entries(config_dir: *const c_char) -> *mut c_char {
-    let Some(dir) = cstr_to_string(config_dir) else {
-        return null_mut();
-    };
-    let dir = PathBuf::from(dir);
-    let entries = open_storage(&dir, None)
-        .storage()
-        .and_then(|()| compute_dns_entries(&dir));
-    match entries {
-        Ok(entries) => into_buffer(&entries.join("\n")),
-        Err(_) => null_mut(),
     }
 }
 

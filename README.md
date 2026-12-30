@@ -1,7 +1,7 @@
 # Autachi VPN
 
 **Autachi VPN** creates a peer-to-peer IPv6 VPN with a stateful firewall and
-virtual networks for access-rights management. Connect to other computers as if they were on your local LAN.
+virtual networks for access-rights management.
 
 ## Features
 
@@ -10,13 +10,13 @@ virtual networks for access-rights management. Connect to other computers as if 
   between peers. Relays by default only help with hole-punching. Relay forwarding of
   application data is opt-in per custom relay set and is never used for the default n0 relays.
 - **Decentralized** — care was taken to not depend on third-party services as much as possible and to allow easily self-hostable alternatives.
-  Only an Iroh relay must exist.
-  You can use the n0 provided default relay or self-host your own.
-  Autachi VPN can even serve a [hidden relay](doc/hidden-relay.md), which only responds to your network's members and is invisible to everyone else.
+  Only an iroh relay must exist.
+  You can use the n0 provided default relay or self-host your own (a hidden relay is embedded in the desktop apps - see next point).
   Apart from that, the management of servers and clients is decentralized and synchronized directly between the peers.
   Updates can be triggered from any seed or server.
   There is no central coordinator and everything is designed to be redundant.
   Note: Within your LAN, mDNS is used, so discovery and state update works even without Internet access (though limited to your LAN of course).
+- **Hidden relays** — Autachi VPN can serve a [hidden relay](doc/hidden-relay.md), which only responds to your network's members (port scanners can't see it).
 - **Minimal power consumption** — the mobile app only opens connections on demand, closes them after 90 seconds without traffic and stays completely offline otherwise, except when it serves a network as a server.
   Even the Iroh relay connection is closed, so there is no battery drain in the background.
 - **Virtual networks** — the VPN is split into virtual networks.

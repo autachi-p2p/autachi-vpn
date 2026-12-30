@@ -36,8 +36,8 @@ FROM alpine:latest
 
 LABEL org.opencontainers.image.title="autachi-vpn" \
       org.opencontainers.image.description="Peer-to-peer VPN based on Iroh" \
-      org.opencontainers.image.url="https://github.com/caprimaru/autachi-vpn" \
-      org.opencontainers.image.source="https://github.com/caprimaru/autachi-vpn" \
+      org.opencontainers.image.url="https://github.com/autachi-p2p/autachi-vpn" \
+      org.opencontainers.image.source="https://github.com/autachi-p2p/autachi-vpn" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 # ca-certificates is not strictly required (TLS uses embedded WebPKI roots);

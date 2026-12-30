@@ -2,14 +2,15 @@
 # Prints the Homebrew cask that installs the packages of Autachi VPN on macOS and
 # Linux.
 #
-#   scripts/homebrew-cask.sh PACKAGE_DIR [BASE_URL]
+#   scripts/homebrew-cask.sh PACKAGE_DIR [BASE_URL] [VERSION]
 #
 # PACKAGE_DIR contains the output of build-macos.sh and build-linux-desktop.sh.
 # The cask supports only the platforms whose package is there. It loads the
-# packages from BASE_URL, by default directly from PACKAGE_DIR.
+# packages from BASE_URL, by default directly from PACKAGE_DIR. VERSION is by
+# default the version of this checkout.
 #
-# For a release, upload the packages to BASE_URL and put the output into
-# Casks/autachi-vpn.rb of a tap, i.e. a Git repository named homebrew-SOMETHING.
+# publish-autachi-vpn-brew.sh in the parent folder uses this to publish the cask
+# of the latest release.
 #
 # macOS gets the .pkg, because the service runs as root: Homebrew's own folders
 # belong to a user, who could then replace the program and get root access. On
@@ -19,14 +20,15 @@ set -eu
 packages=$(cd "$1" && pwd)
 base_url=${2:-file://$packages}
 cd "$(dirname "$0")/.."
-version=$(scripts/version.sh)
+version=${3:-$(scripts/version.sh)}
 
 # source_of PACKAGE INDENT: where the cask gets it, or nothing if there is none.
+# The address refers to the version of the cask, as `brew audit` demands.
 source_of() {
   [ -f "$packages/$1" ] || return 0
   echo "$2sha256 \"$(shasum -a 256 "$packages/$1" | cut -d ' ' -f 1)\""
   echo
-  echo "$2url \"$base_url/$1\""
+  echo "$2url \"$(echo "$base_url/$1" | sed "s/$(echo "$version" | sed 's/\./\\./g')/#{version}/g")\""
 }
 
 macos=$(source_of "autachi-vpn-$version.pkg" "    ")
@@ -48,9 +50,7 @@ if [ -n "$macos" ]; then
   on_macos do
 $macos
 
-    depends_on macos: :big_sur
-
-    pkg "autachi-vpn-$version.pkg"
+    pkg "autachi-vpn-#{version}.pkg"
 
     # The networks and keys in /Library/Application Support/autachi-vpn stay.
     uninstall launchctl: "com.autachi.vpn",
@@ -121,6 +121,6 @@ cat <<'EOF'
 
   name "Autachi VPN"
   desc "Peer-to-peer VPN"
-  homepage "https://github.com/caprimaru/autachi-vpn"
+  homepage "https://github.com/autachi-p2p/autachi-vpn"
 end
 EOF

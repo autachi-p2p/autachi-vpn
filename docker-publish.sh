@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Build the Autachi VPN image for linux/amd64 and linux/arm64 and push it to
-# ghcr.io/caprimaru/autachi-vpn.
+# ghcr.io/autachi-p2p/autachi-vpn.
 #
 # Log in beforehand (user or CI): podman login ghcr.io
 #
@@ -11,7 +11,7 @@ set -euo pipefail
 
 cd -- "$(dirname -- "$0")"
 
-IMAGE="ghcr.io/caprimaru/autachi-vpn"
+IMAGE="ghcr.io/autachi-p2p/autachi-vpn"
 PLATFORMS="linux/amd64,linux/arm64"
 MANIFEST="localhost/autachi-vpn:publish"
 

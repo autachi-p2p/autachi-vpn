@@ -93,16 +93,17 @@ scripts describe the variables for signing.
 
 ### Homebrew
 
-`scripts/homebrew-cask.sh PACKAGE_DIR` prints a Homebrew cask for macOS and Linux
-that installs the packages above. Homebrew only installs casks from a tap, which
-can be a folder on your machine:
+The cask for macOS and Linux is in the tap
+[autachi-p2p/homebrew-tap](https://github.com/autachi-p2p/homebrew-tap). Homebrew
+only installs casks from a tap that you trust:
 
 ```bash
-tap=$(brew --repository autachi/local)
-mkdir -p "$tap/Casks"
-scripts/homebrew-cask.sh ../dist > "$tap/Casks/autachi-vpn.rb"
-brew install --cask autachi/local/autachi-vpn
+brew tap autachi-p2p/tap
+brew trust --cask autachi-p2p/tap/autachi-vpn
+brew install --cask autachi-p2p/tap/autachi-vpn
 ```
+
+`brew upgrade` installs new versions.
 
 - **macOS** — the cask runs the `.pkg`, so Homebrew asks for your password.
   `brew uninstall` also removes the service.
@@ -115,32 +116,19 @@ Your configuration, networks and keys stay in both cases.
 
 #### Publish a release
 
-You need a public web server (or GitHub releases) for the packages and a public
-Git repository for the cask, here `homebrew-tap` of the GitHub user `YOURNAME`.
-
 1. Raise the version in `Cargo.toml` and build the packages. Never replace the
    packages of a published version: the checksums in the cask wouldn't match
    anymore, and `brew upgrade` only looks at the version.
-2. Upload the `.pkg` and both `.tar.gz` files.
-3. Create the cask with their address, commit it and push it:
-
-   ```bash
-   scripts/homebrew-cask.sh ../dist https://downloads.example.com/autachi-vpn/0.1.0 \
-     > ../homebrew-tap/Casks/autachi-vpn.rb
-   ```
-
-Users install it with the following command and get new versions with
-`brew upgrade`:
-
-```bash
-brew install --cask YOURNAME/tap/autachi-vpn
-```
-
-If the repository isn't on GitHub, they first need
-`brew tap YOURNAME/tap https://git.example.com/homebrew-tap.git`.
+2. Create a [GitHub release](https://github.com/autachi-p2p/autachi-vpn/releases)
+   with the tag `v-VERSION`, e.g. `v-0.1.0`, and upload the `.pkg`, both `.tar.gz`
+   files and the `.msi`.
+3. Run `publish-autachi-vpn-brew.sh` in the parent folder. It creates the cask for
+   the latest release with `scripts/homebrew-cask.sh`, commits it to the checkout
+   of the tap in `../homebrew-tap` and pushes it. It ignores drafts and
+   pre-releases.
 
 The cask contains the checksums of the packages, so someone who breaks into the
-web server can't give users other programs. Someone who can push to the
+release can't give users other programs. Someone who can push to the
 repository of the cask can. Sign the `.pkg` for a public release, see
 `scripts/build-macos.sh`.
 

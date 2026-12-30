@@ -27,6 +27,14 @@ impl ServiceState {
         matches!(self, Self::Available(DaemonStatus { node: None }))
     }
 
+    /// This device's EndpointID, if the VPN runs.
+    pub fn endpoint_id(&self) -> Option<String> {
+        match self {
+            Self::Available(DaemonStatus { node: Some(node) }) => Some(node.endpoint_id.to_z32()),
+            _ => None,
+        }
+    }
+
     /// One line for the tray menu and the window.
     pub fn summary(&self) -> String {
         match self {
@@ -34,7 +42,7 @@ impl ServiceState {
             Self::Unavailable(_) => texts::service_unavailable().into(),
             Self::Available(DaemonStatus { node: None }) => texts::paused().into(),
             Self::Available(DaemonStatus { node: Some(node) }) => match node.connected {
-                0 => texts::running_idle().into(),
+                0 => texts::connected_peers(texts::none()),
                 peers => texts::connected_peers(peers),
             },
         }

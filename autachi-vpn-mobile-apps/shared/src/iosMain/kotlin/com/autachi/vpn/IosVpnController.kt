@@ -5,6 +5,7 @@ import com.autachi.vpn.resources.start_to_refresh
 import com.autachi.vpn.resources.vpn_failed
 import com.autachi.vpn.resources.vpn_no_answer
 import com.autachi.vpn.resources.vpn_not_saved
+import com.ensody.reactivestate.stateOnDemand
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.cinterop.ByteVar
@@ -17,12 +18,15 @@ import kotlinx.cinterop.value
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -61,6 +65,9 @@ private const val SERVER_ADDRESS = "Autachi VPN"
  * every seed (up to 10s each), so this is deliberately generous.
  */
 private const val IMPORT_TIMEOUT_MILLIS = 120_000L
+
+/** How often the overview asks the extension for the connection stats. */
+private const val STATS_INTERVAL_MILLIS = 2_000L
 
 /** The dir in the App Group's container where the node identity + peers cache live. */
 internal fun vpnConfigDir(appGroup: String): String? =
@@ -154,6 +161,11 @@ internal object IosVpnController : VpnController {
         bridgeRequest { dir -> vpnBridge.vpn_bridge_dns_inspect_invite(dir, invite) }
             .inviteInfo()
 
+    // Only reads, too.
+    override suspend fun exportInvite(root: String): String =
+        bridgeRequest { dir -> vpnBridge.vpn_bridge_dns_export_invite(dir, root) }
+            .exportedInvite()
+
     override suspend fun importInvite(invite: String): NetworkInfo {
         val response = if (isTunnelConnected()) {
             providerRequest(networkRequest("import", invite = invite))
@@ -226,10 +238,25 @@ internal object IosVpnController : VpnController {
     override val privateDns: StateFlow<PrivateDnsInfo> =
         MutableStateFlow(PrivateDnsInfo(PrivateDnsMode.Off, null))
 
-    // The core runs in the tunnel extension process, which the app cannot
-    // query for live stats (no IPC yet), so the UI shows zeros.
-    override val connectionStats: StateFlow<ConnectionStats> =
-        MutableStateFlow(ConnectionStats(active = 0, dialing = 0))
+    // The core runs in the tunnel extension, which can't push changes to the app.
+    override val connectionStats: StateFlow<ConnectionStats> = flow {
+        while (true) {
+            emit(readConnectionStats())
+            delay(STATS_INTERVAL_MILLIS)
+        }
+    }.stateOnDemand { ConnectionStats(active = 0, dialing = 0) }
+
+    private suspend fun readConnectionStats(): ConnectionStats {
+        val stats = try {
+            if (isTunnelConnected()) providerRequest(networkRequest("stats")).stats else null
+        } catch (e: TimeoutCancellationException) {
+            null
+        } catch (e: VpnNetworkException) {
+            // The tunnel just stopped.
+            null
+        }
+        return stats ?: ConnectionStats(active = 0, dialing = 0)
+    }
 
     override suspend fun start() = withContext(Dispatchers.Main) {
         try {

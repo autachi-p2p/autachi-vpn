@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonClassDiscriminator
+import kotlinx.serialization.json.JsonElement
 import kotlin.random.Random
 
 /**
@@ -14,42 +15,18 @@ import kotlin.random.Random
  */
 @Serializable
 public data class Settings(
-    public val firewall: List<FirewallRule>,
     public val dnsServers: List<String>,
     public val baseResolvers: List<String>,
     public val mdns: Boolean,
     public val mtu: String,
-    public val forwardedPort: PortForward?,
-    public val relay: RelaySettings?,
     public val relayProxyPort: String?,
-    public val routerFor: NetworkChoice,
-    public val routes: List<RouterEntry>,
+    // A phone rarely serves others, so these have no forms, only the YAML.
+    public val firewall: JsonElement,
+    public val forwardedPort: JsonElement,
+    public val relay: JsonElement,
+    public val routerFor: JsonElement,
+    public val routes: JsonElement,
 )
-
-@Serializable
-public data class FirewallRule(
-    /** E.g. `443/tcp` (see [PortSpec]) or only `all`. */
-    public val ports: List<String>,
-    public val networks: NetworkChoice,
-)
-
-/** All or some of the joined networks. */
-@Serializable
-public data class NetworkChoice(
-    public val all: Boolean,
-    /** The names or root IDs of the chosen networks if it isn't [all]. */
-    public val names: List<String> = emptyList(),
-)
-
-/** A port that the Internet router forwards to this device. */
-@Serializable
-public data class PortForward(public val external: String, public val internal: String)
-
-@Serializable
-public data class RelaySettings(public val port: String, public val networks: NetworkChoice)
-
-@Serializable
-public data class RouterEntry(public val router: String, public val ranges: List<String>)
 
 /** The YAML documents that older versions of the app saved in the preferences. */
 @Serializable
@@ -61,34 +38,6 @@ public data class SettingsDocuments(
 
 /** The settings are invalid, with a message suitable for the UI. */
 public class SettingsException(message: String) : Exception(message)
-
-/** The parts of a firewall port such as `8000-9000/tcp/localhost_v4`. */
-internal data class PortSpec(val port: String, val protocol: PortProtocol, val target: PortTarget) {
-    override fun toString(): String = port.trim() + protocol.suffix + target.suffix
-
-    companion object {
-        fun parse(spec: String): PortSpec {
-            val target = PortTarget.entries.last { spec.endsWith(it.suffix) }
-            val rest = spec.removeSuffix(target.suffix)
-            val protocol = PortProtocol.entries.last { rest.endsWith(it.suffix) }
-            return PortSpec(rest.removeSuffix(protocol.suffix), protocol, target)
-        }
-    }
-}
-
-// The entry without a suffix has to be the first one in both.
-
-internal enum class PortProtocol(val suffix: String) {
-    Both(""),
-    Tcp("/tcp"),
-    Udp("/udp"),
-}
-
-internal enum class PortTarget(val suffix: String) {
-    Normal(""),
-    LocalhostV4("/localhost_v4"),
-    LocalhostV6("/localhost_v6"),
-}
 
 /**
  * A port outside of the ranges for well-known and outgoing connections.  Ports
@@ -119,10 +68,6 @@ private sealed interface SettingsRequest {
     @Serializable
     @SerialName("replace")
     data class Replace(val settings: Settings, val yaml: String) : SettingsRequest
-
-    @Serializable
-    @SerialName("relayKey")
-    data object RelayKey : SettingsRequest
 }
 
 @Serializable
@@ -130,7 +75,6 @@ private data class SettingsResponse(
     val settings: Settings? = null,
     val problem: String? = null,
     val yaml: String? = null,
-    val relayKey: String? = null,
     val error: String? = null,
 )
 
@@ -180,7 +124,3 @@ private suspend fun SettingsCore.request(request: SettingsRequest): SettingsResp
 /** The settings with the parts replaced that [yaml] contains. */
 internal suspend fun SettingsCore.replaceSettings(settings: Settings, yaml: String): Settings =
     checkNotNull(request(SettingsRequest.Replace(settings, yaml)).settings)
-
-/** The public key of this device's hidden relay. */
-internal suspend fun SettingsCore.relayKey(): String =
-    checkNotNull(request(SettingsRequest.RelayKey).relayKey)

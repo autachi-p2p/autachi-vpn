@@ -1,6 +1,7 @@
 //! The window for managing Autachi VPN, a separate process of the tray icon.
 
 mod create;
+mod device;
 mod home;
 mod join;
 mod material;
@@ -19,6 +20,7 @@ use anyhow::Result;
 use autachi_vpn::control::{ControlRequest, request_data};
 use autachi_vpn::networks::ZoneInfo;
 use eframe::egui::{self, Ui, ViewportCommand};
+use settings::Part;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::{ChildStdin, Command, Stdio};
@@ -118,6 +120,8 @@ struct App {
     updates: mpsc::Receiver<Update>,
     service: ServiceState,
     networks: Vec<ZoneInfo>,
+    /// The settings of the daemon, if it runs and the user may change them.
+    documents: Option<settings::Documents>,
     /// Whether the tray icon starts at login.
     autostart: bool,
     screen: Screen,
@@ -128,7 +132,8 @@ struct App {
     /// What the running task does. Only one runs at a time.
     task: Option<&'static str>,
     notice: Option<Notice>,
-    join: Option<join::JoinDialog>,
+    /// Whether the dialog for joining a network is open.
+    is_joining: bool,
     question: Option<Question>,
     password: Option<password::PasswordDialog>,
     #[cfg(target_os = "macos")]
@@ -171,13 +176,14 @@ impl App {
             updates,
             service: ServiceState::Unknown,
             networks: Vec::new(),
+            documents: None,
             autostart: autostart::is_enabled(),
             screen: Screen::Home,
             next_screen: None,
             choosing_file: false,
             task: None,
             notice: None,
-            join: None,
+            is_joining: false,
             question: None,
             password: None,
             #[cfg(target_os = "macos")]
@@ -189,7 +195,7 @@ impl App {
             service::watch(&dir, |state| {
                 update(Box::new(|app| {
                     app.service = state;
-                    app.reload_networks();
+                    app.reload();
                 }));
             })
             .await;
@@ -287,20 +293,38 @@ impl App {
     }
 
     /// Not a [`Self::run`] task: happens without the user asking for it.
-    fn reload_networks(&mut self) {
+    fn reload(&mut self) {
         if !self.service.is_running() {
             self.networks.clear();
+            self.documents = None;
             return;
         }
         let dir = self.config_dir.clone();
         let update = self.updater();
         self.runtime.spawn(async move {
             // An error means that the daemon just stopped, which the service
-            // state shows.
+            // state shows, or that the user may not see the settings.
             let networks = request_data::<Vec<ZoneInfo>>(&dir, ControlRequest::List).await;
-            if let Ok(networks) = networks {
-                update(Box::new(|app| app.networks = networks));
-            }
+            let documents = settings::Documents::load(&dir).await;
+            update(Box::new(|app| {
+                if let Ok(networks) = networks {
+                    app.networks = networks;
+                }
+                app.documents = documents.ok();
+            }));
+        });
+    }
+
+    /// Runs `go`, which leaves the page. Asks first if changes would get lost.
+    fn leave(&mut self, has_changes: bool, go: impl FnOnce(&mut Self) + Send + 'static) {
+        if !has_changes {
+            return go(self);
+        }
+        self.question = Some(Question {
+            title: texts::discard_title().into(),
+            text: texts::discard_text().into(),
+            button: texts::discard(),
+            action: Box::new(go),
         });
     }
 
@@ -334,16 +358,22 @@ impl App {
         });
         ui.add_space(12.0);
         let mut go: Option<fn(&mut Self)> = None;
-        let is_home = matches!(self.screen, Screen::Home);
-        let is_settings = matches!(self.screen, Screen::Settings(_));
+        let part = match &self.screen {
+            Screen::Settings(page) => Some(page.part),
+            _ => None,
+        };
+        let is_general = part == Some(Part::General);
+        let is_settings = is_general || part == Some(Part::Yaml);
+        // The overview links to the other parts of the settings.
+        let is_home = matches!(self.screen, Screen::Home) || part.is_some() && !is_settings;
         if theme::nav_item(ui, texts::overview(), is_home) {
             go = Some(|app| app.open(Screen::Home));
         }
         if theme::nav_item(ui, texts::networks(), !is_home && !is_settings) {
             go = Some(|app| app.open(Screen::Networks));
         }
-        if theme::nav_item(ui, texts::settings(), is_settings) && !is_settings {
-            go = Some(settings::load);
+        if theme::nav_item(ui, texts::settings(), is_settings) && !is_general {
+            go = Some(|app| settings::open(app, Part::General));
         }
         let Some(go) = go else { return };
         let has_changes = match &self.screen {
@@ -351,15 +381,7 @@ impl App {
             Screen::Settings(page) => page.has_changes(),
             Screen::Home | Screen::Networks | Screen::Create(_) => false,
         };
-        if !has_changes {
-            return go(self);
-        }
-        self.question = Some(Question {
-            title: texts::discard_title().into(),
-            text: texts::discard_text().into(),
-            button: texts::discard(),
-            action: Box::new(go),
-        });
+        self.leave(has_changes, go);
     }
 
     fn notices(&mut self, ui: &mut Ui) {

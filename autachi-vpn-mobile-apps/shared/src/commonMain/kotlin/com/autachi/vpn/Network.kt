@@ -17,23 +17,10 @@ public data class NetworkInfo(
     public val validUntil: String? = null,
     /** When the signing grant expires, if it has an expiry. */
     public val signingValidUntil: String? = null,
-    /** The current servers snapshot version, if one is known. */
-    public val serversVersion: String? = null,
     /** Whether anyone may join (open network). */
     public val open: Boolean,
-    /** Whether this node holds the full state (servers and clients). */
-    public val fullState: Boolean,
-    /** Whether the network's snapshots can be used right now. */
-    public val usable: Boolean,
-    /**
-     * Number of members (servers and clients) known to this node.
-     * A client-only node only knows the servers, so this is a lower bound there.
-     */
-    public val memberCount: Int,
-    /** Number of seeds in the signing grant. */
-    public val seedCount: Int,
-    /** Number of DNS records in the trusted snapshot. */
-    public val recordCount: Int,
+    /** The DNS names of each device that members can connect to. */
+    public val servers: List<String>,
 )
 
 /** What an invite would join, shown before the user agrees to trust it. */
@@ -69,6 +56,8 @@ internal data class NetworkResponse(
     val zone: NetworkInfo? = null,
     val sync: NetworkRefreshResult? = null,
     val invite: InviteInfo? = null,
+    val exported: String? = null,
+    val stats: ConnectionStats? = null,
 )
 
 @Serializable
@@ -96,6 +85,9 @@ internal fun NetworkResponse.network(): NetworkInfo =
 
 internal fun NetworkResponse.inviteInfo(): InviteInfo =
     requireOk().invite ?: throw VpnNetworkException("network response is missing the invite")
+
+internal fun NetworkResponse.exportedInvite(): String =
+    requireOk().exported ?: throw VpnNetworkException("network response is missing the invite")
 
 internal fun NetworkResponse.networkSync(): NetworkRefreshResult =
     requireOk().sync

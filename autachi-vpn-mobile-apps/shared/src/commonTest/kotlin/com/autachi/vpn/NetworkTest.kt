@@ -19,11 +19,8 @@ class NetworkTest {
                   "validNow": true,
                   "validUntil": "2027-01-01T00:00:00Z",
                   "open": false,
-                  "fullState": true,
-                  "usable": true,
-                  "memberCount": 3,
-                  "seedCount": 2,
-                  "recordCount": 5
+                  "servers": ["nas.mymesh.vpn"],
+                  "memberCount": 3
                 }
               ]
             }
@@ -35,9 +32,7 @@ class NetworkTest {
             assertEquals("abc123", root)
             assertEquals("mymesh.vpn", domain)
             assertEquals("2027-01-01T00:00:00Z", validUntil)
-            assertEquals(3, memberCount)
-            assertEquals(2, seedCount)
-            assertEquals(5, recordCount)
+            assertEquals(listOf("nas.mymesh.vpn"), servers)
             assertNull(signingValidUntil)
         }
     }

@@ -5,16 +5,11 @@ use crate::texts;
 use anyhow::{Context, Result, ensure};
 use autachi_vpn::control::{ControlRequest, request_ok};
 use autachi_vpn::networks::Invite;
-use eframe::egui;
+use eframe::egui::{self, Event, ViewportCommand};
 use std::path::Path;
 
 /// Larger files can't be invites.
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
-
-#[derive(Default)]
-pub struct JoinDialog {
-    text: String,
-}
 
 impl App {
     /// Opens an invite file from outside of the window.
@@ -26,34 +21,46 @@ impl App {
     }
 
     pub(super) fn join_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut dialog) = self.join.take() else {
+        if !self.is_joining {
             return;
-        };
-        let mut join = false;
+        }
         let mut choose_file = false;
         let mut cancelled = false;
         let modal = theme::dialog(ctx, texts::join_network(), |ui| {
             ui.label(texts::choose_invite());
-            let text = egui::TextEdit::multiline(&mut dialog.text).hint_text("eyJ…");
-            egui::ScrollArea::vertical()
-                .max_height(120.0)
-                .show(ui, |ui| ui.add(text.desired_width(f32::INFINITY)));
+            ui.horizontal_wrapped(|ui| {
+                choose_file = theme::primary_button(ui, texts::choose_file());
+                if ui.button(texts::paste()).clicked() {
+                    // The text arrives as an event, like with the keyboard.
+                    ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+                }
+            });
+            ui.add_space(8.0);
+            theme::hint(ui, texts::join_hint());
+            if let Some(id) = self.service.endpoint_id()
+                && ui.button(texts::copy_my_endpoint_id()).clicked()
+            {
+                ctx.copy_text(id);
+            }
             theme::dialog_buttons(ui, |ui| {
-                ui.add_enabled_ui(!dialog.text.trim().is_empty(), |ui| {
-                    join = theme::primary_button(ui, texts::join());
-                });
-                choose_file = ui.button(texts::choose_file()).clicked();
                 cancelled = theme::text_button(ui, texts::cancel());
             });
         });
-        if join {
-            self.review_invite(&dialog.text);
+        let pasted = ctx.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                Event::Paste(text) => Some(text.clone()),
+                _ => None,
+            })
+        });
+        self.is_joining = false;
+        if let Some(text) = pasted {
+            self.review_invite(&text);
         } else if choose_file {
             let files =
                 rfd::AsyncFileDialog::new().add_filter(texts::invite_file_type(), &["autachi-vpn"]);
             self.choose_file(files.pick_file(), |app, path| app.open_file(&path));
         } else if !cancelled && !modal.should_close() {
-            self.join = Some(dialog);
+            self.is_joining = true;
         }
     }
 
@@ -92,7 +99,7 @@ impl App {
         let task = async move { request_ok(&dir, request).await };
         self.run(texts::joining(), task, move |app, _| {
             app.show_message(texts::joined(name));
-            app.reload_networks();
+            app.reload();
             app.open(Screen::Networks);
         });
     }

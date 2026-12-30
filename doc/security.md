@@ -128,7 +128,9 @@ phone, because that can use the key like the app does.
 - Files of older versions are encrypted at the first start. The flash memory can
   still contain remains of the plain files.
 - Not encrypted: whether the VPN should run after a reboot (Android) and
-  whether the data of PeerLAN was imported (iOS).
+  whether the data of PeerLAN was imported (iOS). An invite that you share is a
+  plain file in the app's cache (Android) or temporary folder (iOS), but it
+  contains no secret keys.
 
 The apps keep their data out of backups and transfers to a new phone, because
 two devices must not have the same identity. A new phone gets a new EndpointID
@@ -245,7 +247,7 @@ and re-imported by every node.
 
 **Mitigation**: protect the root key with a password, keep it offline
 (`--offline`) where that separation is needed, give signing files only to nodes
-that publish, and use signing grants with a limited validity.
+that publish, and set an expiry date for signing keys that could get stolen.
 
 ### Overlay address collision
 

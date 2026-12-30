@@ -111,8 +111,6 @@ enum Request {
     ToYaml { settings: Settings },
     /// Takes over the parts of the settings that `yaml` contains.
     Replace { settings: Settings, yaml: String },
-    /// The public key of this device's hidden relay.
-    RelayKey,
 }
 
 /// Answers a JSON [`Request`] with the requested value or an `error`.
@@ -142,11 +140,6 @@ fn answer(config_dir: &Path, request: &str) -> Result<Value> {
         Request::ToYaml { settings } => json!({ "yaml": settings.write()?.yaml() }),
         Request::Replace { settings, yaml } => {
             json!({ "settings": settings.replaced_by(&yaml)? })
-        }
-        Request::RelayKey => {
-            let state_dir = autachi_vpn::config::state_dir(config_dir);
-            let key = autachi_vpn::hidden_relay::load_or_create_key(&state_dir)?;
-            json!({ "relayKey": key.public().to_base64() })
         }
     })
 }

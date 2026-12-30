@@ -1,55 +1,38 @@
 //! Creating a network.
 
 use super::password::NewPassword;
+use super::policy::Expiry;
 use super::{App, Screen, network, policy, theme};
 use crate::texts;
 use anyhow::{Context, Result, ensure};
 use autachi_vpn::control::{ControlRequest, InfoResponse, request_data};
 use autachi_vpn::manage::{self, RootKeyStorage};
-use autachi_vpn::networks::{DnsRecord, EndpointEntry, NetworkConfig, RecordType};
-use eframe::egui::{TextEdit, Ui};
-use iroh::EndpointId;
+use autachi_vpn::networks::{EndpointEntry, NetworkConfig};
+use eframe::egui::Ui;
 use std::path::Path;
 
 pub struct CreateForm {
-    device: ThisDevice,
+    /// Names this device in the lists of seeds and clients.
+    label: String,
     /// Keep the root key in a file instead of on this device.
     offline_root: bool,
-    /// Encrypts the root key, if set.
-    root_password: Option<NewPassword>,
+    has_password: bool,
+    /// Encrypts the root key if `has_password`.
+    password: NewPassword,
+    signing_expiry: Expiry,
     config: NetworkConfig,
-}
-
-/// What this device is in the new network.
-#[derive(Clone)]
-struct ThisDevice {
-    /// Names it in the lists of seeds and clients.
-    description: String,
-    is_seed: bool,
-    role: Role,
-    /// The first part of a server's DNS name.
-    name: String,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Role {
-    Client,
-    Server,
-    /// Only a seed.
-    NoMember,
+    /// What is wrong with the input.
+    error: Option<String>,
 }
 
 impl CreateForm {
     pub fn new() -> Self {
         Self {
-            device: ThisDevice {
-                description: computer_name(),
-                is_seed: true,
-                role: Role::Client,
-                name: String::new(),
-            },
+            label: computer_name(),
             offline_root: false,
-            root_password: Some(NewPassword::default()),
+            has_password: true,
+            password: NewPassword::default(),
+            signing_expiry: Expiry::new(false),
             config: NetworkConfig {
                 domain: String::new(),
                 open: false,
@@ -59,44 +42,62 @@ impl CreateForm {
                 servers: Vec::new(),
                 clients: Vec::new(),
             },
+            error: None,
         }
     }
 
     pub fn show(&mut self, ui: &mut Ui, app: &mut App) {
+        if theme::back(ui, texts::networks()) {
+            app.open(Screen::Networks);
+        }
         theme::title(ui, texts::create_network());
-        theme::section(ui, texts::name(), |ui| {
-            ui.label(texts::network_name());
-            ui.add(TextEdit::singleline(&mut self.config.domain).hint_text("home.vpn"));
+        theme::card(ui, |ui| {
+            let name = &mut self.config.domain;
+            let hint = texts::network_name_hint();
+            theme::field(ui, texts::network_name(), name, "home.vpn", hint);
+            ui.add_space(4.0);
+            let example = texts::client_example();
+            let hint = texts::label_hint();
+            let label = texts::this_device_label();
+            theme::field(ui, label, &mut self.label, example, hint);
         });
-        theme::section(ui, texts::this_device(), |ui| {
-            self.device.edit(ui, &self.config.domain);
-        });
-        theme::section(ui, texts::access_and_relays(), |ui| {
-            policy::edit_open(ui, &mut self.config);
-            policy::edit_relays(ui, &mut self.config);
-        });
-        theme::section(ui, texts::root_key(), |ui| {
-            ui.label(texts::root_key_intro());
-            theme::hint(ui, texts::root_key_hint());
-            theme::radio(
-                ui,
-                &mut self.offline_root,
-                false,
-                texts::root_key_on_device(),
-            );
-            theme::radio(ui, &mut self.offline_root, true, texts::root_key_in_file());
-            let mut has_password = self.root_password.is_some();
-            if theme::switch(ui, &mut has_password, texts::protect_with_password()) {
-                self.root_password = has_password.then(NewPassword::default);
-            }
-            if let Some(password) = &mut self.root_password {
-                password.edit(ui);
-            }
+        if self.has_password {
+            ui.add_space(8.0);
+            theme::card(ui, |ui| {
+                theme::with_help(ui, &[texts::root_key_help()], |ui| {
+                    theme::subtitle(ui, texts::protect_root_key());
+                });
+                theme::hint(ui, texts::protect_root_key_hint());
+                self.password.edit(ui);
+            });
+        }
+        theme::advanced(ui, false, |ui| {
+            theme::card(ui, |ui| {
+                policy::edit_relays(ui, &mut self.config);
+                ui.separator();
+                policy::edit_open(ui, &mut self.config);
+                ui.separator();
+                let label = texts::root_key_in_file();
+                let hint = texts::root_key_in_file_hint();
+                theme::switch_with_hint(ui, &mut self.offline_root, label, hint);
+                let mut no_password = !self.has_password;
+                theme::switch(ui, &mut no_password, texts::no_root_password());
+                self.has_password = !no_password;
+                ui.separator();
+                let help = [texts::signing_key_use(), texts::expiry_hint()];
+                theme::with_help(ui, &help, |ui| {
+                    ui.label(texts::signing_key());
+                });
+                self.signing_expiry.edit(ui);
+            });
         });
         ui.add_space(8.0);
+        if let Some(error) = &self.error {
+            theme::error(ui, error);
+        }
         ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(ui, texts::create()) {
-                self.submit(app);
+            if theme::primary_button(ui, texts::create_network()) {
+                self.error = self.submit(app).err().map(|e| format!("{e:#}"));
             }
             if theme::text_button(ui, texts::cancel()) {
                 app.open(Screen::Networks);
@@ -104,25 +105,24 @@ impl CreateForm {
         });
     }
 
-    fn submit(&self, app: &mut App) {
-        if let Err(e) = self.device.check() {
-            return app.show_error(format!("{e:#}"));
-        }
-        let password = match &self.root_password {
-            Some(password) => match password.check() {
-                Ok(password) => Some(password),
-                Err(e) => return app.show_error(format!("{}: {e}", texts::root_key())),
-            },
-            None => None,
+    fn submit(&self, app: &mut App) -> Result<()> {
+        let has_name = !self.config.domain.trim().is_empty();
+        ensure!(has_name, "{}", texts::needs_network_name());
+        ensure!(!self.label.trim().is_empty(), "{}", texts::needs_label());
+        let password = if self.has_password {
+            Some(self.password.check()?)
+        } else {
+            None
         };
         let config = self.config.clone();
-        let device = self.device.clone();
+        let label = self.label.clone();
+        let valid_days = self.signing_expiry.valid_days();
         let start = move |app: &mut App, file| {
             let dir = app.config_dir.clone();
             let storage = RootKeyStorage { file, password };
-            let task = async move { create(&dir, config, device, storage).await };
+            let task = async move { create(&dir, config, &label, storage, valid_days).await };
             app.run(texts::creating_network(), task, |app, name| {
-                app.reload_networks();
+                app.reload();
                 network::load(app, name);
             });
         };
@@ -133,63 +133,7 @@ impl CreateForm {
         } else {
             start(app, None);
         }
-    }
-}
-
-/// The DNS name of a device: identifiers after `@` aren't part of it.
-fn device_name(device: &str, network: &str) -> String {
-    let domain = network.trim().split('@').next().unwrap_or_default();
-    format!("{}.{domain}", device.trim())
-}
-
-impl ThisDevice {
-    fn edit(&mut self, ui: &mut Ui, network: &str) {
-        theme::switch(ui, &mut self.is_seed, texts::seed_switch());
-        theme::hint(ui, texts::seed_switch_hint());
-        theme::radio(ui, &mut self.role, Role::Client, texts::role_client());
-        theme::radio(ui, &mut self.role, Role::Server, texts::role_server());
-        theme::radio(ui, &mut self.role, Role::NoMember, texts::role_neither());
-        if self.role == Role::Server {
-            ui.label(texts::device_name());
-            ui.add(TextEdit::singleline(&mut self.name).hint_text("laptop"));
-            if !network.is_empty() && !self.name.is_empty() {
-                let name = texts::full_device_name(device_name(&self.name, network));
-                theme::hint(ui, &name);
-            }
-        }
-        if self.is_seed || self.role == Role::Client {
-            ui.label(texts::device_description());
-            ui.add(TextEdit::singleline(&mut self.description));
-        }
-    }
-
-    fn check(&self) -> Result<()> {
-        ensure!(
-            self.is_seed || self.role == Role::Server,
-            "{}",
-            texts::needs_seed_or_server()
-        );
-        ensure!(
-            self.role != Role::Server || !self.name.trim().is_empty(),
-            "{}",
-            texts::needs_name()
-        );
         Ok(())
-    }
-
-    fn add_to(self, config: &mut NetworkConfig, id: EndpointId) {
-        let entry = EndpointEntry::new(id, &self.description);
-        if self.is_seed {
-            config.seeds.push(entry.clone());
-        }
-        match self.role {
-            Role::Client => config.clients.push(entry),
-            Role::Server => {
-                let name = device_name(&self.name, &config.domain);
-                config.servers.push(address_record(name, id));
-            }
-            Role::NoMember => {}
-        }
     }
 }
 
@@ -199,61 +143,24 @@ fn computer_name() -> String {
     name.split('.').next().unwrap_or_default().into()
 }
 
-/// Creates the network with this device as its first member or seed.
+/// Creates the network with this device as its first seed and client. A new
+/// network needs a device that passes its changes on to the others.
 async fn create(
     dir: &Path,
     mut config: NetworkConfig,
-    device: ThisDevice,
+    label: &str,
     root_storage: RootKeyStorage,
+    signing_valid_days: i64,
 ) -> Result<String> {
     if let Some(path) = &root_storage.file {
         // Replacing the file could destroy another network's root key.
         ensure!(!path.exists(), "{}", texts::file_exists(path.display()));
     }
     let info: InfoResponse = request_data(dir, ControlRequest::Info).await?;
-    device.add_to(&mut config, info.endpoint_id);
+    let entry = EndpointEntry::new(info.endpoint_id, label);
+    config.seeds.push(entry.clone());
+    config.clients.push(entry);
     let config = policy::validate(&config).context(texts::cant_create_network())?;
-    manage::create_network(dir, &config, root_storage).await?;
+    manage::create_network(dir, &config, root_storage, signing_valid_days).await?;
     Ok(config.domain)
-}
-
-fn address_record(name: String, endpoint: EndpointId) -> DnsRecord {
-    DnsRecord {
-        value: endpoint.to_z32().into(),
-        ..empty_record(name)
-    }
-}
-
-/// A server entry without a value yet.
-pub fn empty_record(name: String) -> DnsRecord {
-    DnsRecord {
-        name: name.into(),
-        rtype: RecordType::Aaaa,
-        ttl: 60,
-        value: String::new().into(),
-        preference: None,
-        priority: None,
-        weight: None,
-        port: None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn device_names_are_below_the_dns_domain() {
-        let cases = [
-            ("laptop", "home.vpn", "laptop.home.vpn"),
-            (" laptop ", "home.vpn@10-dev", "laptop.home.vpn"),
-        ];
-        for (device, network, expected) in cases {
-            assert_eq!(
-                device_name(device, network),
-                expected,
-                "{device:?} in {network:?}"
-            );
-        }
-    }
 }

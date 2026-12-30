@@ -669,12 +669,27 @@ fn zone_info(zone: &Arc<Zone>) -> ZoneInfo {
             .as_ref()
             .and_then(|clients| format_time(clients.version).ok()),
         member_count: state.member_ids().len(),
+        servers: server_names(&state.servers.payload.records),
         usable: state.is_usable(),
         record_count: state.servers.payload.records.len(),
         seeds: state.servers.signing.policy.seeds.clone(),
         last_attempt_unix: to_unix(state.last_attempt),
         last_success_unix: to_unix(state.last_success),
     }
+}
+
+/// A server with several names is one entry, e.g. `nas.home.vpn, files.home.vpn`.
+fn server_names(records: &[DnsRecord]) -> Vec<String> {
+    let mut names: Vec<_> = records
+        .iter()
+        .filter(|record| record.rtype == RecordType::Aaaa)
+        // Values with a colon are normal IPv6 addresses.
+        .filter(|record| record.value.iter().any(|value| !value.contains(':')))
+        .map(|record| record.name.0.join(", "))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 fn domains_from_zones(zones: &BTreeMap<Fingerprint, Arc<Zone>>) -> Vec<String> {
@@ -703,6 +718,9 @@ pub struct ZoneInfo {
     pub full_state: bool,
     pub clients_version: Option<String>,
     pub member_count: usize,
+    /// The DNS names of each device that members can connect to.
+    #[serde(default)]
+    pub servers: Vec<String>,
     pub usable: bool,
     pub record_count: usize,
     pub seeds: Vec<EndpointEntry>,

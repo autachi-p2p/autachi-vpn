@@ -37,7 +37,6 @@ impl NewPassword {
     pub fn edit(&mut self, ui: &mut Ui) {
         edit_password(ui, texts::new_password(), &mut self.password);
         edit_password(ui, texts::repeat_password(), &mut self.repeated);
-        theme::hint(ui, texts::password_hint());
     }
 
     pub fn check(&self) -> Result<String> {

@@ -1,7 +1,7 @@
-//! The overview: whether the VPN runs and who this device is.
+//! The overview: whether the VPN runs, who this device is and its settings.
 
+use super::settings::{self, Documents, Part};
 use super::{App, theme};
-use crate::autostart;
 use crate::service::ServiceState;
 use crate::texts;
 use autachi_vpn::control::{ControlRequest, DaemonStatus, NodeStatus, request_ok};
@@ -33,7 +33,13 @@ pub fn show(ui: &mut Ui, app: &mut App) {
     if let ServiceState::Available(DaemonStatus { node: Some(node) }) = app.service.clone() {
         theme::section(ui, texts::this_device(), |ui| device(ui, &node));
     }
-    theme::section(ui, texts::app(), |ui| start_at_login(ui, app));
+    // Missing if the service doesn't run or the user may not manage it.
+    if let Some(documents) = app.documents.clone() {
+        ui.add_space(8.0);
+        theme::card(ui, |ui| firewall(ui, app, &documents));
+        ui.add_space(8.0);
+        theme::card(ui, |ui| connection(ui, app, &documents));
+    }
 }
 
 /// Pauses or resumes the VPN. The new state arrives on its own.
@@ -66,27 +72,64 @@ fn unavailable(ui: &mut Ui, reason: &str) {
 
 fn device(ui: &mut Ui, node: &NodeStatus) {
     theme::hint(ui, texts::send_endpoint_id());
-    for (label, value) in [
-        ("EndpointID", node.endpoint_id.to_z32()),
-        (texts::ipv6_address(), node.ipv6.to_string()),
-    ] {
-        ui.label(label);
-        ui.horizontal(|ui| {
-            if ui.button(texts::copy()).clicked() {
-                ui.ctx().copy_text(value.clone());
-            }
-            theme::code(ui, &value);
+    let id = node.endpoint_id.to_z32();
+    ui.horizontal(|ui| {
+        if ui.button(texts::copy()).clicked() {
+            ui.ctx().copy_text(id.clone());
+        }
+        theme::code(ui, &id);
+    });
+}
+
+fn firewall(ui: &mut Ui, app: &mut App, documents: &Documents) {
+    theme::with_help(ui, &[texts::firewall_help()], |ui| {
+        theme::subtitle(ui, texts::firewall_title());
+    });
+    let rules = &documents.firewall.saved.firewall;
+    if rules.is_empty() {
+        ui.label(texts::firewall_closed());
+    }
+    for rule in rules {
+        let (ports, networks) = settings::describe_rule(rule);
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = 20.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(ports);
+                theme::hint(ui, &networks);
+            });
         });
+    }
+    if ui.button(texts::edit_firewall()).clicked() {
+        settings::open(app, Part::Firewall);
     }
 }
 
-fn start_at_login(ui: &mut Ui, app: &mut App) {
-    let label = texts::show_icon();
-    if theme::switch(ui, &mut app.autostart, label)
-        && let Err(e) = autostart::set_enabled(app.autostart)
-    {
-        app.show_error(texts::show_icon_failed(format!("{e:#}")));
-        app.autostart = !app.autostart;
+fn connection(ui: &mut Ui, app: &mut App, documents: &Documents) {
+    theme::subtitle(ui, texts::connection());
+    let node = &documents.node.saved;
+    let rows = [
+        (
+            texts::dns_servers(),
+            settings::describe_dns(node),
+            Part::Dns,
+        ),
+        (
+            texts::relay_on_device(),
+            settings::describe_relay(node),
+            Part::Relay,
+        ),
+        (
+            texts::other_routes(),
+            settings::describe_routes(&documents.routes.saved),
+            Part::Routes,
+        ),
+    ];
+    for (index, (name, value, part)) in rows.into_iter().enumerate() {
+        if index > 0 {
+            ui.separator();
+        }
+        if theme::setting(ui, name, &value, texts::edit()) {
+            settings::open(app, part);
+        }
     }
-    theme::hint(ui, texts::show_icon_hint());
 }

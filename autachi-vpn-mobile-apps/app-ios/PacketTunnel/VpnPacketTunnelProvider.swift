@@ -231,8 +231,8 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
         completionHandler()
     }
 
-    /// Handles network-management requests from the app (join/list/remove/
-    /// refresh).  The app cannot touch the live node directly because the core
+    /// Handles requests from the app (join/list/remove/refresh networks and
+    /// the connection stats).  The app cannot touch the live node directly because the core
     /// runs in this extension process, so it sends a small JSON request over
     /// `NETunnelProviderSession.sendProviderMessage`.
     ///
@@ -299,6 +299,12 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
                     sync["version"] = version
                 }
                 return Self.jsonResponse(["ok": true, "sync": sync])
+            case "stats":
+                let stats = node.connectionStats()
+                return Self.jsonResponse([
+                    "ok": true,
+                    "stats": ["active": Int(stats.active), "dialing": Int(stats.dialing)],
+                ])
             default:
                 return Self.errorResponse("unknown network operation: \(op)")
             }
@@ -321,20 +327,13 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
             "domain": zone.domain,
             "validNow": zone.validNow,
             "open": zone.open,
-            "fullState": zone.fullState,
-            "usable": zone.usable,
-            "memberCount": Int(zone.memberCount),
-            "seedCount": Int(zone.seedCount),
-            "recordCount": Int(zone.recordCount),
+            "servers": zone.servers,
         ]
         if let validUntil = zone.validUntil {
             result["validUntil"] = validUntil
         }
         if let signingValidUntil = zone.signingValidUntil {
             result["signingValidUntil"] = signingValidUntil
-        }
-        if let serversVersion = zone.serversVersion {
-            result["serversVersion"] = serversVersion
         }
         return result
     }

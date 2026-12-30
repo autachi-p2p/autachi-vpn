@@ -1,338 +1,139 @@
 package com.autachi.vpn
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.autachi.vpn.resources.Res
-import com.autachi.vpn.resources.add
 import com.autachi.vpn.resources.add_dns_server
-import com.autachi.vpn.resources.add_other
-import com.autachi.vpn.resources.add_port
-import com.autachi.vpn.resources.add_range
-import com.autachi.vpn.resources.add_router
-import com.autachi.vpn.resources.add_rule
-import com.autachi.vpn.resources.address_range
-import com.autachi.vpn.resources.all_networks
-import com.autachi.vpn.resources.all_ports
-import com.autachi.vpn.resources.base_resolvers
-import com.autachi.vpn.resources.base_resolvers_hint
-import com.autachi.vpn.resources.connections
+import com.autachi.vpn.resources.all_settings_yaml
+import com.autachi.vpn.resources.clipboard_empty
 import com.autachi.vpn.resources.copy_as_yaml
-import com.autachi.vpn.resources.copy_relay_key
-import com.autachi.vpn.resources.device_port
-import com.autachi.vpn.resources.dns_servers
-import com.autachi.vpn.resources.dns_servers_hint
-import com.autachi.vpn.resources.firewall
-import com.autachi.vpn.resources.firewall_hint
-import com.autachi.vpn.resources.forwarded_port
-import com.autachi.vpn.resources.goes_to
-import com.autachi.vpn.resources.hidden_relay
-import com.autachi.vpn.resources.hidden_relay_hint
+import com.autachi.vpn.resources.custom_dns_hint
+import com.autachi.vpn.resources.dns_hint
+import com.autachi.vpn.resources.encrypted_dns
 import com.autachi.vpn.resources.mdns
 import com.autachi.vpn.resources.mtu
-import com.autachi.vpn.resources.normal_service
-import com.autachi.vpn.resources.not_joined
-import com.autachi.vpn.resources.only_these_ports
+import com.autachi.vpn.resources.normal_dns
+import com.autachi.vpn.resources.other_servers
 import com.autachi.vpn.resources.paste_yaml
-import com.autachi.vpn.resources.port_or_range
-import com.autachi.vpn.resources.ports
-import com.autachi.vpn.resources.protocol
-import com.autachi.vpn.resources.relay_port
 import com.autachi.vpn.resources.relay_proxy
 import com.autachi.vpn.resources.relay_proxy_port
-import com.autachi.vpn.resources.remove_router
-import com.autachi.vpn.resources.remove_rule
-import com.autachi.vpn.resources.router
-import com.autachi.vpn.resources.router_for
-import com.autachi.vpn.resources.router_for_hint
-import com.autachi.vpn.resources.router_port
-import com.autachi.vpn.resources.routes
-import com.autachi.vpn.resources.routes_hint
-import com.autachi.vpn.resources.serve_relay
-import com.autachi.vpn.resources.service_on
-import com.autachi.vpn.resources.tcp_and_udp
-import com.autachi.vpn.resources.who_can_reach
-import com.autachi.vpn.resources.who_can_use
-import com.autachi.vpn.resources.yaml_hint
+import com.autachi.vpn.resources.yaml_format
+import com.autachi.vpn.resources.yaml_only_hint
 import org.jetbrains.compose.resources.stringResource
 
 /** Well-known DNS servers without a contract or an account. */
-private val dnsServers = listOf(
+private val knownDnsServers = listOf(
     "Quad9" to "https://dns.quad9.net/dns-query",
     "Cloudflare" to "https://cloudflare-dns.com/dns-query",
     "Google" to "https://dns.google/dns-query",
 )
 
-private const val ALL_PORTS = "all"
-
-/** What the settings forms need besides the settings. */
-internal class SettingsActions(
-    val change: (Settings) -> Unit,
-    val copyRelayKey: () -> Unit,
-    val pasteYaml: () -> Unit,
-    val copyYaml: () -> Unit,
-)
-
 @Composable
-internal fun SettingsForms(
-    settings: Settings,
-    networks: List<NetworkInfo>,
-    actions: SettingsActions,
-) {
-    Section(stringResource(Res.string.firewall)) {
-        FirewallForm(settings.firewall, networks) { actions.change(settings.copy(firewall = it)) }
-    }
-    Section(stringResource(Res.string.dns_servers)) { DnsForm(settings, actions.change) }
-    Section(stringResource(Res.string.connections)) { ConnectionsForm(settings, actions.change) }
-    Section(stringResource(Res.string.hidden_relay)) { RelayForm(settings, networks, actions) }
-    Section(stringResource(Res.string.routes)) { RoutesForm(settings, networks, actions.change) }
-    Section("YAML") {
-        Hint(stringResource(Res.string.yaml_hint))
-        ButtonRow {
-            OutlinedButton(onClick = actions.pasteYaml) { Text(stringResource(Res.string.paste_yaml)) }
-            OutlinedButton(onClick = actions.copyYaml) { Text(stringResource(Res.string.copy_as_yaml)) }
-        }
+internal fun SettingsPage(viewModel: VpnViewModel) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    settings?.let {
+        FlatCard { ConnectionForm(it, viewModel::updateSettings) }
+        YamlSection(viewModel)
     }
 }
 
 @Composable
-private fun FirewallForm(
-    rules: List<FirewallRule>,
-    networks: List<NetworkInfo>,
-    onChange: (List<FirewallRule>) -> Unit,
-) {
-    Hint(stringResource(Res.string.firewall_hint))
-    rules.forEachIndexed { index, rule ->
-        val change = { new: FirewallRule -> onChange(rules.replaced(index, new)) }
-        Entry(removeLabel = stringResource(Res.string.remove_rule), onRemove = { onChange(rules.without(index)) }) {
-            PortsForm(rule.ports) { change(rule.copy(ports = it)) }
-            Text(stringResource(Res.string.who_can_reach), style = MaterialTheme.typography.titleSmall)
-            NetworksForm(rule.networks, networks) { change(rule.copy(networks = it)) }
-        }
-    }
-    OutlinedButton(
-        onClick = { onChange(rules + FirewallRule(listOf(""), NetworkChoice(all = true))) },
-    ) {
-        Text(stringResource(Res.string.add_rule))
-    }
-}
-
-@Composable
-private fun PortsForm(ports: List<String>, onChange: (List<String>) -> Unit) {
-    val all = ports.singleOrNull()?.trim().equals(ALL_PORTS, ignoreCase = true)
-    Text(stringResource(Res.string.ports), style = MaterialTheme.typography.titleSmall)
-    Column {
-        RadioRow(stringResource(Res.string.all_ports), all) { if (!all) onChange(listOf(ALL_PORTS)) }
-        RadioRow(stringResource(Res.string.only_these_ports), !all) { if (all) onChange(listOf("")) }
-    }
-    if (all) return
-    ports.forEachIndexed { index, spec ->
-        val port = PortSpec.parse(spec)
-        val change = { new: PortSpec -> onChange(ports.replaced(index, new.toString())) }
-        InputList(stringResource(Res.string.port_or_range), listOf(port.port)) { edited ->
-            when (val text = edited.singleOrNull()) {
-                null -> onChange(ports.without(index))
-                else -> change(port.copy(port = text))
-            }
-        }
-        Dropdown(stringResource(Res.string.protocol), PortProtocol.entries, port.protocol, { it.label() }) {
-            change(port.copy(protocol = it))
-        }
-        Dropdown(stringResource(Res.string.goes_to), PortTarget.entries, port.target, { it.label() }) {
-            change(port.copy(target = it))
-        }
-        HorizontalDivider()
-    }
-    TextButton(onClick = { onChange(ports + "") }) { Text(stringResource(Res.string.add_port)) }
-}
-
-@Composable
-private fun DnsForm(settings: Settings, onChange: (Settings) -> Unit) {
-    val servers = settings.dnsServers
-    Hint(stringResource(Res.string.dns_servers_hint))
-    InputList("https://…, tls://1.1.1.1, 1.1.1.1", servers, KeyboardType.Uri) {
-        onChange(settings.copy(dnsServers = it))
-    }
-    ButtonRow {
-        dnsServers.filter { (_, url) -> url !in servers }.forEach { (name, url) ->
-            OutlinedButton(onClick = { onChange(settings.copy(dnsServers = servers + url)) }) {
-                Text(stringResource(Res.string.add_dns_server, name))
-            }
-        }
-        OutlinedButton(onClick = { onChange(settings.copy(dnsServers = servers + "")) }) {
-            Text(stringResource(Res.string.add_other))
-        }
-    }
-    val resolvers = settings.baseResolvers
-    if (servers.isEmpty() && resolvers.isEmpty()) return
-    HorizontalDivider()
-    Text(stringResource(Res.string.base_resolvers), style = MaterialTheme.typography.titleSmall)
-    Hint(stringResource(Res.string.base_resolvers_hint))
-    InputList("https://9.9.9.9/dns-query, 9.9.9.9", resolvers, KeyboardType.Uri) {
-        onChange(settings.copy(baseResolvers = it))
-    }
-    OutlinedButton(onClick = { onChange(settings.copy(baseResolvers = resolvers + "")) }) {
-        Text(stringResource(Res.string.add))
-    }
-}
-
-@Composable
-private fun ConnectionsForm(settings: Settings, onChange: (Settings) -> Unit) {
+private fun ColumnScope.ConnectionForm(settings: Settings, onChange: (Settings) -> Unit) {
     SwitchRow(stringResource(Res.string.mdns), settings.mdns) {
         onChange(settings.copy(mdns = it))
     }
-    NumberField(stringResource(Res.string.mtu), settings.mtu) { onChange(settings.copy(mtu = it)) }
-    OptionalSetting(
-        label = stringResource(Res.string.forwarded_port),
-        value = settings.forwardedPort,
-        default = { PortForward(external = "4242", internal = "4242") },
-        onChange = { onChange(settings.copy(forwardedPort = it)) },
-    ) { port ->
-        val change = { new: PortForward -> onChange(settings.copy(forwardedPort = new)) }
-        NumberField(stringResource(Res.string.router_port), port.external) { change(port.copy(external = it)) }
-        NumberField(stringResource(Res.string.device_port), port.internal) { change(port.copy(internal = it)) }
+    HorizontalDivider()
+    val proxyPort = settings.relayProxyPort
+    SwitchRow(stringResource(Res.string.relay_proxy), proxyPort != null) {
+        onChange(settings.copy(relayProxyPort = if (it) randomPort() else null))
     }
-}
-
-@Composable
-private fun RelayForm(settings: Settings, networks: List<NetworkInfo>, actions: SettingsActions) {
-    Hint(stringResource(Res.string.hidden_relay_hint))
-    OptionalSetting(
-        label = stringResource(Res.string.serve_relay),
-        value = settings.relay,
-        default = { RelaySettings(randomPort(), NetworkChoice(all = true)) },
-        onChange = { actions.change(settings.copy(relay = it)) },
-    ) { relay ->
-        val change = { new: RelaySettings -> actions.change(settings.copy(relay = new)) }
-        NumberField(stringResource(Res.string.relay_port), relay.port) {
-            change(relay.copy(port = it))
+    if (proxyPort != null) {
+        NumberField(stringResource(Res.string.relay_proxy_port), proxyPort) {
+            onChange(settings.copy(relayProxyPort = it))
         }
-        OutlinedButton(onClick = actions.copyRelayKey) { Text(stringResource(Res.string.copy_relay_key)) }
-        Text(stringResource(Res.string.who_can_use), style = MaterialTheme.typography.titleSmall)
-        NetworksForm(relay.networks, networks) { change(relay.copy(networks = it)) }
-    }
-    OptionalSetting(
-        label = stringResource(Res.string.relay_proxy),
-        value = settings.relayProxyPort,
-        default = ::randomPort,
-        onChange = { actions.change(settings.copy(relayProxyPort = it)) },
-    ) { port ->
-        NumberField(stringResource(Res.string.relay_proxy_port), port) {
-            actions.change(settings.copy(relayProxyPort = it))
-        }
-    }
-}
-
-@Composable
-private fun RoutesForm(
-    settings: Settings,
-    networks: List<NetworkInfo>,
-    onChange: (Settings) -> Unit,
-) {
-    val routes = settings.routes
-    Hint(stringResource(Res.string.routes_hint))
-    routes.forEachIndexed { index, route ->
-        val change = { new: RouterEntry ->
-            onChange(settings.copy(routes = routes.replaced(index, new)))
-        }
-        Entry(
-            removeLabel = stringResource(Res.string.remove_router),
-            onRemove = { onChange(settings.copy(routes = routes.without(index))) },
-        ) {
-            InputField(stringResource(Res.string.router), route.router) { change(route.copy(router = it)) }
-            InputList(stringResource(Res.string.address_range), route.ranges) { change(route.copy(ranges = it)) }
-            TextButton(onClick = { change(route.copy(ranges = route.ranges + "")) }) {
-                Text(stringResource(Res.string.add_range))
-            }
-        }
-    }
-    OutlinedButton(
-        onClick = { onChange(settings.copy(routes = routes + RouterEntry("", listOf("")))) },
-    ) {
-        Text(stringResource(Res.string.add_router))
     }
     HorizontalDivider()
-    Text(stringResource(Res.string.router_for), style = MaterialTheme.typography.titleSmall)
-    Hint(stringResource(Res.string.router_for_hint))
-    NetworksForm(settings.routerFor, networks) { onChange(settings.copy(routerFor = it)) }
+    NumberField(stringResource(Res.string.mtu), settings.mtu) { onChange(settings.copy(mtu = it)) }
 }
 
-/** Lets the user choose all or some of the joined networks, or none. */
 @Composable
-private fun NetworksForm(
-    choice: NetworkChoice,
-    joined: List<NetworkInfo>,
-    onChange: (NetworkChoice) -> Unit,
-) {
+private fun YamlSection(viewModel: VpnViewModel) {
+    val clipboard = rememberClipboard()
+    val errorDisplay = LocalErrorDisplay.current
+    val clipboardEmpty = stringResource(Res.string.clipboard_empty)
+    Section(stringResource(Res.string.all_settings_yaml)) {
+        Hint(stringResource(Res.string.yaml_format))
+        Hint(stringResource(Res.string.yaml_only_hint))
+        ButtonRow {
+            OutlinedButton(
+                onClick = {
+                    val yaml = clipboard.read()
+                    if (yaml.isNullOrBlank()) {
+                        errorDisplay.showError(clipboardEmpty)
+                    } else {
+                        viewModel.pasteSettings(yaml)
+                    }
+                },
+            ) {
+                Text(stringResource(Res.string.paste_yaml))
+            }
+            OutlinedButton(onClick = { viewModel.copySettings(clipboard::write) }) {
+                Text(stringResource(Res.string.copy_as_yaml))
+            }
+        }
+    }
+}
+
+/** The chosen [servers] for the overview. */
+@Composable
+internal fun describeDns(servers: List<String>): String {
+    if (servers.isEmpty()) return stringResource(Res.string.normal_dns)
+    val known = knownDnsServers.firstOrNull { (_, url) -> servers == listOf(url) }
+    return known?.let { (name, _) -> stringResource(Res.string.encrypted_dns, name) }
+        ?: servers.filter(String::isNotBlank).joinToString(", ")
+            .ifEmpty { stringResource(Res.string.other_servers) }
+}
+
+@Composable
+internal fun DnsPage(viewModel: VpnViewModel) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    settings?.let { current ->
+        FlatCard {
+            DnsForm(current.dnsServers) { viewModel.updateSettings(current.copy(dnsServers = it)) }
+        }
+    }
+}
+
+@Composable
+private fun DnsForm(servers: List<String>, onChange: (List<String>) -> Unit) {
+    Hint(stringResource(Res.string.dns_hint))
+    val isOther = servers.isNotEmpty() && knownDnsServers.none { (_, url) -> servers == listOf(url) }
     Column {
-        CheckboxRow(stringResource(Res.string.all_networks), choice.all) { onChange(NetworkChoice(all = it)) }
-        if (choice.all) return@Column
-        val names = choice.names
-        Column(modifier = Modifier.padding(start = 24.dp)) {
-            for (network in joined) {
-                val ids = setOf(network.domain, network.root)
-                CheckboxRow(network.domain, names.any { it in ids }) { checked ->
-                    val others = names.filter { it !in ids }
-                    onChange(choice.copy(names = if (checked) others + network.domain else others))
-                }
-            }
-            // Networks that this device left or hasn't joined yet.
-            for (name in names.filter { name -> joined.none { name == it.domain || name == it.root } }) {
-                CheckboxRow(stringResource(Res.string.not_joined, name), true) { onChange(choice.copy(names = names - name)) }
+        RadioRow(stringResource(Res.string.normal_dns), servers.isEmpty()) { onChange(emptyList()) }
+        for ((name, url) in knownDnsServers) {
+            RadioRow(stringResource(Res.string.encrypted_dns, name), servers == listOf(url)) {
+                onChange(listOf(url))
             }
         }
-    }
-}
-
-/** One of several entries of a section. */
-@Composable
-private fun Entry(removeLabel: String, onRemove: () -> Unit, content: @Composable () -> Unit) {
-    OutlinedCard(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.outlinedCardColors(containerColor = Color.Transparent),
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            content()
-            TextButton(onClick = onRemove) { Text(removeLabel) }
+        // An empty field to fill in.
+        RadioRow(stringResource(Res.string.other_servers), isOther) {
+            if (!isOther) onChange(listOf(""))
         }
     }
-}
-
-/** Buttons that continue on the next line if there are too many. */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ButtonRow(content: @Composable () -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { content() }
-}
-
-@Composable
-private fun PortProtocol.label(): String = when (this) {
-    PortProtocol.Both -> stringResource(Res.string.tcp_and_udp)
-    PortProtocol.Tcp -> "TCP"
-    PortProtocol.Udp -> "UDP"
-}
-
-@Composable
-private fun PortTarget.label(): String = when (this) {
-    PortTarget.Normal -> stringResource(Res.string.normal_service)
-    PortTarget.LocalhostV4 -> stringResource(Res.string.service_on, "127.0.0.1")
-    PortTarget.LocalhostV6 -> stringResource(Res.string.service_on, "::1")
+    if (!isOther) return
+    Hint(stringResource(Res.string.custom_dns_hint))
+    InputList("https://…, tls://1.1.1.1, 1.1.1.1", servers, KeyboardType.Uri) {
+        // Without any, the choice would jump to the normal DNS.
+        onChange(it.ifEmpty { listOf("") })
+    }
+    OutlinedButton(onClick = { onChange(servers + "") }) {
+        Text(stringResource(Res.string.add_dns_server))
+    }
 }

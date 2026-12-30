@@ -1,47 +1,49 @@
 //! The form for routing other IPv6 ranges through members.
 
-use super::{Document, Section, SettingsPage, edit_networks};
+use super::{Document, edit_networks};
 use crate::texts;
 use crate::window::policy::{edit_rows, edit_strings, text_field};
-use crate::window::{App, theme};
+use crate::window::theme;
 use autachi_vpn::config::{OneOrMany, RouteEntry, RoutesConfig};
 use autachi_vpn::control::ControlRequest;
+use autachi_vpn::networks::ZoneInfo;
 use eframe::egui::Ui;
 
 impl Document for RoutesConfig {
     const DUMP: ControlRequest = ControlRequest::RouteDump;
 
-    fn title() -> &'static str {
-        texts::routes()
-    }
-
-    fn help() -> &'static str {
-        texts::routes_hint()
-    }
-
     fn load_request(yaml: String) -> ControlRequest {
         ControlRequest::RouteLoad { yaml }
     }
+}
 
-    fn section(page: &mut SettingsPage) -> &mut Section<Self> {
-        &mut page.routes
+/// The ranges for the overview.
+pub fn describe(config: &RoutesConfig) -> String {
+    let ranges = config.routes.iter().flat_map(|route| route.ranges.iter());
+    let ranges: Vec<_> = ranges.map(String::as_str).collect();
+    if ranges.is_empty() {
+        texts::none().into()
+    } else {
+        ranges.join(", ")
     }
+}
 
-    fn edit(&mut self, ui: &mut Ui, app: &mut App) {
-        theme::subtitle(ui, texts::use_routers());
-        edit_rows(ui, &mut self.routes, |ui, route| {
+pub fn edit(ui: &mut Ui, config: &mut RoutesConfig, joined: &[ZoneInfo]) {
+    theme::card(ui, |ui| {
+        theme::hint(ui, texts::routes_hint());
+        edit_rows(ui, &mut config.routes, |ui, route| {
             text_field(ui, &mut route.router, texts::router(), 260.0);
             ui.vertical(|ui| edit_strings(ui, &mut route.ranges.0, "2001:db8::/32", 200.0));
         });
         if ui.button(texts::add_router()).clicked() {
-            self.routes.push(RouteEntry {
+            config.routes.push(RouteEntry {
                 router: String::new(),
                 ranges: OneOrMany::from(""),
             });
         }
         ui.separator();
-        theme::subtitle(ui, texts::router_for());
+        let networks = &mut config.routed_networks;
+        edit_networks(ui, texts::router_for(), networks, joined);
         theme::hint(ui, texts::router_for_hint());
-        edit_networks(ui, &mut self.routed_networks, &app.networks);
-    }
+    });
 }

@@ -185,12 +185,8 @@ enum NetworkCommand {
         /// Unified network YAML
         #[arg(value_name = "NETWORK_YAML")]
         network_yaml: PathBuf,
-        /// Keep the root key outside daemon state (default: state/network/<name>/root.json)
-        #[arg(long)]
-        offline: bool,
-        /// Store the root key without a password instead of asking for one
-        #[arg(long)]
-        no_password: bool,
+        #[command(flatten)]
+        options: commands::network::CreateOptions,
     },
 
     /// Generate or import root/signing keys
@@ -347,7 +343,7 @@ enum NetworkKeyGenerateCommand {
         #[arg(long)]
         root: Option<PathBuf>,
         /// Signing grant validity in days (0 = no expiry)
-        #[arg(long, default_value_t = 365)]
+        #[arg(long, default_value_t = 0)]
         valid_days: i64,
         /// Output file (defaults to <config>/state/network/<network-name>/signing.json)
         #[arg(long)]
@@ -438,9 +434,8 @@ async fn run_network(command: NetworkCommand, config_dir: &Path) -> Result<()> {
     match command {
         NetworkCommand::Create {
             network_yaml,
-            offline,
-            no_password,
-        } => network::create(config_dir, network_yaml, offline, no_password).await,
+            options,
+        } => network::create(config_dir, network_yaml, options).await,
         NetworkCommand::Key {
             command: NetworkKeyCommand::Generate { command },
         } => match command {

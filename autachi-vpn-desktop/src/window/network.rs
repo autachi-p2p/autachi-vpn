@@ -1,7 +1,9 @@
-//! Managing one network: invites, members, policy and keys.
+//! Managing one network: devices, invites, policy, DNS records and keys.
 
+use super::device::{self, Device, DeviceDialog, DialogResult};
 use super::password::{NewPassword, PasswordAction, PasswordDialog, Passwords, edit_password};
-use super::{App, Question, Screen, create, networks, policy, theme};
+use super::policy::Expiry;
+use super::{App, Question, Screen, networks, policy, theme};
 use crate::texts;
 use anyhow::{Context, Result, bail, ensure};
 use autachi_vpn::control::{ControlRequest, NetworkKeyExportResponse, request_data, request_ok};
@@ -10,7 +12,7 @@ use autachi_vpn::manage::{self, NetworkUpdate};
 use autachi_vpn::networks::{
     DnsRecord, NetworkConfig, RecordType, SigningGrant, SigningKeyFile, StoredRootKey, ZoneInfo,
 };
-use eframe::egui::{ComboBox, Context as EguiContext, DragValue, Ui};
+use eframe::egui::{self, ComboBox, Context as EguiContext, DragValue, Ui};
 use std::path::{Path, PathBuf};
 
 const RECORD_TYPES: [RecordType; 8] = [
@@ -32,14 +34,27 @@ pub struct NetworkPage {
     signing_key: KeyState,
     /// The open dialog for renewing the signing key.
     renewal: Option<Renewal>,
-    /// `None` if this device only knows the network's servers.
-    editor: Option<Editor>,
-    /// The seed or server for whom the invite is, as endpoint ID and name.
-    invite_for: Option<(String, String)>,
+    /// As the network is published, or `None` if this device only knows its
+    /// servers.
+    config: Option<NetworkConfig>,
+    /// The open dialog for a device.
+    device: Option<DeviceDialog>,
+    view: View,
+}
+
+/// The page itself or one of the pages below it, with the user's changes.
+enum View {
+    Main,
+    /// Who may join.
+    Access(NetworkConfig),
+    Relays(NetworkConfig),
+    Records(Vec<DnsRecord>),
+    Keys,
+    Yaml(String),
 }
 
 /// A key file in the daemon state.
-enum KeyState {
+pub enum KeyState {
     Missing,
     Usable,
     /// It belongs to another network with the same name, with this root ID.
@@ -48,33 +63,35 @@ enum KeyState {
 
 /// The input for a new signing key.
 struct Renewal {
-    expires: bool,
-    /// How long it's valid if it expires.
-    days: i64,
+    expiry: Expiry,
     /// The password of the root key, if it has one.
     password: Option<String>,
 }
 
-struct Editor {
-    /// As the network is published.
-    saved: NetworkConfig,
-    draft: NetworkConfig,
-    /// The draft as YAML while the user edits it that way.
-    yaml: Option<String>,
-}
-
 /// Loads the network and opens its page.
 pub fn load(app: &mut App, name: String) {
+    load_view(app, name, View::Main);
+}
+
+fn load_view(app: &mut App, name: String, view: View) {
     let dir = app.config_dir.clone();
     let task = async move { NetworkPage::load(&dir, name).await };
     app.run(texts::loading_network(), task, |app, page| {
-        app.open(Screen::Network(Box::new(page)));
+        app.open(Screen::Network(Box::new(NetworkPage { view, ..page })));
     });
 }
 
 impl NetworkPage {
     pub fn has_changes(&self) -> bool {
-        self.editor.as_ref().is_some_and(Editor::has_changes)
+        let Some(saved) = &self.config else {
+            return false;
+        };
+        match &self.view {
+            View::Main | View::Keys => false,
+            View::Access(config) | View::Relays(config) => config != saved,
+            View::Records(records) => *records != device::other_records(saved),
+            View::Yaml(yaml) => saved.to_yaml().is_ok_and(|saved| *yaml != saved),
+        }
     }
 
     async fn load(dir: &Path, network: String) -> Result<Self> {
@@ -83,16 +100,11 @@ impl NetworkPage {
             network: network.clone(),
         };
         let zone: ZoneInfo = request_data(dir, show).await?;
-        let mut editor = None;
+        let mut config = None;
         if zone.full_state {
             let export = ControlRequest::ExportNetwork { network };
             let yaml: String = request_data(dir, export).await?;
-            let config = NetworkConfig::from_yaml(&yaml)?;
-            editor = Some(Editor {
-                saved: config.clone(),
-                draft: config,
-                yaml: None,
-            });
+            config = Some(NetworkConfig::from_yaml(&yaml)?);
         }
         let signing = keys.signing_grant.as_deref();
         let signing = signing.map(SigningGrant::parse_embedded).transpose()?;
@@ -103,64 +115,97 @@ impl NetworkPage {
             signing_key: KeyState::new(signing_root, &zone),
             renewal: None,
             zone,
-            editor,
-            invite_for: None,
+            config,
+            device: None,
+            view: View::Main,
         })
     }
 
     pub fn show(&mut self, ui: &mut Ui, app: &mut App) {
-        theme::title(ui, &self.zone.domain);
-        theme::card(ui, |ui| self.details(ui, app));
-        theme::section(ui, texts::invite(), |ui| self.invite(ui, app));
-        match &mut self.editor {
-            Some(editor) => editor.show(ui, app, [&self.root_key, &self.signing_key]),
-            None => {
-                theme::section(ui, texts::members(), |ui| {
-                    ui.label(texts::members_unknown());
-                });
+        if let View::Main = self.view {
+            if theme::back(ui, texts::networks()) {
+                app.open(Screen::Networks);
             }
+            theme::title(ui, &self.zone.domain);
+            self.main(ui, app);
+            return;
         }
-        theme::section(ui, texts::keys(), |ui| self.keys(ui, app));
-        self.renewal_dialog(ui.ctx(), app);
+        if theme::back(ui, &self.zone.domain) {
+            let name = self.zone.domain.clone();
+            app.leave(self.has_changes(), |app| load(app, name));
+        }
+        if let View::Keys = self.view {
+            theme::title(ui, texts::keys());
+            self.keys(ui, app);
+            self.renewal_dialog(ui.ctx(), app);
+            return;
+        }
+        self.edit(ui);
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(self.has_changes(), |ui| {
+                if theme::primary_button(ui, texts::save()) {
+                    match self.edited() {
+                        Ok(config) => save_config(app, config, None),
+                        Err(e) => app.show_error(format!("{e:#}")),
+                    }
+                }
+            });
+            if theme::text_button(ui, texts::cancel()) {
+                self.view = View::Main;
+            }
+        });
     }
 
-    fn details(&self, ui: &mut Ui, app: &mut App) {
-        ui.label(texts::root_id(""));
-        theme::code(ui, &self.zone.root);
-        if let Some(until) = &self.zone.valid_until {
-            ui.label(texts::root_key_valid_until(until));
+    fn main(&mut self, ui: &mut Ui, app: &mut App) {
+        let is_editable = self.signing_key.is_usable();
+        if let Some(config) = &self.config {
+            let action =
+                ui.scope(|ui| theme::card(ui, |ui| show_devices(ui, app, config, is_editable)));
+            if let Some(dialog) = action.inner {
+                self.device = Some(dialog);
+            }
+        } else {
+            theme::section(ui, texts::servers(), |ui| {
+                theme::hint(ui, texts::servers_guest_hint());
+                for name in &self.zone.servers {
+                    ui.separator();
+                    ui.label(name);
+                }
+            });
         }
-        if let Some(until) = &self.zone.signing_valid_until {
-            ui.label(texts::signing_key_valid_until(until));
-        }
-        if theme::text_button(ui, texts::leave()) {
+        theme::section(ui, texts::invite(), |ui| self.invite(ui, app));
+        theme::section(ui, texts::network_settings(), |ui| self.settings(ui));
+        ui.add_space(8.0);
+        if theme::danger_button(ui, texts::leave_network()) {
             networks::ask_to_leave(app, &self.zone);
         }
+        if let Some(dialog) = &mut self.device
+            && let Some(config) = &self.config
+        {
+            match dialog.show(ui.ctx(), app, config, &self.root_key) {
+                DialogResult::Open => {}
+                DialogResult::Closed => self.device = None,
+                // The dialog stays open until the change is published.
+                DialogResult::Save(config) => save_config(app, config, None),
+            }
+        }
     }
 
-    fn invite(&mut self, ui: &mut Ui, app: &mut App) {
-        ui.label(texts::invite_text());
-        if let Some(editor) = &self.editor {
-            ui.horizontal(|ui| {
-                ui.label(texts::invite_for());
-                let everyone = texts::any_member();
-                let selected = self.invite_for.as_ref().map_or(everyone, |(_, name)| name);
-                ComboBox::from_id_salt("invite")
-                    .width(240.0)
-                    .selected_text(selected)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.invite_for, None, everyone);
-                        for (endpoint, name) in full_state_nodes(&editor.saved) {
-                            let value = Some((endpoint, name.clone()));
-                            ui.selectable_value(&mut self.invite_for, value, name);
-                        }
-                    });
-            });
-            theme::hint(ui, texts::invite_for_hint());
-        }
+    fn invite(&self, ui: &mut Ui, app: &mut App) {
+        theme::hint(
+            ui,
+            if self.zone.open {
+                texts::open_network()
+            } else if self.signing_key.is_usable() {
+                texts::invite_hint()
+            } else {
+                texts::invite_guest_hint()
+            },
+        );
         let mut deliver: Option<fn(&mut App, String, &str)> = None;
         ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(ui, texts::save_invite()) {
+            if ui.button(texts::save_invite()).clicked() {
                 deliver = Some(save_invite);
             }
             if ui.button(texts::copy_as_text()).clicked() {
@@ -170,7 +215,7 @@ impl NetworkPage {
         if let Some(deliver) = deliver {
             let request = ControlRequest::ExportInvite {
                 network: self.zone.root.clone(),
-                target: self.invite_for.as_ref().map(|(id, _)| id.clone()),
+                target: None,
             };
             let dir = app.config_dir.clone();
             let name = self.zone.domain.clone();
@@ -181,57 +226,204 @@ impl NetworkPage {
         }
     }
 
-    fn keys(&mut self, ui: &mut Ui, app: &mut App) {
-        self.root_key.show(ui, texts::root_key());
-        if self.root_key.is_usable() {
-            ui.label(if self.root_is_encrypted {
-                texts::root_key_protected()
+    /// The links to the pages below this one.
+    fn settings(&mut self, ui: &mut Ui) {
+        if let Some(config) = &self.config
+            && self.signing_key.is_usable()
+        {
+            let access = if config.open {
+                texts::everyone()
             } else {
-                texts::root_key_unprotected()
-            });
+                texts::only_added_devices()
+            };
+            if theme::setting(ui, texts::access(), access, texts::edit()) {
+                self.view = View::Access(config.clone());
+            }
+            ui.separator();
+            let relays = describe_relays(config);
+            if theme::setting(ui, texts::relays(), &relays, texts::edit()) {
+                self.view = View::Relays(config.clone());
+            }
+            ui.separator();
         }
-        theme::hint(ui, texts::root_key_use());
+        if theme::setting(ui, texts::keys(), &self.describe_keys(), texts::edit()) {
+            self.view = View::Keys;
+        }
+        let Some(config) = &self.config else { return };
+        if !self.signing_key.is_usable() {
+            return;
+        }
+        ui.separator();
+        let records = device::other_records(config);
+        let value = if records.is_empty() {
+            texts::none().into()
+        } else {
+            texts::dns_records(records.len())
+        };
+        if theme::setting(ui, texts::other_records(), &value, texts::edit()) {
+            self.view = View::Records(records);
+        }
+        ui.separator();
+        let title = texts::network_yaml();
+        if theme::setting(ui, title, texts::yaml_format(), texts::edit())
+            && let Ok(yaml) = config.to_yaml()
+        {
+            self.view = View::Yaml(yaml);
+        }
+    }
+
+    fn describe_keys(&self) -> String {
+        let root = if self.root_key.is_usable() {
+            texts::key_stored(texts::root_key())
+        } else {
+            texts::key_missing(texts::root_key())
+        };
+        let signing = match &self.zone.signing_valid_until {
+            Some(until) => texts::signing_key_valid_until(date(until)),
+            None if self.signing_key.is_usable() => texts::key_stored(texts::signing_key()),
+            None => texts::key_missing(texts::signing_key()),
+        };
+        format!("{root} · {signing}")
+    }
+
+    fn edit(&mut self, ui: &mut Ui) {
+        match &mut self.view {
+            View::Main | View::Keys => {}
+            View::Access(config) => {
+                theme::title(ui, texts::access());
+                edit_policy(ui, &self.root_key, |ui| policy::edit_open(ui, config));
+            }
+            View::Relays(config) => {
+                theme::title(ui, texts::relays());
+                edit_policy(ui, &self.root_key, |ui| policy::edit_relays(ui, config));
+            }
+            View::Records(records) => {
+                theme::title(ui, texts::other_records());
+                theme::card(ui, |ui| {
+                    theme::hint(ui, texts::other_records_hint());
+                    policy::edit_rows(ui, records, edit_record);
+                    if ui.button(texts::add_record()).clicked() {
+                        let domain = device::dns_domain(&self.zone.domain);
+                        records.push(device::empty_record(format!(".{domain}")));
+                    }
+                });
+            }
+            View::Yaml(yaml) => {
+                theme::title(ui, texts::network_yaml());
+                theme::card(ui, |ui| theme::code_editor(ui, yaml, 24));
+            }
+        }
+    }
+
+    /// The checked network with the changes of the current view.
+    fn edited(&self) -> Result<NetworkConfig> {
+        let saved = self.config.as_ref().context(texts::members_missing())?;
+        let config = match &self.view {
+            View::Main | View::Keys => saved.clone(),
+            View::Access(config) | View::Relays(config) => policy::validate(config)?,
+            View::Records(records) => {
+                let mut config = saved.clone();
+                device::set_other_records(&mut config, records.clone());
+                policy::validate(&config)?
+            }
+            View::Yaml(yaml) => NetworkConfig::from_yaml(yaml)?,
+        };
+        ensure!(config.domain == saved.domain, "{}", texts::cant_rename());
+        Ok(config)
+    }
+
+    fn keys(&mut self, ui: &mut Ui, app: &mut App) {
         let name = self.zone.domain.clone();
-        ui.push_id("root", |ui| {
+        theme::card(ui, |ui| {
+            theme::with_help(ui, &[texts::root_key_use()], |ui| {
+                theme::subtitle(ui, texts::root_key());
+            });
+            self.root_key.show(ui, texts::root_key());
+            if self.root_key.is_usable() {
+                ui.label(if self.root_is_encrypted {
+                    texts::root_key_protected()
+                } else {
+                    texts::root_key_unprotected()
+                });
+            }
+            if let Some(until) = &self.zone.valid_until {
+                ui.label(texts::root_key_valid_until(date(until)));
+            }
             ui.horizontal_wrapped(|ui| {
                 if self.root_key.exists() && ui.button(texts::back_up()).clicked() {
                     export_key(app, name.clone(), "root");
                 }
                 if self.root_key.is_usable() {
-                    self.password_buttons(ui, app);
-                }
-                if self.root_key.exists() && ui.button(texts::delete()).clicked() {
-                    ask_to_delete_key(app, name.clone(), "root");
+                    self.password_button(ui, app);
                 }
             });
         });
-        ui.separator();
-        self.signing_key.show(ui, texts::signing_key());
-        theme::hint(ui, texts::signing_key_use());
-        ui.horizontal_wrapped(|ui| {
-            if self.signing_key.exists() && ui.button(texts::export()).clicked() {
-                export_key(app, name.clone(), "signing");
+        ui.add_space(8.0);
+        theme::card(ui, |ui| {
+            theme::with_help(ui, &[texts::signing_key_use()], |ui| {
+                theme::subtitle(ui, texts::signing_key());
+            });
+            self.signing_key.show(ui, texts::signing_key());
+            if let Some(until) = &self.zone.signing_valid_until {
+                ui.label(texts::signing_key_valid_until(date(until)));
             }
-            if self.root_key.is_usable() && ui.button(texts::renew_signing_key()).clicked() {
-                self.renewal = Some(Renewal {
-                    expires: true,
-                    days: manage::SIGNING_VALID_DAYS,
-                    password: self.root_is_encrypted.then(String::new),
-                });
-            }
-            if self.signing_key.exists() && ui.button(texts::delete()).clicked() {
-                ask_to_delete_key(app, name.clone(), "signing");
-            }
+            ui.horizontal_wrapped(|ui| {
+                if self.root_key.is_usable() && ui.button(texts::renew()).clicked() {
+                    self.renewal = Some(Renewal {
+                        expiry: Expiry::new(self.zone.signing_valid_until.is_some()),
+                        password: self.root_is_encrypted.then(String::new),
+                    });
+                }
+                if self.signing_key.exists() && ui.button(texts::export()).clicked() {
+                    export_key(app, name.clone(), "signing");
+                }
+            });
         });
-        ui.separator();
-        if ui.button(texts::add_key_file()).clicked() {
+        ui.add_space(8.0);
+        let is_missing = !self.root_key.is_usable() || !self.signing_key.is_usable();
+        if is_missing && ui.button(texts::add_key_file()).clicked() {
             let zone = self.zone.clone();
             let dialog = rfd::AsyncFileDialog::new().pick_file();
             app.choose_file(dialog, move |app, path| import_key(app, &zone, path));
         }
+        if !self.root_key.exists() && !self.signing_key.exists() {
+            return;
+        }
+        theme::advanced(ui, false, |ui| {
+            theme::card(ui, |ui| {
+                ui.label(texts::root_id(""));
+                theme::code(ui, &self.zone.root);
+                ui.horizontal_wrapped(|ui| self.rare_buttons(ui, app));
+            });
+        });
     }
 
-    fn password_buttons(&self, ui: &mut Ui, app: &mut App) {
+    fn rare_buttons(&self, ui: &mut Ui, app: &mut App) {
+        let name = &self.zone.domain;
+        let has_password = self.root_key.is_usable() && self.root_is_encrypted;
+        if has_password && ui.button(texts::remove_password()).clicked() {
+            app.password = Some(PasswordDialog {
+                title: texts::remove_password().into(),
+                text: texts::remove_password_text(),
+                button: texts::remove_password(),
+                current: Some(String::new()),
+                new: None,
+                action: change_password(name.clone()),
+                error: None,
+            });
+        }
+        for (key, kind, label) in [
+            (&self.root_key, "root", texts::root_key()),
+            (&self.signing_key, "signing", texts::signing_key()),
+        ] {
+            let label = format!("{}: {label}", texts::delete());
+            if key.exists() && ui.button(label).clicked() {
+                ask_to_delete_key(app, name.clone(), kind);
+            }
+        }
+    }
+
+    fn password_button(&self, ui: &mut Ui, app: &mut App) {
         let name = &self.zone.domain;
         if !self.root_is_encrypted {
             if ui.button(texts::set_password()).clicked() {
@@ -258,17 +450,6 @@ impl NetworkPage {
                 error: None,
             });
         }
-        if ui.button(texts::remove_password()).clicked() {
-            app.password = Some(PasswordDialog {
-                title: texts::remove_password().into(),
-                text: texts::remove_password_text(),
-                button: texts::remove_password(),
-                current: Some(String::new()),
-                new: None,
-                action: change_password(name.clone()),
-                error: None,
-            });
-        }
     }
 
     fn renewal_dialog(&mut self, ctx: &EguiContext, app: &mut App) {
@@ -279,12 +460,7 @@ impl NetworkPage {
         let mut cancelled = false;
         let modal = theme::dialog(ctx, texts::renew_signing_key(), |ui| {
             ui.label(texts::renew_text());
-            ui.horizontal_wrapped(|ui| {
-                theme::radio(ui, &mut renewal.expires, true, texts::valid_days());
-                let days = DragValue::new(&mut renewal.days).range(1..=36500);
-                ui.add_enabled(renewal.expires, days);
-            });
-            theme::radio(ui, &mut renewal.expires, false, texts::never_expires());
+            renewal.expiry.edit(ui);
             theme::hint(ui, texts::expiry_hint());
             if let Some(password) = &mut renewal.password {
                 edit_password(ui, texts::root_key_password(), password);
@@ -302,20 +478,17 @@ impl NetworkPage {
     }
 
     fn renew_signing_key(&self, app: &mut App, renewal: Renewal) {
-        let Some(editor) = &self.editor else {
+        let Some(config) = self.config.clone() else {
             return app.show_error(texts::members_missing());
         };
-        let config = editor.saved.clone();
         let dir = app.config_dir.clone();
         let name = config.domain.clone();
-        let days = if renewal.expires { renewal.days } else { 0 };
+        let days = renewal.expiry.valid_days();
         let password = renewal.password;
         let task = async move {
             manage::renew_signing_key(&dir, &config, days, password.as_deref()).await
         };
-        app.run(texts::renewing(), task, |app, ()| {
-            load(app, name);
-        });
+        app.run(texts::renewing(), task, |app, ()| load_keys(app, name));
     }
 }
 
@@ -333,7 +506,7 @@ impl KeyState {
         !matches!(self, Self::Missing)
     }
 
-    fn is_usable(&self) -> bool {
+    pub fn is_usable(&self) -> bool {
         matches!(self, Self::Usable)
     }
 
@@ -348,23 +521,95 @@ impl KeyState {
     }
 }
 
-/// Seeds and servers, which know the whole network, as endpoint ID and name.
-fn full_state_nodes(config: &NetworkConfig) -> Vec<(String, String)> {
-    let seeds = config
-        .seeds
-        .iter()
-        .map(|seed| (seed.endpoint.clone(), seed.description.clone()));
-    let servers = config
-        .servers
-        .iter()
-        .filter(|record| record.rtype == RecordType::Aaaa)
-        .flat_map(|record| {
-            let name = record.name.0.join(", ");
-            // Other AAAA values are normal IPv6 addresses.
-            let endpoints = record.value.iter().filter(|value| !value.contains(':'));
-            endpoints.map(move |endpoint| (endpoint.clone(), name.clone()))
+/// Shows the page again after a key was changed.
+fn load_keys(app: &mut App, name: String) {
+    load_view(app, name, View::Keys);
+}
+
+/// The day of an RFC 3339 time.
+fn date(time: &str) -> &str {
+    time.split('T').next().unwrap_or(time)
+}
+
+/// A form for settings that only the root key can change.
+fn edit_policy(ui: &mut Ui, root_key: &KeyState, edit: impl FnOnce(&mut Ui)) {
+    let has_root = root_key.is_usable();
+    theme::hint(
+        ui,
+        if has_root {
+            texts::enter_root_password_text()
+        } else {
+            texts::needs_root_key()
+        },
+    );
+    ui.add_enabled_ui(has_root, |ui| theme::card(ui, edit));
+}
+
+fn describe_relays(config: &NetworkConfig) -> String {
+    let mut parts = Vec::new();
+    if config.n0 {
+        parts.push(texts::public_relays());
+    }
+    if !config.relay_sets.is_empty() {
+        parts.push(texts::own_relays());
+    }
+    if parts.is_empty() {
+        parts.push(texts::none());
+    }
+    parts.join(" · ")
+}
+
+/// Returns the dialog that the user wants to open.
+fn show_devices(
+    ui: &mut Ui,
+    app: &App,
+    config: &NetworkConfig,
+    is_editable: bool,
+) -> Option<DeviceDialog> {
+    let mut dialog = None;
+    egui::Sides::new().show(
+        ui,
+        |ui| theme::subtitle(ui, texts::devices()),
+        |ui| {
+            if is_editable && theme::primary_button(ui, texts::add_device()) {
+                dialog = Some(DeviceDialog::add());
+            }
+        },
+    );
+    if !is_editable {
+        theme::hint(ui, texts::read_only_hint());
+    }
+    let this_device = app.service.endpoint_id();
+    for device in device::devices(config) {
+        ui.separator();
+        let is_this_device = this_device.as_ref() == Some(&device.id);
+        let sides = egui::Sides::new().shrink_left().wrap();
+        let (_, edit) = sides.show(
+            ui,
+            |ui| show_device(ui, &device, &config.domain, is_this_device),
+            |ui| is_editable && ui.button(texts::edit()).clicked(),
+        );
+        if edit {
+            dialog = Some(DeviceDialog::edit(device, is_this_device));
+        }
+    }
+    dialog
+}
+
+fn show_device(ui: &mut Ui, device: &Device, network: &str, is_this_device: bool) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().interact_size.y = 20.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(device.name());
+            if is_this_device {
+                theme::badge(ui, texts::this_device());
+            }
+            if device.is_seed {
+                theme::badge(ui, texts::seed());
+            }
         });
-    seeds.chain(servers).collect()
+        theme::hint(ui, &device.role(network));
+    });
 }
 
 fn save_invite(app: &mut App, invite: String, network: &str) {
@@ -393,7 +638,7 @@ fn import_key(app: &mut App, zone: &ZoneInfo, path: PathBuf) {
             std::fs::read_to_string(&path).with_context(|| texts::cant_read(path.display()))?;
         request_ok(&dir, key_store_request(&root, json)?).await
     };
-    app.run(texts::adding_key(), task, |app, _| load(app, name));
+    app.run(texts::adding_key(), task, |app, _| load_keys(app, name));
 }
 
 /// Finds out which kind of key a file has and whether it's for the network with
@@ -461,7 +706,9 @@ fn change_password(network: String) -> PasswordAction {
             let Passwords { current, new } = passwords;
             manage::change_root_password(&dir, &network, current.as_deref(), new.as_deref()).await
         };
-        app.run(texts::changing_password(), task, |app, ()| load(app, name));
+        app.run(texts::changing_password(), task, |app, ()| {
+            load_keys(app, name)
+        });
     })
 }
 
@@ -482,7 +729,7 @@ fn ask_to_delete_key(app: &mut App, network: String, kind: &'static str) {
             signing: kind == "signing",
         };
         let task = async move { request_ok(&dir, request).await };
-        app.run(texts::deleting_key(), task, |app, _| load(app, name));
+        app.run(texts::deleting_key(), task, |app, _| load_keys(app, name));
     };
     app.question = Some(Question {
         title,
@@ -490,79 +737,6 @@ fn ask_to_delete_key(app: &mut App, network: String, kind: &'static str) {
         button: texts::delete(),
         action: Box::new(action),
     });
-}
-
-impl Editor {
-    fn has_changes(&self) -> bool {
-        self.yaml.is_some() || self.draft != self.saved
-    }
-
-    fn show(&mut self, ui: &mut Ui, app: &mut App, [root, signing]: [&KeyState; 2]) {
-        if !signing.is_usable() {
-            theme::hint(ui, texts::read_only_hint());
-        }
-        ui.add_enabled_ui(signing.is_usable(), |ui| {
-            match &mut self.yaml {
-                Some(yaml) => {
-                    theme::section(ui, "YAML", |ui| theme::code_editor(ui, yaml, 24));
-                }
-                None => edit_config(ui, &mut self.draft, root.is_usable()),
-            }
-            ui.add_space(4.0);
-            self.buttons(ui, app);
-        });
-    }
-
-    fn buttons(&mut self, ui: &mut Ui, app: &mut App) {
-        ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(self.has_changes(), |ui| {
-                if theme::primary_button(ui, texts::save()) {
-                    self.save(app);
-                }
-                if ui.button(texts::revert()).clicked() {
-                    self.draft = self.saved.clone();
-                    self.yaml = None;
-                }
-            });
-            if self.yaml.is_none() {
-                if ui.button(texts::edit_as_yaml()).clicked() {
-                    match self.draft.to_yaml() {
-                        Ok(yaml) => self.yaml = Some(yaml),
-                        Err(e) => app.show_error(format!("{e:#}")),
-                    }
-                }
-            } else if ui.button(texts::back_to_form()).clicked() {
-                match self.edited() {
-                    Ok(config) => {
-                        self.draft = config;
-                        self.yaml = None;
-                    }
-                    Err(e) => app.show_error(format!("{e:#}")),
-                }
-            }
-        });
-    }
-
-    /// The checked result of the form or YAML.
-    fn edited(&self) -> Result<NetworkConfig> {
-        let config = match &self.yaml {
-            Some(yaml) => NetworkConfig::from_yaml(yaml)?,
-            None => policy::validate(&self.draft)?,
-        };
-        ensure!(
-            config.domain == self.saved.domain,
-            "{}",
-            texts::cant_rename()
-        );
-        Ok(config)
-    }
-
-    fn save(&self, app: &mut App) {
-        match self.edited() {
-            Ok(config) => save_config(app, config, None),
-            Err(e) => app.show_error(format!("{e:#}")),
-        }
-    }
 }
 
 /// Publishes a changed network. Asks for the password of the root key if that is
@@ -592,48 +766,7 @@ fn save_config(app: &mut App, config: NetworkConfig, password: Option<String>) {
         };
         app.open(Screen::Network(Box::new(page)));
         app.show_message(texts::network_saved());
-        app.reload_networks();
-    });
-}
-
-fn edit_config(ui: &mut Ui, config: &mut NetworkConfig, has_root: bool) {
-    theme::section(ui, texts::servers(), |ui| {
-        theme::hint(ui, texts::servers_hint());
-        policy::edit_rows(ui, &mut config.servers, edit_record);
-        if ui.button(texts::add_server()).clicked() {
-            let domain = config.domain.split('@').next().unwrap_or_default();
-            let record = create::empty_record(format!(".{domain}"));
-            config.servers.push(record);
-        }
-    });
-    theme::section(ui, texts::clients(), |ui| {
-        theme::hint(ui, texts::clients_hint());
-        policy::edit_endpoints(
-            ui,
-            &mut config.clients,
-            texts::client_example(),
-            texts::add_client(),
-        );
-    });
-    theme::section(ui, texts::seeds_access_relays(), |ui| {
-        if !has_root {
-            theme::hint(ui, texts::needs_root_key());
-        }
-        ui.add_enabled_ui(has_root, |ui| {
-            policy::edit_open(ui, config);
-            policy::edit_relays(ui, config);
-            ui.separator();
-            theme::subtitle(ui, texts::seeds());
-            theme::hint(ui, texts::seeds_hint());
-            ui.push_id("seeds", |ui| {
-                policy::edit_endpoints(
-                    ui,
-                    &mut config.seeds,
-                    texts::seed_example(),
-                    texts::add_seed(),
-                );
-            });
-        });
+        app.reload();
     });
 }
 

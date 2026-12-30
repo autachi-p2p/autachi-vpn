@@ -30,6 +30,9 @@ pub struct RootOptions {
     /// Root grant validity in days (0 = no expiry)
     #[arg(long, default_value_t = 0)]
     pub root_valid_days: i64,
+    /// Signing grant validity in days (0 = no expiry)
+    #[arg(long, default_value_t = 0)]
+    pub signing_valid_days: i64,
     /// Output file for an offline root (defaults to
     /// <network-yaml-dir>/<network-name>.root.json). Implies --offline.
     #[arg(long)]
@@ -46,24 +49,36 @@ pub struct RootOptions {
     pub no_password: bool,
 }
 
-pub async fn create(
-    config_dir: &Path,
-    config: PathBuf,
-    offline: bool,
-    no_password: bool,
-) -> Result<()> {
+/// How to create the keys of a new network.
+#[derive(Debug, clap::Args)]
+pub struct CreateOptions {
+    /// Keep the root key outside daemon state. The signing key still goes
+    /// into daemon state.
+    #[arg(long)]
+    pub offline: bool,
+    /// Store the root key without a password instead of asking for one
+    #[arg(long)]
+    pub no_password: bool,
+    /// Signing grant validity in days (0 = no expiry)
+    #[arg(long, default_value_t = 0)]
+    pub signing_valid_days: i64,
+}
+
+pub async fn create(config_dir: &Path, config: PathBuf, options: CreateOptions) -> Result<()> {
     let network = NetworkConfig::from_yaml(&read(&config)?)?;
     ensure_new_network(config_dir, &network.domain).await?;
-    let file = offline.then(|| operator_key_file(&config, &network.domain, "root"));
+    let file = options
+        .offline
+        .then(|| operator_key_file(&config, &network.domain, "root"));
     if let Some(file) = &file {
         ensure_new_root_file(file)?;
     }
     println!("Creating network {}", network.domain);
     let storage = RootKeyStorage {
         file: file.clone(),
-        password: new_root_password(no_password)?,
+        password: new_root_password(options.no_password)?,
     };
-    let root = create_network(config_dir, &network, storage).await?;
+    let root = create_network(config_dir, &network, storage, options.signing_valid_days).await?;
     println!("Root ID: {}", root.kid);
     match file {
         Some(file) => println!("Wrote offline root key to {}", file.display()),
@@ -106,7 +121,7 @@ pub async fn generate_root(
     if offline {
         ensure_new_root_file(&out)?;
     }
-    let keys = NetworkKeys::generate(&config, options.root_valid_days)?;
+    let keys = NetworkKeys::generate(&config, options.root_valid_days, options.signing_valid_days)?;
     let root = keys.root.parse_and_verify()?;
     let signing_file = (!options.no_signing).then_some(keys.signing);
     let password = new_root_password(options.no_password)?;
@@ -1012,7 +1027,12 @@ mod tests {
         .unwrap();
 
         let shutdown = start_test_daemon(&dir).await;
-        create(&dir, config, false, true).await.unwrap();
+        let options = CreateOptions {
+            offline: false,
+            no_password: true,
+            signing_valid_days: 0,
+        };
+        create(&dir, config, options).await.unwrap();
 
         let base = autachi_vpn::config::network_state_dir(&dir, "create.example");
         assert!(base.join("root.json").is_file());
@@ -1049,7 +1069,12 @@ mod tests {
         .unwrap();
 
         let shutdown = start_test_daemon(&dir).await;
-        create(&dir, config, false, true).await.unwrap();
+        let options = CreateOptions {
+            offline: false,
+            no_password: true,
+            signing_valid_days: 0,
+        };
+        create(&dir, config, options).await.unwrap();
 
         let base = autachi_vpn::config::network_state_dir(&dir, name);
         assert!(base.join("root.json").is_file());

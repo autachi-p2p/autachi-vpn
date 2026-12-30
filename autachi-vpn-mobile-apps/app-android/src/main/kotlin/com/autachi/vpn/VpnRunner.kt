@@ -107,6 +107,14 @@ class VpnRunnerImpl(configDir: String, storageKey: ByteArray) : VpnRunner {
         }
     }
 
+    override suspend fun exportInvite(root: String): String = withContext(dispatchers.io) {
+        try {
+            node.dnsExportInvite(root, null)
+        } catch (e: VpnException) {
+            throw e.toNetworkException()
+        }
+    }
+
     override suspend fun refreshNetwork(root: String): NetworkRefreshResult =
         withContext(dispatchers.io) {
             try {
@@ -140,13 +148,8 @@ private fun uniffi.autachi_vpn_mobile.DnsZoneInfo.toCommon(): NetworkInfo =
         validNow = validNow,
         validUntil = validUntil,
         signingValidUntil = signingValidUntil,
-        serversVersion = serversVersion,
         open = open,
-        fullState = fullState,
-        usable = usable,
-        memberCount = memberCount.toInt(),
-        seedCount = seedCount.toInt(),
-        recordCount = recordCount.toInt(),
+        servers = servers,
     )
 
 private fun uniffi.autachi_vpn_mobile.NetworkSyncResult.toCommon(): NetworkRefreshResult =

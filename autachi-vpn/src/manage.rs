@@ -12,9 +12,6 @@ use anyhow::{Context, Result, ensure};
 use std::path::{Path, PathBuf};
 use time::{Duration, OffsetDateTime};
 
-/// How long a new signing key is valid unless the user chooses otherwise.
-pub const SIGNING_VALID_DAYS: i64 = 365;
-
 /// `days` from `now`; 0 means that the key never expires.
 pub fn expiry(now: OffsetDateTime, days: i64) -> Option<OffsetDateTime> {
     (days > 0).then(|| now + Duration::days(days))
@@ -27,12 +24,17 @@ pub struct NetworkKeys {
 }
 
 impl NetworkKeys {
-    pub fn generate(config: &NetworkConfig, root_valid_days: i64) -> Result<Self> {
+    /// With 0 days, a key never expires.
+    pub fn generate(
+        config: &NetworkConfig,
+        root_valid_days: i64,
+        signing_valid_days: i64,
+    ) -> Result<Self> {
         let now = OffsetDateTime::now_utc();
         let secret = GrantSecretKey::generate();
         let not_after = expiry(now, root_valid_days);
         let root = RootKeyFile::generate(&config.domain, None, not_after, &secret)?;
-        let not_after = expiry(now, SIGNING_VALID_DAYS);
+        let not_after = expiry(now, signing_valid_days);
         let signing = SigningKeyFile::generate(&root, &config.policy(), now, None, not_after)?;
         Ok(Self { root, signing })
     }
@@ -69,14 +71,16 @@ pub struct RootKeyStorage {
     pub password: Option<String>,
 }
 
-/// Creates the keys of a new network, imports it and returns its root.
+/// Creates the keys of a new network, imports it and returns its root. With 0
+/// `signing_valid_days`, the signing key never expires.
 pub async fn create_network(
     config_dir: &Path,
     config: &NetworkConfig,
     root_storage: RootKeyStorage,
+    signing_valid_days: i64,
 ) -> Result<RootGrant> {
     ensure_new_network(config_dir, &config.domain).await?;
-    let keys = NetworkKeys::generate(config, 0)?;
+    let keys = NetworkKeys::generate(config, 0, signing_valid_days)?;
     // Signing first shows mistakes in the servers and clients before any key
     // is stored.
     let signing = keys.signing.parse_and_verify()?;

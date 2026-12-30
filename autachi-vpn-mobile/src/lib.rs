@@ -173,6 +173,8 @@ pub struct DnsZoneInfo {
     pub full_state: bool,
     pub clients_version: Option<String>,
     pub member_count: u32,
+    /// The DNS names of each device that members can connect to.
+    pub servers: Vec<String>,
     pub seed_count: u32,
     pub usable: bool,
     pub record_count: u32,
@@ -194,6 +196,7 @@ impl From<autachi_vpn::networks::ZoneInfo> for DnsZoneInfo {
             full_state: info.full_state,
             clients_version: info.clients_version,
             member_count: info.member_count as u32,
+            servers: info.servers,
             seed_count: info.seeds.len() as u32,
             usable: info.usable,
             record_count: info.record_count as u32,
@@ -818,7 +821,7 @@ mod tests {
         node.import_settings(documents("mtu: 1300")).unwrap();
         // Only the first import counts.
         node.import_settings(documents("mtu: 1400")).unwrap();
-        node.settings_request(r#"{"op":"relayKey"}"#.into());
+        autachi_vpn::hidden_relay::load_or_create_key(&state).unwrap();
 
         let node = node_in(&dir);
         assert_eq!(node.node_id(), key.public().to_z32());

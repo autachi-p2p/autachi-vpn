@@ -188,9 +188,13 @@ signing-key generation; create it later with:
 ```bash
 autachi-vpn network key generate signing \
   network.yaml \
-  --root <network-name>.root.json \
-  --valid-days 365
+  --root <network-name>.root.json
 ```
+
+Signing keys never expire by default. An expiry date limits the damage if someone
+steals the key, but nobody can change the network anymore until you replace the
+expired key. Set it with `--valid-days 365`, or with `--signing-valid-days 365` for
+`network create` and `key generate root`.
 
 Without `--root`, `key generate signing` uses the root stored in daemon state.
 Without `--out`, the new signing key is stored in daemon state. `--out` writes
@@ -487,7 +491,6 @@ Every client needs a non-empty description.
   Clients are offered the servers snapshot only; seeds and servers are also
   offered the clients snapshot.
 - Because a client never receives the clients snapshot, it only knows the
-  servers and seeds; the mobile UI labels the total member count as unknown in
-  that case.
+  servers and seeds.
 - Inbound access, `firewall` and `routed_networks` selectors and router
   targets are described in [Networking details](networking.md).

@@ -149,6 +149,25 @@ pub extern "C" fn vpn_bridge_dns_inspect_invite(
     )
 }
 
+/// The client invite as `{"ok":true,"exported":"..."}` or an error envelope.
+/// Works while the tunnel runs too, because it only reads the trusted
+/// networks.  The caller owns the returned string.
+#[unsafe(no_mangle)]
+pub extern "C" fn vpn_bridge_dns_export_invite(
+    config_dir: *const c_char,
+    root: *const c_char,
+) -> *mut c_char {
+    let (Some(dir), Some(root)) = (cstr_to_string(config_dir), cstr_to_string(root)) else {
+        return json_response(Err("missing config dir or root".into()));
+    };
+    json_response(
+        node_for(&dir)
+            .and_then(|node| node.dns_export_invite(root, None))
+            .map(|invite| json!({"ok": true, "exported": invite}))
+            .map_err(|error| error.to_string()),
+    )
+}
+
 /// Removes a joined network while the tunnel is stopped.  Returns
 /// `{"ok":true}` or an error envelope.  The caller owns the returned string.
 #[unsafe(no_mangle)]

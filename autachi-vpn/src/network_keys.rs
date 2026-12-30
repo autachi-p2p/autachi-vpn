@@ -221,7 +221,7 @@ mod tests {
         )
         .unwrap();
         let generate = || {
-            let keys = NetworkKeys::generate(&config, 0).unwrap();
+            let keys = NetworkKeys::generate(&config, 0, 0).unwrap();
             let root = keys.root.to_json_pretty().unwrap();
             (root, keys.signing.to_json_pretty().unwrap())
         };

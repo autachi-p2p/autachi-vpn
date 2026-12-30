@@ -118,6 +118,9 @@ public interface VpnRunner : SettingsCore {
     /** Import a one- or two-line invite and return the joined network. */
     public suspend fun importInvite(invite: String): NetworkInfo
 
+    /** The invite that all new devices of a network can use. */
+    public suspend fun exportInvite(root: String): String
+
     /** Refresh a network from its seeds/servers (the tunnel must be running). */
     public suspend fun refreshNetwork(root: String): NetworkRefreshResult
 

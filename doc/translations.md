@@ -25,14 +25,14 @@ texts, `values-de/strings.xml` the German ones and so on.
 Change it in all languages and keep each text on one line:
 
 ```xml
-<string name="members">Members: %1$s</string>
+<string name="connected_peers">Connected devices: %1$s</string>
 ```
 
 - `%1$s` and `%2$s` stand for values and can change places in a translation.
 - Write `&amp;`, `&lt;` and `&gt;` for `&`, `<` and `>`. Apostrophes stay as they
   are.
-- Write "Members: 3" and not "3 members". Some languages have up to six plural
-  forms.
+- Write "Connected devices: 3" and not "3 connected devices". Some languages have
+  up to six plural forms.
 - Keep EndpointID, YAML, DNS and names of commands and files untranslated.
 
 ## Add a language

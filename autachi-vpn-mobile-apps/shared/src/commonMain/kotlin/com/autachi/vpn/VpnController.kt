@@ -2,6 +2,7 @@ package com.autachi.vpn
 
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.Serializable
 import kotlin.concurrent.Volatile
 
 /**
@@ -22,6 +23,7 @@ public data class PrivateDnsInfo(
 )
 
 /** Live connection stats: established connections and in-progress dials. */
+@Serializable
 public data class ConnectionStats(
     public val active: Int,
     public val dialing: Int,
@@ -66,6 +68,9 @@ public interface VpnController : SettingsCore {
     /** Import a one- or two-line invite and return the joined network. */
     public suspend fun importInvite(invite: String): NetworkInfo
 
+    /** The invite that all new devices of a network can use. */
+    public suspend fun exportInvite(root: String): String
+
     /**
      * Refresh a network from its seeds/servers.  Requires a running tunnel
      * because the sync connection uses the node's endpoint.
@@ -85,11 +90,9 @@ public interface VpnController : SettingsCore {
     public val privateDns: StateFlow<PrivateDnsInfo>
 
     /**
-     * Live connection stats (established + in-progress dials), pushed by the
-     * core on every change.  A `stateOnDemand` StateFlow: the core listener is
-     * registered only while collected, and accessing `.value` without
-     * collection synchronously fetches a snapshot, so no listener is ever
-     * registered when nobody is watching.
+     * Live connection stats (established + in-progress dials).  A
+     * `stateOnDemand` StateFlow, so nothing watches the core while nobody
+     * collects it.
      */
     public val connectionStats: StateFlow<ConnectionStats>
 

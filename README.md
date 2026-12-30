@@ -376,9 +376,9 @@ On a phone, tap the `.autachi-vpn` file, e.g. in an email or a WhatsApp or Signa
 chat, and open it with Autachi VPN; on Android, sharing the file or the invite's
 text to Autachi VPN works too. **Join network** in the **Networks** section takes it
 from the clipboard or a file. The app shows the network's name and DNS domain
-and asks before it trusts a new network. Joined networks can be refreshed or
-removed. The node's own EndpointID is shown with a **Copy** button for adding
-it to the network.
+and asks before it trusts a new network. Tap a joined network to see its servers,
+share its invite or leave it. The overview shows the phone's own EndpointID with a
+**Copy** button for adding it to the network.
 
 A seed or server can also export and re-sign editable state; see
 [Exporting](doc/custom-dns.md#exporting).

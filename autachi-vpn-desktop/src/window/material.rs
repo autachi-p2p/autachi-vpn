@@ -15,7 +15,11 @@ use std::sync::Arc;
 
 /// Classes of buttons. Buttons without one are outlined.
 pub const FILLED: &str = "filled";
+/// For values that aren't chosen.
+pub const TONAL: &str = "tonal";
 pub const TEXT_ONLY: &str = "text-only";
+/// Like [`TEXT_ONLY`] in the color of errors.
+pub const DANGER: &str = "danger";
 pub const NAVIGATION: &str = "navigation";
 /// A checkbox that is on.
 pub const CHECKED: &str = "checked";
@@ -199,8 +203,13 @@ impl StyleProvider<ButtonStyle> for Material {
         let mut content = colors.primary;
         if has(FILLED) {
             [fill, content] = [colors.primary, colors.on_primary];
-        } else if has(TEXT_ONLY) {
+        } else if has(TONAL) {
+            [fill, content] = [colors.secondary_container, colors.on_secondary_container];
+        } else if has(TEXT_ONLY) || has(DANGER) {
             padding = Margin::symmetric(12, 8);
+            if has(DANGER) {
+                content = colors.error;
+            }
         } else if has(ComboBox::CLASS.as_str()) || has(DragValue::CLASS.as_str()) {
             // They look like the text fields next to them.
             padding = Margin::symmetric(12, 8);

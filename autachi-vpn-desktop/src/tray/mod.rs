@@ -10,6 +10,7 @@ use linux as platform;
 #[cfg(any(target_os = "macos", windows))]
 use native as platform;
 
+use crate::autostart;
 use crate::instance::{self, OpenWindow};
 use crate::service::{self, ServiceState};
 use crate::texts;
@@ -30,6 +31,9 @@ pub fn run(config_dir: PathBuf, open: Option<OpenWindow>) -> Result<()> {
     let Some(listener) = runtime.block_on(instance::send_or_listen(open.as_ref()))? else {
         return Ok(());
     };
+    if let Err(e) = autostart::enable_once() {
+        eprintln!("can't show the icon at login: {e:#}");
+    }
     platform::run(config_dir, runtime, listener, open)
 }
 

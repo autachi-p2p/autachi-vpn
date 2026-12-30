@@ -24,46 +24,77 @@ app doesn't stop it.
   file, tells the running tray to open the window. Linux desktops without tray
   icons (e.g. GNOME without an extension) only get the window.
 
-The app has no state of its own. Only "Show the Autachi VPN icon when I log in" is
-stored, in the login items of your system.
+"Show the Autachi VPN icon when I log in" is stored in the login items of your
+system. The app turns it on when it runs for the first time and then leaves it to
+you. The empty file `autachi-vpn-desktop/autostart-configured` in your config
+directory remembers that; it's the only state of the app. Debug builds never touch
+the login items.
 
 ## Create a network
 
 *Networks → Create network* asks for the name of the network, which is its DNS
-domain, and for the role of this device:
+suffix, a label for this device and a password for the root key. This device becomes
+a seed and a client: a new network needs a seed or a server, and as a client the
+device can use the network right away. You can change that later under *Devices*.
 
-- **Seed** hands out changes of the network. It's the default because a new
-  network needs a seed or a server.
-- **Client, server or neither** decides whether the device can also use the
-  network. Only a server needs a name.
+*Advanced options*:
 
-It also asks where to keep the root key:
+- **Public n0 relays** — on by default. Without them, the network needs its own
+  relays.
+- **Open network** — everyone with an invite can join.
+- **Save the root key to a file** — safer when you store the file somewhere else:
+  whoever breaks into this device can't take over the network. To change seeds,
+  relays or the open setting, add the file under *Keys*, save, and delete the key
+  again.
+- **No password** for the root key.
+- **Signing key** — it never expires unless you set how many days it's valid. An
+  expiry date limits the damage if someone steals the key, but you have to renew it
+  in time under *Keys*.
 
-- **On this device** — convenient, because you can change everything in the app.
-  Back it up: without the root key, nobody can ever change the seeds and relays.
-- **In a file** — safer when you store the file somewhere else: whoever breaks
-  into this device can't take over the network. To change seeds, relays or the
-  open setting, add the file under *Keys*, save, and delete the key again.
+A root key on this device is convenient, because you can change everything in the
+app. Back it up under *Keys*: without the root key, nobody can ever change the seeds
+and relays.
 
-The root key has a password unless you turn that off. The app asks for it when it
-needs the root key: to change seeds, relays or the open setting, and to renew the
-signing key. You can set, change or remove the password under *Keys*. See
-[Root key password](custom-dns.md#root-key-password).
+The app asks for the password when it needs the root key: to change seeds, relays or
+the open setting, and to renew the signing key. You can set, change or remove it under
+*Keys*. See [Root key password](custom-dns.md#root-key-password).
 
-To add a device, enter its EndpointID under *Servers* or *Clients*, save, and send
-it an invite. The invite for *Any member* suits nearly everyone. The form covers
-everything in [`network.yaml`](custom-dns.md); *Edit as YAML* shows the same
-network as text, e.g. to copy many entries at once.
+## Manage a network
+
+Click a network under *Networks* to see its devices:
+
+- *Add device* needs the EndpointID of the device. Every device is a client unless
+  you turn on *Server*, which also needs a DNS name. *Seed* is under *Advanced
+  options*, where a seed can also be *Only a seed*: then it's neither a client nor a
+  server.
+- All new devices can use the same invite. Add a device first, then send it the
+  invite. An invite for a certain seed or server, which can't reach the others yet,
+  needs the command [`autachi-vpn network invite --to`](custom-dns.md).
+- *Who can join* and *Relays* need the root key.
+- *Other DNS records* are the ones that don't belong to a device, e.g. `CNAME`,
+  `MX` and `TXT`.
+- *Network as YAML* shows everything in [`network.yaml`](custom-dns.md) as text, e.g.
+  to copy many entries at once.
+
+Without the network's signing key on this device, the page only shows the servers,
+the invite and the keys.
 
 ## Settings
 
-There are forms for the [firewall](networking.md), DNS servers, connections, the
-[hidden relay](hidden-relay.md) and routes. *Edit as YAML* shows the same
-document as text. Saving a form rewrites the document, so comments that you wrote
-into the YAML get lost; saving the text keeps them.
+The overview shows the [firewall](networking.md) rules, the DNS servers, the
+[hidden relay](hidden-relay.md) and routes, each with a button to edit them. The DNS
+servers decide who sees which names you look up. Rarely needed settings are under
+*Settings*.
 
-The mobile apps have the same settings under *Settings*. There, *Paste YAML*
-replaces settings with the YAML in the clipboard: a text with only `firewall:`
+The ports of a firewall rule are separated by commas and have the same format as in
+the YAML, e.g. `443, 8000-9000, 53/udp`.
+
+*Settings → All settings as YAML* shows the documents as text. Some settings, e.g.
+the forwarded port, only exist there. Saving a form rewrites its document, so
+comments that you wrote into the YAML get lost; saving the text keeps them.
+
+On a phone, the overview only shows the DNS servers, and *Settings* has the few
+others that make sense there. Everything else, e.g. firewall rules, needs the YAML: *Paste YAML* replaces settings with the YAML in the clipboard: a text with only `firewall:`
 changes the firewall and keeps the rest. *Copy as YAML* copies all of them, e.g.
 for another device.
 

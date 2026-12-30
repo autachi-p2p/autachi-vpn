@@ -1,13 +1,11 @@
-//! Editing the parts of a network that need the root key: who may join, seeds
-//! and relays.
+//! Editing the parts of a network that need the root key: who may join and the
+//! relays. Also has the fields that several forms use.
 
 use super::theme;
 use crate::texts;
 use anyhow::Result;
-use autachi_vpn::networks::{
-    EndpointEntry, NetworkConfig, NetworkHiddenRelay, NetworkRelay, NetworkRelaySet,
-};
-use eframe::egui::{TextEdit, TextStyle, Ui, WidgetText};
+use autachi_vpn::networks::{NetworkConfig, NetworkHiddenRelay, NetworkRelay, NetworkRelaySet};
+use eframe::egui::{DragValue, TextEdit, TextStyle, Ui, WidgetText};
 
 /// Checks and normalizes an edited network like the YAML import does.
 pub fn validate(config: &NetworkConfig) -> Result<NetworkConfig> {
@@ -15,12 +13,40 @@ pub fn validate(config: &NetworkConfig) -> Result<NetworkConfig> {
 }
 
 pub fn edit_open(ui: &mut Ui, config: &mut NetworkConfig) {
-    theme::switch(ui, &mut config.open, texts::open_network());
+    let hint = texts::open_network_hint();
+    theme::switch_with_hint(ui, &mut config.open, texts::open_network(), hint);
+}
+
+/// How long a signing key is valid.
+pub struct Expiry {
+    pub expires: bool,
+    days: i64,
+}
+
+impl Expiry {
+    pub fn new(expires: bool) -> Self {
+        Self { expires, days: 365 }
+    }
+
+    /// 0 means that the key never expires.
+    pub fn valid_days(&self) -> i64 {
+        if self.expires { self.days } else { 0 }
+    }
+
+    pub fn edit(&mut self, ui: &mut Ui) {
+        theme::radio(ui, &mut self.expires, false, texts::never_expires());
+        ui.horizontal_wrapped(|ui| {
+            theme::radio(ui, &mut self.expires, true, texts::valid_days());
+            let days = DragValue::new(&mut self.days).range(1..=36500);
+            ui.add_enabled(self.expires, days);
+        });
+    }
 }
 
 pub fn edit_relays(ui: &mut Ui, config: &mut NetworkConfig) {
-    theme::switch(ui, &mut config.n0, texts::use_n0());
-    theme::hint(ui, texts::n0_hint());
+    theme::with_help(ui, &[texts::n0_hint()], |ui| {
+        theme::switch(ui, &mut config.n0, texts::use_n0());
+    });
     let mut removed = None;
     for (index, set) in config.relay_sets.iter_mut().enumerate() {
         ui.push_id(index, |ui| {
@@ -95,21 +121,6 @@ fn new_hidden_relay() -> NetworkHiddenRelay {
     NetworkHiddenRelay {
         host: String::new().into(),
         key: String::new(),
-    }
-}
-
-/// Seeds or clients.
-pub fn edit_endpoints(ui: &mut Ui, entries: &mut Vec<EndpointEntry>, description: &str, add: &str) {
-    edit_rows(ui, entries, |ui, entry| {
-        let [description_width, endpoint_width] = split_width(ui, 0.0, 0.32);
-        text_field(ui, &mut entry.description, description, description_width);
-        text_field(ui, &mut entry.endpoint, "EndpointID", endpoint_width);
-    });
-    if ui.button(add).clicked() {
-        entries.push(EndpointEntry {
-            endpoint: String::new(),
-            description: String::new(),
-        });
     }
 }
 

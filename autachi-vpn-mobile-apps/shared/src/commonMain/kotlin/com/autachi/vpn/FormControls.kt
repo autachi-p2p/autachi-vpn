@@ -3,21 +3,21 @@ package com.autachi.vpn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuAnchorType
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
@@ -26,24 +26,29 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.autachi.vpn.resources.Res
+import com.autachi.vpn.resources.advanced
+import com.autachi.vpn.resources.cancel
+import com.autachi.vpn.resources.edit
 import com.autachi.vpn.resources.remove
 import org.jetbrains.compose.resources.stringResource
 
 /** A titled card. */
 @Composable
 internal fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlatCard {
         Text(title, style = MaterialTheme.typography.titleMedium)
-        FlatCard(content)
+        content()
     }
 }
 
@@ -73,6 +78,69 @@ internal fun Hint(text: String) {
     )
 }
 
+/** An EndpointID or a similar long code. */
+@Composable
+internal fun TechnicalText(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+    )
+}
+
+/** A setting with its value that is edited on another page. */
+@Composable
+internal fun SettingRow(name: String, value: String, onEdit: () -> Unit) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(name)
+            Hint(value)
+        }
+        OutlinedButton(onClick = onEdit) { Text(stringResource(Res.string.edit)) }
+    }
+}
+
+/** Rarely needed content that the user has to open. */
+@Composable
+internal fun AdvancedOptions(content: @Composable () -> Unit) {
+    var isOpen by rememberSaveable { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = { isOpen = !isOpen }) {
+            Icon(ForwardIcon, contentDescription = null, Modifier.rotate(if (isOpen) 90f else 0f))
+            Text(stringResource(Res.string.advanced), modifier = Modifier.padding(start = 4.dp))
+        }
+        if (isOpen) content()
+    }
+}
+
+@Composable
+internal fun ConfirmDialog(
+    title: String,
+    text: String,
+    confirm: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(confirm) } },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(Res.string.cancel)) }
+        },
+    )
+}
+
+/** Buttons that continue on the next line if there are too many. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ButtonRow(content: @Composable () -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+}
+
 @Composable
 internal fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
@@ -87,19 +155,6 @@ internal fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> U
     }
 }
 
-/** A switch for a setting that starts with [default] when it's turned on. */
-@Composable
-internal fun <T : Any> OptionalSetting(
-    label: String,
-    value: T?,
-    default: () -> T,
-    onChange: (T?) -> Unit,
-    content: @Composable (T) -> Unit,
-) {
-    SwitchRow(label, value != null) { onChange(if (it) default() else null) }
-    value?.let { content(it) }
-}
-
 @Composable
 internal fun RadioRow(label: String, selected: Boolean, onSelect: () -> Unit) {
     Row(
@@ -111,21 +166,6 @@ internal fun RadioRow(label: String, selected: Boolean, onSelect: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected = selected, onClick = null)
-        Text(label)
-    }
-}
-
-@Composable
-internal fun CheckboxRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .toggleable(checked, role = Role.Checkbox, onValueChange = onChange)
-            .padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Checkbox(checked = checked, onCheckedChange = null)
         Text(label)
     }
 }
@@ -179,43 +219,8 @@ internal fun InputList(
             InputField(label, value, Modifier.weight(1f), keyboard) {
                 onChange(values.replaced(index, it))
             }
-            TextButton(onClick = { onChange(values.without(index)) }) { Text(stringResource(Res.string.remove)) }
-        }
-    }
-}
-
-/** Shows the chosen one of [options] and lets the user choose another one. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun <T> Dropdown(
-    label: String,
-    options: List<T>,
-    selected: T,
-    name: @Composable (T) -> String,
-    onSelect: (T) -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    ExposedDropdownMenuBox(expanded, onExpandedChange = { expanded = it }) {
-        OutlinedTextField(
-            value = name(selected),
-            onValueChange = {},
-            modifier = Modifier
-                .fillMaxWidth()
-                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
-            readOnly = true,
-            singleLine = true,
-            label = { Text(label) },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
-        )
-        ExposedDropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-            options.forEach { option ->
-                DropdownMenuItem(
-                    text = { Text(name(option)) },
-                    onClick = {
-                        expanded = false
-                        onSelect(option)
-                    },
-                )
+            IconButton(onClick = { onChange(values.without(index)) }) {
+                Icon(CloseIcon, stringResource(Res.string.remove))
             }
         }
     }

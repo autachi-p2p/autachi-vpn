@@ -1,6 +1,6 @@
 //! Starting the tray icon when the user logs in.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use auto_launch::{AutoLaunch, AutoLaunchBuilder};
 
 /// Starts only the tray icon, without a window.
@@ -29,4 +29,22 @@ fn entry() -> Result<AutoLaunch> {
         .set_app_path(&program.to_string_lossy())
         .set_args(&[ARGUMENT])
         .build()?)
+}
+
+/// Turns it on when the user opens the app for the first time. Later, the
+/// setting is up to the user.
+pub fn enable_once() -> Result<()> {
+    // The build folder of a developer must not end up in the login items.
+    if cfg!(debug_assertions) {
+        return Ok(());
+    }
+    let dir = dirs::config_dir().context("the user has no config directory")?;
+    let marker = dir.join("autachi-vpn-desktop").join("autostart-configured");
+    if marker.exists() {
+        return Ok(());
+    }
+    set_enabled(true)?;
+    std::fs::create_dir_all(marker.parent().context("the marker is in a directory")?)?;
+    std::fs::write(marker, "")?;
+    Ok(())
 }

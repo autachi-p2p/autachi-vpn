@@ -1,10 +1,10 @@
 //! The list of joined networks.
 
-use super::{App, Question, Screen, create, join, network, theme};
+use super::{App, Question, Screen, create, network, theme};
 use crate::texts;
-use autachi_vpn::control::{ControlRequest, request_data, request_ok};
+use autachi_vpn::control::{ControlRequest, request_ok};
 use autachi_vpn::manage;
-use autachi_vpn::networks::{SyncOutcome, ZoneInfo};
+use autachi_vpn::networks::ZoneInfo;
 use eframe::egui::Ui;
 
 pub fn show(ui: &mut Ui, app: &mut App) {
@@ -15,7 +15,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
     }
     ui.horizontal_wrapped(|ui| {
         if theme::primary_button(ui, texts::join_network()) {
-            app.join = Some(join::JoinDialog::default());
+            app.is_joining = true;
         }
         if ui.button(texts::create_network()).clicked() {
             app.open(Screen::Create(Box::new(create::CreateForm::new())));
@@ -26,53 +26,36 @@ pub fn show(ui: &mut Ui, app: &mut App) {
         theme::hint(ui, texts::no_networks());
     }
     for zone in app.networks.clone() {
-        theme::card(ui, |ui| network_card(ui, app, &zone));
+        ui.add_space(8.0);
+        network_entry(ui, app, &zone);
     }
 }
 
-fn network_card(ui: &mut Ui, app: &mut App, zone: &ZoneInfo) {
-    theme::subtitle(ui, &zone.domain);
-    ui.label(summary(zone));
-    if !zone.valid_now {
-        ui.colored_label(ui.visuals().error_fg_color, texts::root_key_expired());
-    }
-    ui.horizontal_wrapped(|ui| {
-        if ui.button(texts::manage()).clicked() {
-            network::load(app, zone.domain.clone());
-        }
-        if ui.button(texts::refresh()).clicked() {
-            refresh(app, zone.root.clone());
-        }
-        if theme::text_button(ui, texts::leave()) {
-            ask_to_leave(app, zone);
+fn network_entry(ui: &mut Ui, app: &mut App, zone: &ZoneInfo) {
+    let clicked = theme::list_entry(ui, &zone.domain, |ui| {
+        theme::hint(ui, &summary(zone));
+        if !zone.valid_now {
+            theme::error(ui, texts::root_key_expired());
         }
     });
+    if clicked {
+        network::load(app, zone.domain.clone());
+    }
 }
 
 fn summary(zone: &ZoneInfo) -> String {
-    let mut parts = vec![texts::dns_records(zone.record_count)];
-    if zone.full_state {
-        parts.push(texts::member_count(zone.member_count));
-    }
+    // Without the list of clients, only the servers are known.
+    let label = if zone.full_state {
+        texts::devices()
+    } else {
+        texts::servers()
+    };
+    let mut summary = format!("{label}: {}", zone.member_count);
     if zone.open {
-        parts.push(texts::open_to_everyone().into());
+        summary += " · ";
+        summary += texts::open_to_everyone();
     }
-    parts.join(" · ")
-}
-
-fn refresh(app: &mut App, network: String) {
-    let dir = app.config_dir.clone();
-    let request =
-        async move { request_data::<SyncOutcome>(&dir, ControlRequest::Refresh { network }).await };
-    app.run(texts::refreshing(), request, |app, outcome| {
-        app.reload_networks();
-        let reached = texts::refreshed(outcome.succeeded, outcome.attempted);
-        if outcome.succeeded == 0 && !outcome.errors.is_empty() {
-            app.show_error(format!("{reached}: {}", outcome.errors.join("; ")));
-        } else {
-            app.show_message(reached);
-        }
-    });
+    summary
 }
 
 /// Warns about the keys that get deleted.
@@ -85,12 +68,9 @@ pub fn ask_to_leave(app: &mut App, zone: &ZoneInfo) {
     };
     app.run(texts::checking_keys(), task, |app, (zone, keys)| {
         let mut text = texts::leave_text().to_string();
-        if keys.root.is_some() {
+        if keys.root.is_some() || keys.signing_grant.is_some() {
             text += "\n\n";
-            text += texts::leave_root_key();
-        } else if keys.signing_grant.is_some() {
-            text += "\n\n";
-            text += texts::leave_signing_key();
+            text += texts::leave_keys();
         }
         confirm_leaving(app, zone, text);
     });
@@ -108,7 +88,7 @@ fn confirm_leaving(app: &mut App, zone: ZoneInfo, text: String) {
         let request = async move { request_ok(&dir, ControlRequest::Remove { network }).await };
         app.run(texts::leaving(), request, move |app, _| {
             app.show_message(texts::left_network(domain));
-            app.reload_networks();
+            app.reload();
             app.open(Screen::Networks);
         });
     };

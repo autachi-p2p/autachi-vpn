@@ -1,7 +1,7 @@
 package com.autachi.vpn
 
 import com.autachi.vpn.resources.Res
-import com.autachi.vpn.resources.copied_relay_key
+import com.autachi.vpn.resources.enter_dns_server
 import com.autachi.vpn.resources.joined
 import com.autachi.vpn.resources.left_network
 import com.autachi.vpn.resources.not_an_invite
@@ -142,6 +142,10 @@ public class VpnViewModel(
     public fun saveSettings() {
         val settings = _settings.value ?: return
         launch {
+            // The core would ignore it and use the normal DNS.
+            if (settings.dnsServers.isNotEmpty() && settings.dnsServers.all(String::isBlank)) {
+                throw SettingsException(getString(Res.string.enter_dns_server))
+            }
             service.saveSettings(settings)
             service.restart()
             loadSettings()
@@ -169,14 +173,6 @@ public class VpnViewModel(
         launch {
             copy(service.settingsToYaml(settings))
             _message.value = getString(Res.string.settings_copied)
-        }
-    }
-
-    /** Hand the public key of this device's hidden relay to [copy]. */
-    public fun copyRelayKey(copy: (String) -> Unit) {
-        launch {
-            copy(service.relayKey())
-            _message.value = getString(Res.string.copied_relay_key)
         }
     }
 
@@ -230,6 +226,14 @@ public class VpnViewModel(
             } finally {
                 importing.value = false
             }
+        }
+    }
+
+    /** Hands the invite that all new devices of [network] can use to [share]. */
+    public fun shareInvite(network: NetworkInfo, share: (InviteFile) -> Unit) {
+        launch {
+            val name = network.domain.replace('@', '-').replace('.', '-')
+            share(InviteFile("$name.$INVITE_FILE_EXTENSION", service.exportInvite(network.root)))
         }
     }
 

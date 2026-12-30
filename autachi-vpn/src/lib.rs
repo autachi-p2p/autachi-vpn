@@ -25,6 +25,7 @@ pub mod policy;
 pub mod ports;
 pub mod protocol;
 pub mod service;
+pub mod storage;
 pub mod tun;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod tun_apple;

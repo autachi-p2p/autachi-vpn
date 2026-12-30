@@ -1,12 +1,12 @@
 //! The node's persistent secret key (its EndpointID identity).
 
-use crate::fsutil::write_private;
+use crate::fsutil::{read_private, write_private};
 use anyhow::{Context, Result};
 use iroh::SecretKey;
 use std::path::{Path, PathBuf};
 use tracing::info;
 
-const KEY_FILE: &str = "secret.key";
+pub(crate) const KEY_FILE: &str = "secret.key";
 
 /// The node key stored as `<state_dir>/secret.key`, readable only by the
 /// owner.
@@ -24,22 +24,22 @@ impl FileKeyStore {
 
     /// The stored key, or a newly created one if the store is empty.
     pub fn load_or_create(&self) -> Result<SecretKey> {
-        match std::fs::read(&self.key_path) {
-            Ok(bytes) => decode(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        match read_private(&self.key_path).context("failed to read key file")? {
+            Some(bytes) => decode(bytes),
+            None => {
                 let key = SecretKey::generate();
                 write_private(&self.key_path, key.to_bytes())
                     .context("failed to write key file")?;
                 info!("Created node key {}", self.key_path.display());
                 Ok(key)
             }
-            Err(e) => Err(e).context("failed to read key file"),
         }
     }
 
     /// The stored key; fails if there is none.
     pub fn load_key(&self) -> Result<SecretKey> {
-        decode(std::fs::read(&self.key_path).context("failed to read key file")?)
+        let bytes = read_private(&self.key_path).context("failed to read key file")?;
+        decode(bytes.context("there is no key file")?)
     }
 }
 

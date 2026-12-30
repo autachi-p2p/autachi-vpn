@@ -35,7 +35,7 @@ internal fun importPeerLan() {
         val copy = "$newDir.import"
         files.removeIfExists(copy)
         fileOperation { files.copyItemAtPath(oldDir, toPath = copy, error = it) }
-        writeDocuments(documentsInPreferences(PEERLAN_APP_GROUP), copy)
+        copyPlainDocuments(fromAppGroup = PEERLAN_APP_GROUP)
         files.removeIfExists(newDir)
         fileOperation { files.moveItemAtPath(copy, toPath = newDir, error = it) }
         defaults.setBool(true, forKey = KEY_IMPORTED)

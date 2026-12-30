@@ -9,10 +9,11 @@ use autachi_vpn::config::{
     RelayServerYaml, RouteEntry, RoutesConfig, VpnConfig, parse_endpoint_config,
     parse_firewall_config, parse_routes_config, read_document, write_document,
 };
+use autachi_vpn::fsutil::{read_optional, write_private};
 use autachi_vpn::networks::NetworkSelector;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use yaml_serde::Mapping;
 
 /// Everything the user can type is a string, so that the form can keep an
@@ -65,16 +66,32 @@ struct Route {
 }
 
 /// The three YAML documents that the apps store.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-struct Documents {
-    endpoint: String,
-    firewall: String,
-    routes: String,
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct Documents {
+    pub endpoint: String,
+    pub firewall: String,
+    pub routes: String,
+}
+
+fn documents_file(config_dir: &Path) -> PathBuf {
+    autachi_vpn::config::state_dir(config_dir).join("settings.json")
+}
+
+/// The saved documents, or none if the app never saved any.
+pub fn load_documents(config_dir: &Path) -> Result<Option<Documents>> {
+    let json = read_optional(&documents_file(config_dir))?;
+    let documents = json.map(|json| serde_json::from_str(&json)).transpose();
+    documents.context("failed to parse the saved settings")
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Request {
+    /// The saved documents.
+    Load,
+    Save {
+        documents: Documents,
+    },
     Read {
         documents: Documents,
     },
@@ -100,6 +117,12 @@ pub fn respond(config_dir: &Path, request: &str) -> String {
 
 fn answer(config_dir: &Path, request: &str) -> Result<Value> {
     Ok(match serde_json::from_str(request)? {
+        Request::Load => json!({ "documents": load_documents(config_dir)? }),
+        Request::Save { documents } => {
+            let json = serde_json::to_vec(&documents)?;
+            write_private(&documents_file(config_dir), json)?;
+            json!({})
+        }
         Request::Read { documents } => json!({ "settings": Settings::read(&documents)? }),
         Request::Write { settings } => json!({ "documents": settings.write()? }),
         Request::Replace { settings, yaml } => {

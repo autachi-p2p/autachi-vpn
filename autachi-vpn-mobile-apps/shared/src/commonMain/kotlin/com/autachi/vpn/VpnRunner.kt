@@ -28,7 +28,7 @@ public data class RoutedRange(
  * extension via the UniFFI Swift bindings) lives in the app module; this
  * interface is the contract the shared UI code uses.
  */
-public interface VpnRunner {
+public interface VpnRunner : SettingsCore {
     /**
      * Build the node around the given TUN fd and run it in the background.
      *
@@ -37,9 +37,6 @@ public interface VpnRunner {
      * @throws VpnStartException when a document is invalid or startup fails.
      */
     public suspend fun start(documents: SettingsDocuments, tunFd: Int)
-
-    /** Lets the core read, check or write settings, see [readSettings]. */
-    public suspend fun settingsRequest(request: String): String
 
     /**
      * Stop the node: the tunnel fd is closed and relay sessions are shut

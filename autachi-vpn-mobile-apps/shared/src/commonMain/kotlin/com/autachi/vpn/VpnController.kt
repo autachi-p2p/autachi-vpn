@@ -41,7 +41,7 @@ public fun interface ConnectionStatsListener {
  * via [isRunning] and reports failures as events via [errors] (errors are
  * consumed, so they are not state).
  */
-public interface VpnController {
+public interface VpnController : SettingsCore {
     /** Whether the tunnel is currently up. */
     public val isRunning: StateFlow<Boolean>
 
@@ -53,9 +53,6 @@ public interface VpnController {
 
     /** One-time failure events (e.g. VPN slot taken, consent denied). */
     public val errors: SharedFlow<String>
-
-    /** The saved settings. */
-    public val documents: StateFlow<SettingsDocuments>
 
     /** This node's stable z32 EndpointID. */
     public fun nodeId(): String
@@ -107,9 +104,6 @@ public interface VpnController {
 
     /** Persist the settings; restarts the tunnel when it is running or starting. */
     public suspend fun saveDocuments(documents: SettingsDocuments)
-
-    /** Lets the core read, check or write settings, see [readSettings]. */
-    public suspend fun settingsRequest(request: String): String
 }
 
 /**

@@ -17,6 +17,8 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
     private let logger = Logger(subsystem: "com.autachi.vpn", category: "PacketTunnel")
     private var bridge: PacketFlowBridge?
     private var node: Node?
+    /// The settings that the node was started with.
+    private var documents = Documents(endpoint: "", firewall: "", routes: "")
     /// Reports network changes and wakeups to the core (iroh can't reliably
     /// detect them inside the tunnel extension); cancelled in `stopNode`.
     private var pathMonitor: NWPathMonitor?
@@ -34,21 +36,27 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
     ) {
         logger.info("startTunnel requested")
         let configDir = Self.vpnConfigDir()
-        let endpointConfig = configDocument("endpoint_config")
-        let firewallConfig = configDocument("firewall")
-        let routesConfig = configDocument("routes")
-
         // Derives the identity (and the tunnel address) from the App Group
         // config dir shared with the app; owns the tokio runtime from here on.
-        let node = Node(configDir: configDir.path)
+        let node: Node
+        let documents: Documents
+        do {
+            node = try Node(configDir: configDir.path, storageKey: nil)
+            documents = try node.storedDocuments() ?? documentsOfOlderVersion()
+        } catch {
+            logger.error("could not open the saved data: \(error.localizedDescription)")
+            completionHandler(error)
+            return
+        }
         self.node = node
+        self.documents = documents
         let matchDomains = (try? node.dnsEntries()) ?? []
 
         setTunnelNetworkSettings(
             tunnelNetworkSettings(
                 nodeIpv6: node.nodeIpv6(),
-                mtu: node.tunMtu(endpointConfigYaml: endpointConfig),
-                fullDnsProxy: endpointConfig.split(separator: "\n").contains {
+                mtu: node.tunMtu(endpointConfigYaml: documents.endpoint),
+                fullDnsProxy: documents.endpoint.split(separator: "\n").contains {
                     $0.trimmingCharacters(in: .whitespaces).hasPrefix("dns_upstreams:")
                 },
                 matchDomains: matchDomains
@@ -65,9 +73,7 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
             }
             self.startNode(
                 node: node,
-                endpointConfig: endpointConfig,
-                firewallConfig: firewallConfig,
-                routesConfig: routesConfig,
+                documents: documents,
                 completionHandler: completionHandler
             )
         }
@@ -75,9 +81,7 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
 
     private func startNode(
         node: Node,
-        endpointConfig: String,
-        firewallConfig: String,
-        routesConfig: String,
+        documents: Documents,
         completionHandler: @escaping (Error?) -> Void
     ) {
         guard let bridge = PacketFlowBridge(packetFlow: packetFlow) else {
@@ -92,9 +96,9 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
             // Ownership of the fd transfers to the core; it closes it on stop,
             // which unblocks the pump.
             try node.start(
-                endpointConfigYaml: endpointConfig,
-                firewallYaml: firewallConfig,
-                routesYaml: routesConfig,
+                endpointConfigYaml: documents.endpoint,
+                firewallYaml: documents.firewall,
+                routesYaml: documents.routes,
                 tunFd: bridge.tunFd
             )
             logger.info("node started")
@@ -163,7 +167,7 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
     /// removal only takes effect after the settings are replaced.
     private func refreshDnsSettings() {
         guard let node = node else { return }
-        let endpointConfig = configDocument("endpoint_config")
+        let endpointConfig = documents.endpoint
         let matchDomains = (try? node.dnsEntries()) ?? []
         let fullDnsProxy = endpointConfig.split(separator: "\n").contains {
             $0.trimmingCharacters(in: .whitespaces).hasPrefix("dns_upstreams:")
@@ -210,7 +214,7 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
             NEIPv6Route(destinationAddress: "0200::53", networkPrefixLength: 128),
         ]
         if let node = node,
-           let routedRanges = try? node.routedRanges(routesYaml: configDocument("routes")) {
+           let routedRanges = try? node.routedRanges(routesYaml: documents.routes) {
             for range in routedRanges {
                 v6Routes.append(
                     NEIPv6Route(
@@ -379,14 +383,15 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
         bridge = nil
     }
 
-    private func configDocument(_ key: String) -> String {
-        if let tunnelProtocol = protocolConfiguration as? NETunnelProviderProtocol,
-           let providerConfig = tunnelProtocol.providerConfiguration,
-           let config = providerConfig[key] as? String {
-            return config
-        }
-        logger.warning("no \(key) in providerConfiguration; using empty default")
-        return ""
+    /// Older versions of the app passed the settings in the VPN configuration.
+    /// iOS can start the tunnel after an update before the app saves them.
+    private func documentsOfOlderVersion() -> Documents {
+        let config = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
+        return Documents(
+            endpoint: config?["endpoint_config"] as? String ?? "",
+            firewall: config?["firewall"] as? String ?? "",
+            routes: config?["routes"] as? String ?? ""
+        )
     }
 
     /// The App Group container subdir where the node identity and peers cache

@@ -105,12 +105,34 @@ key.
 - There is no rotation or revocation of a node key itself. To retire a node,
   remove it from the clients and servers of its networks; to reset an
   identity, stop the service, delete the key and start the service again.
-- Mobile apps store the same `secret.key` inside the app's private container.
-  It isn't encrypted beyond the phone's own storage encryption. The apps keep
-  their data out of backups and transfers to a new phone, because two devices
-  must not have the same identity. A new phone gets a new EndpointID and has to
-  join its networks again. iOS only lets an app exclude files, so everything,
-  including the settings, is in one excluded folder.
+- The mobile apps store the same `secret.key` [encrypted](#mobile-storage).
+
+## Mobile storage
+
+The mobile apps encrypt all files in their state folder: the node key, the
+relay key, the networks and the settings (`storage.rs`). Copied files are useless
+without the phone. It doesn't help against malware that controls the app or the
+phone, because that can use the key like the app does.
+
+- The files are encrypted with XChaCha20-Poly1305 and a random 32-byte storage
+  key. The file name is authenticated, so files can't be swapped.
+- On Android, the storage key is in `storage.key`, encrypted with an AES-256-GCM
+  key that can't leave the Android Keystore (`StorageKey.kt`).
+- On iOS, the storage key is in the Keychain, where only the app and its tunnel
+  extension can read it (`keychain.rs`). It never leaves the device.
+- The VPN also starts in the background, so the key is available without
+  Face ID or a fingerprint. On iOS, that's from the first unlock after a reboot.
+- If the storage key is lost or doesn't fit, the app shows an error and
+  doesn't create a new identity. To start over, delete the app's data (Android)
+  or the app (iOS).
+- Files of older versions are encrypted at the first start. The flash memory can
+  still contain remains of the plain files.
+- Not encrypted: whether the VPN should run after a reboot (Android) and
+  whether the data of PeerLAN was imported (iOS).
+
+The apps keep their data out of backups and transfers to a new phone, because
+two devices must not have the same identity. A new phone gets a new EndpointID
+and has to join its networks again.
 
 ## Networks and DNS
 

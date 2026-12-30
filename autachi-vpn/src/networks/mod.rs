@@ -13,7 +13,7 @@
 mod clients;
 mod dns_answer;
 mod grant;
-mod grant_key;
+pub(crate) mod grant_key;
 mod invite;
 mod network_config;
 mod relays;

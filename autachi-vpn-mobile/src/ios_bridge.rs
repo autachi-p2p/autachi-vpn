@@ -17,9 +17,9 @@ use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use crate::{Node, compute_dns_entries};
+use crate::{IntoVpnError, Node, VpnError, compute_dns_entries, open_storage};
 use autachi_vpn::keys::FileKeyStore;
 use serde_json::json;
 
@@ -43,6 +43,7 @@ fn node_id(config_dir: &Path) -> Option<String> {
     if cached.is_none() {
         // Derive (and persist on first run) the identity, the same way
         // `Node::new` does, so the UI can show the node id without a tunnel.
+        open_storage(config_dir, None).ok()?;
         *cached = FileKeyStore::in_dir(&autachi_vpn::config::state_dir(config_dir))
             .load_or_create()
             .ok()
@@ -95,16 +96,20 @@ pub extern "C" fn vpn_bridge_dns_entries(config_dir: *const c_char) -> *mut c_ch
     let Some(dir) = cstr_to_string(config_dir) else {
         return null_mut();
     };
-    match compute_dns_entries(&PathBuf::from(dir)) {
+    let dir = PathBuf::from(dir);
+    let entries = open_storage(&dir, None)
+        .storage()
+        .and_then(|()| compute_dns_entries(&dir));
+    match entries {
         Ok(entries) => into_buffer(&entries.join("\n")),
         Err(_) => null_mut(),
     }
 }
 
-fn node_for(config_dir: &str) -> std::sync::Arc<Node> {
+fn node_for(config_dir: &str) -> Result<Arc<Node>, VpnError> {
     // A fresh node loads the current on-disk snapshots, so changes made by the
     // tunnel extension are visible here.
-    Node::new(config_dir.to_string())
+    Node::new(config_dir.to_string(), None)
 }
 
 /// All joined networks as `{"ok":true,"zones":[...]}`, or an error envelope.
@@ -114,9 +119,9 @@ pub extern "C" fn vpn_bridge_dns_list(config_dir: *const c_char) -> *mut c_char 
     let Some(dir) = cstr_to_string(config_dir) else {
         return json_response(Err("missing config dir".into()));
     };
-    let node = node_for(&dir);
     json_response(
-        node.dns_list()
+        node_for(&dir)
+            .and_then(|node| node.dns_list())
             .map(|zones| json!({"ok": true, "zones": zones}))
             .map_err(|error| error.to_string()),
     )
@@ -133,9 +138,9 @@ pub extern "C" fn vpn_bridge_dns_import(
     let (Some(dir), Some(bundle)) = (cstr_to_string(config_dir), cstr_to_string(bundle)) else {
         return json_response(Err("missing config dir or invite".into()));
     };
-    let node = node_for(&dir);
     json_response(
-        node.dns_import_bundle(bundle, None)
+        node_for(&dir)
+            .and_then(|node| node.dns_import_bundle(bundle, None))
             .map(|zone| json!({"ok": true, "zone": zone}))
             .map_err(|error| error.to_string()),
     )
@@ -153,9 +158,9 @@ pub extern "C" fn vpn_bridge_dns_inspect_invite(
     let (Some(dir), Some(bundle)) = (cstr_to_string(config_dir), cstr_to_string(bundle)) else {
         return json_response(Err("missing config dir or invite".into()));
     };
-    let node = node_for(&dir);
     json_response(
-        node.dns_inspect_invite(bundle)
+        node_for(&dir)
+            .and_then(|node| node.dns_inspect_invite(bundle))
             .map(|invite| json!({"ok": true, "invite": invite}))
             .map_err(|error| error.to_string()),
     )
@@ -171,15 +176,15 @@ pub extern "C" fn vpn_bridge_dns_remove(
     let (Some(dir), Some(root)) = (cstr_to_string(config_dir), cstr_to_string(root)) else {
         return json_response(Err("missing config dir or root".into()));
     };
-    let node = node_for(&dir);
     json_response(
-        node.dns_remove(root)
+        node_for(&dir)
+            .and_then(|node| node.dns_remove(root))
             .map(|_| json!({"ok": true}))
             .map_err(|error| error.to_string()),
     )
 }
 
-/// Reads, checks and writes the settings documents for the app's forms, see the
+/// Reads, checks and saves the settings documents for the app's forms, see the
 /// settings module.  Works while the tunnel runs, too.  The caller owns the
 /// returned string.
 #[unsafe(no_mangle)]
@@ -190,5 +195,10 @@ pub extern "C" fn vpn_bridge_settings_request(
     let (Some(dir), Some(request)) = (cstr_to_string(config_dir), cstr_to_string(request)) else {
         return json_response(Err("missing config dir or request".into()));
     };
-    into_buffer(&crate::settings::respond(Path::new(&dir), &request))
+    let dir = PathBuf::from(dir);
+    let response = match open_storage(&dir, None).storage() {
+        Ok(()) => crate::settings::respond(&dir, &request),
+        Err(e) => json!({ "error": e.to_string() }).to_string(),
+    };
+    into_buffer(&response)
 }

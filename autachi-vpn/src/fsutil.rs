@@ -9,8 +9,14 @@ use std::path::Path;
 /// The parent directory is created if needed. The data goes to a temporary
 /// file that is created with owner-only permissions (so it is never readable
 /// by others) and is then renamed into place (so readers see either the old
-/// or the new contents).
+/// or the new contents). On mobile the file is encrypted, see
+/// [`crate::storage`].
 pub fn write_private(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
+    write_file(path, &crate::storage::seal(path, contents.as_ref())?)
+}
+
+/// [`write_private`] without encryption.
+pub(crate) fn write_file(path: &Path, contents: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("failed to create {}", parent.display()))?;
@@ -34,19 +40,26 @@ pub fn write_private(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
     let mut file = options
         .open(&temp)
         .with_context(|| format!("failed to create {}", temp.display()))?;
-    file.write_all(contents.as_ref())
+    file.write_all(contents)
+        // Otherwise a crash could leave an empty file instead of the old one.
+        .and_then(|()| file.sync_all())
         .with_context(|| format!("failed to write {}", temp.display()))?;
     drop(file);
     std::fs::rename(&temp, path).with_context(|| format!("failed to replace {}", path.display()))
 }
 
-/// Reads `path` as text, or `None` if it does not exist.
+/// Reads a file that [`write_private`] wrote, or `None` if it does not exist.
+pub fn read_private(path: &Path) -> Result<Option<Vec<u8>>> {
+    let contents = crate::storage::read(path)?;
+    contents
+        .map(|contents| crate::storage::unseal(path, contents))
+        .transpose()
+}
+
+/// [`read_private`] for text.
 pub fn read_optional(path: &Path) -> Result<Option<String>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).with_context(|| format!("failed to read {}", path.display())),
-    }
+    let text = read_private(path)?.map(String::from_utf8).transpose();
+    text.with_context(|| format!("failed to read {}", path.display()))
 }
 
 /// Owner SIDs allowed for the config folder and everything in it: SYSTEM,

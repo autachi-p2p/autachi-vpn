@@ -47,6 +47,15 @@ jni = "0.22"
 # on-device diagnostics).
 tracing-android = "0.2"
 
+# The Keychain holds the key that encrypts the state files.
+[target.'cfg(target_os = "ios")'.dependencies]
+core-foundation = "0.10"
+security-framework = "3.7"
+security-framework-sys = "2.17"
+
+[dev-dependencies]
+tempfile = "3"
+
 [[bin]]
 # Library-mode bindgen entry point: `cargo run -p autachi-vpn-mobile --bin uniffi-bindgen
 # -- generate --library <path to cdylib/lib> --language kotlin --out-dir <dir>`.

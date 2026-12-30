@@ -2,6 +2,7 @@ package com.autachi.vpn
 
 import android.content.Context
 import com.ensody.reactivestate.dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import uniffi.autachi_vpn_mobile.Node
 import uniffi.autachi_vpn_mobile.VpnException
@@ -12,8 +13,8 @@ import uniffi.autachi_vpn_mobile.VpnException
  * The UniFFI calls block on the Rust tokio runtime, so [start] and [stop] hop
  * to the IO dispatcher first; the cheap getters run synchronously.
  */
-class VpnRunnerImpl(configDir: String) : VpnRunner {
-    private val node: Node = Node(configDir)
+class VpnRunnerImpl(configDir: String, storageKey: ByteArray) : VpnRunner {
+    private val node: Node = Node(configDir, storageKey)
 
     override suspend fun start(documents: SettingsDocuments, tunFd: Int) {
         withContext(dispatchers.io) {
@@ -161,7 +162,8 @@ private fun VpnException.toNetworkException(): VpnNetworkException =
 /**
  * Process-wide holder for the single [VpnRunner].  The VPN service and the
  * (future) UI talk to the same instance so start/stop stay coherent; the node
- * owns a tokio runtime, so we build exactly one per process.
+ * owns a tokio runtime, so we build exactly one per process.  Throws if the
+ * saved data can't be decrypted.
  */
 object VpnRunnerHolder {
     @Volatile
@@ -171,7 +173,16 @@ object VpnRunnerHolder {
         val existing = runner
         if (existing != null) return existing
         return synchronized(this) {
-            runner ?: VpnRunnerImpl(context.applicationContext.filesDir.path).also { runner = it }
+            runner ?: create(context.applicationContext).also { runner = it }
         }
+    }
+
+    private fun create(context: Context): VpnRunner {
+        val runner = VpnRunnerImpl(context.filesDir.path, StorageKey.loadOrCreate(context))
+        VpnPrefs.plainDocuments(context)?.let { documents ->
+            runBlocking { runner.storeDocuments(documents) }
+            VpnPrefs.removePlainDocuments(context)
+        }
+        return runner
     }
 }

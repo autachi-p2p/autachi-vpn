@@ -20,6 +20,8 @@
 
 #[cfg(target_os = "ios")]
 mod ios_bridge;
+#[cfg(target_os = "ios")]
+mod keychain;
 mod settings;
 
 #[cfg(target_os = "android")]
@@ -72,6 +74,8 @@ use autachi_vpn::config::{
 };
 use autachi_vpn::dns::{DnsUpstream, DnsUpstreams};
 use autachi_vpn::keys::FileKeyStore;
+use autachi_vpn::storage::StorageKey;
+use settings::Documents;
 use tokio::runtime::Runtime;
 use tokio_util::sync::CancellationToken;
 
@@ -89,6 +93,9 @@ pub enum VpnError {
     /// The supplied YAML config could not be parsed.
     #[error("invalid config: {0}")]
     BadConfig(String),
+    /// The files can't be decrypted or the Keychain is unavailable.
+    #[error("can't open the saved data: {0}")]
+    Storage(String),
     /// Building or starting the node failed (endpoint bind, TUN fd, ...).
     #[error("start failed: {0}")]
     StartFailed(String),
@@ -100,6 +107,7 @@ pub enum VpnError {
 /// Converts errors into the matching [`VpnError`] variant.
 trait IntoVpnError<T> {
     fn bad_config(self) -> Result<T, VpnError>;
+    fn storage(self) -> Result<T, VpnError>;
     fn start_failed(self) -> Result<T, VpnError>;
     fn network(self) -> Result<T, VpnError>;
 }
@@ -107,6 +115,10 @@ trait IntoVpnError<T> {
 impl<T, E: std::fmt::Display> IntoVpnError<T> for Result<T, E> {
     fn bad_config(self) -> Result<T, VpnError> {
         self.map_err(|e| VpnError::BadConfig(e.to_string()))
+    }
+
+    fn storage(self) -> Result<T, VpnError> {
+        self.map_err(|e| VpnError::Storage(format!("{e:#}")))
     }
 
     fn start_failed(self) -> Result<T, VpnError> {
@@ -319,28 +331,33 @@ impl Node {
     /// where the identity key and trusted network snapshots live.  Creating the node derives
     /// (and persists on first run) the node's stable identity, so `node_id`
     /// works before `start`.
+    ///
+    /// `storage_key` are the 32 bytes that encrypt the files. iOS passes none,
+    /// because the core reads the Keychain itself.
     #[uniffi::constructor]
-    pub fn new(config_dir: String) -> Arc<Self> {
+    pub fn new(config_dir: String, storage_key: Option<Vec<u8>>) -> Result<Arc<Self>, VpnError> {
         install_tracing();
 
         let config_dir = PathBuf::from(config_dir);
+        open_storage(&config_dir, storage_key).storage()?;
         // Derive the stable identity up front (generates + persists the key on
         // first run) so the UI can show the node id without a tunnel.
         let node_id = FileKeyStore::in_dir(&autachi_vpn::config::state_dir(&config_dir))
             .load_or_create()
-            .ok()
-            .map(|key| key.public().to_z32());
+            .storage()?
+            .public()
+            .to_z32();
 
         let runtime = Runtime::new().expect("failed to build tokio runtime");
-        Arc::new(Self {
+        Ok(Arc::new(Self {
             runtime,
             config_dir,
             dns_upstreams: Arc::new(DnsUpstreams::new()),
-            node_id: Mutex::new(node_id),
+            node_id: Mutex::new(Some(node_id)),
             state: Mutex::new(None),
             stats_listener: Arc::new(Mutex::new(None)),
             tun_handle: Mutex::new(None),
-        })
+        }))
     }
 
     /// Build the node around the TUN fd the OS already created (Android's
@@ -684,7 +701,12 @@ impl Node {
             .map_or(autachi_vpn::DEFAULT_TUN_MTU, |config| config.value.mtu)
     }
 
-    /// Reads, checks and writes the settings documents for the app's forms, see
+    /// The settings that the app saved, or none if it never did.
+    pub fn stored_documents(&self) -> Result<Option<Documents>, VpnError> {
+        settings::load_documents(&self.config_dir).storage()
+    }
+
+    /// Reads, checks and saves the settings documents for the app's forms, see
     /// the settings module.
     pub fn settings_request(&self, request: String) -> String {
         settings::respond(&self.config_dir, &request)
@@ -705,6 +727,18 @@ impl Node {
             .map(|running| !running.task.is_finished())
             .unwrap_or(false)
     }
+}
+
+/// Has to be called before anything reads or writes the files in `config_dir`.
+fn open_storage(config_dir: &Path, key: Option<Vec<u8>>) -> anyhow::Result<()> {
+    let key = match key {
+        Some(key) => StorageKey::from_bytes(&key)?,
+        #[cfg(target_os = "ios")]
+        None => keychain::load_or_create_key()?,
+        #[cfg(not(target_os = "ios"))]
+        None => anyhow::bail!("there is no storage key"),
+    };
+    autachi_vpn::storage::open(config_dir, key)
 }
 
 /// The trusted root domains currently served by this node.
@@ -757,14 +791,47 @@ fn install_tracing() {
 mod tests {
     use super::*;
     use std::net::Ipv6Addr;
+    use tempfile::TempDir;
+
+    fn node_in(dir: &TempDir) -> Arc<Node> {
+        let path = dir.path().to_string_lossy().to_string();
+        // A process can only use one key.
+        Node::new(path, Some(vec![7; 32])).unwrap()
+    }
+
+    #[test]
+    fn everything_in_the_state_dir_is_encrypted() {
+        let dir = TempDir::new().unwrap();
+        let state = dir.path().join("state");
+        // An older version left a plain identity behind.
+        let key = iroh::SecretKey::generate();
+        std::fs::create_dir(&state).unwrap();
+        std::fs::write(state.join("secret.key"), key.to_bytes()).unwrap();
+
+        let node = node_in(&dir);
+        assert_eq!(node.node_id(), key.public().to_z32());
+        assert_eq!(node.stored_documents().unwrap(), None);
+        let documents = Documents {
+            endpoint: "mtu: 1300".into(),
+            ..Default::default()
+        };
+        let save = serde_json::json!({ "op": "save", "documents": documents });
+        node.settings_request(save.to_string());
+        node.settings_request(r#"{"op":"relayKey"}"#.into());
+
+        let node = node_in(&dir);
+        assert_eq!(node.node_id(), key.public().to_z32());
+        assert_eq!(node.stored_documents().unwrap(), Some(documents));
+        for name in ["secret.key", "relay.key", "settings.json"] {
+            let contents = std::fs::read(state.join(name)).unwrap();
+            assert!(contents.starts_with(b"autachi-encrypted-1\n"), "{name}");
+        }
+    }
 
     #[test]
     fn node_ipv6_derives_from_node_id() {
-        let dir =
-            std::env::temp_dir().join(format!("autachi-vpn-mobile-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let node = Node::new(dir.to_string_lossy().to_string());
+        let dir = TempDir::new().unwrap();
+        let node = node_in(&dir);
         let id = node.node_id();
         assert!(!id.is_empty(), "identity must be derived on construction");
         let ipv6 = node.node_ipv6();
@@ -776,11 +843,8 @@ mod tests {
 
     #[test]
     fn refresh_requires_a_running_node() {
-        let dir =
-            std::env::temp_dir().join(format!("autachi-vpn-mobile-refresh-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let node = Node::new(dir.to_string_lossy().to_string());
+        let dir = TempDir::new().unwrap();
+        let node = node_in(&dir);
         let root = format!("{:064x}", 0);
         assert!(matches!(
             node.dns_refresh(root),
@@ -790,11 +854,8 @@ mod tests {
 
     #[test]
     fn start_rejects_invalid_config() {
-        let dir =
-            std::env::temp_dir().join(format!("autachi-vpn-mobile-badcfg-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let node = Node::new(dir.to_string_lossy().to_string());
+        let dir = TempDir::new().unwrap();
+        let node = node_in(&dir);
         // Invalid YAML surfaces as BadConfig, before any TUN/network work.
         let result = node.start("dns: [not a bool".into(), String::new(), String::new(), -1);
         assert!(matches!(result, Err(VpnError::BadConfig(_))));
@@ -802,11 +863,8 @@ mod tests {
 
     #[test]
     fn set_dns_upstreams_parses_variants() {
-        let dir =
-            std::env::temp_dir().join(format!("autachi-vpn-mobile-dns-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let node = Node::new(dir.to_string_lossy().to_string());
+        let dir = TempDir::new().unwrap();
+        let node = node_in(&dir);
         node.set_dns_upstreams(vec![
             "127.0.0.1:5300".into(), // ip:port
             "8.8.8.8".into(),        // bare IPv4 -> port 53

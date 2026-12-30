@@ -245,8 +245,8 @@ impl Zone {
     }
 
     pub fn load(path: PathBuf) -> Result<Self> {
-        let contents = std::fs::read_to_string(&path)
-            .with_context(|| format!("failed to read zone file {}", path.display()))?;
+        let contents = crate::fsutil::read_optional(&path)?
+            .with_context(|| format!("there is no zone file {}", path.display()))?;
         let file: ZoneFile = serde_json::from_str(&contents)
             .with_context(|| format!("failed to parse zone file {}", path.display()))?;
         if file.format != ZONE_FORMAT {

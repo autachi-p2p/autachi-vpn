@@ -115,6 +115,7 @@ Paths:
 - `state/firewall.yaml` — live firewall policy
 - `state/routes.yaml` — live router/client routing policy
 - `state/operator` — local user authorized to mutate the daemon
+- `state/settings.json` — settings of the mobile apps, which [encrypt](security.md#mobile-storage) the whole state folder
 - `state/control.sock` — CLI/daemon control socket (system installs use the platform runtime dir)
 
 A changed `config.yaml` restarts the node inside the daemon, because most of its

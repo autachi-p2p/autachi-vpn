@@ -35,16 +35,15 @@ pub struct RelayServerConfig {
 /// The relay's secret key, `<state_dir>/relay.key`, created on first use.
 pub fn load_or_create_key(state_dir: &Path) -> Result<RelaySecretKey> {
     let path = state_dir.join(KEY_FILE);
-    match std::fs::read(&path) {
-        Ok(bytes) => RelaySecretKey::from_bytes(&bytes)
+    match crate::fsutil::read_private(&path)? {
+        Some(bytes) => RelaySecretKey::from_bytes(&bytes)
             .with_context(|| format!("invalid relay key {}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        None => {
             let key = RelaySecretKey::generate();
             crate::fsutil::write_private(&path, key.to_bytes())
                 .context("failed to write the relay key")?;
             tracing::info!("Created relay key {}", path.display());
             Ok(key)
         }
-        Err(e) => Err(e).with_context(|| format!("failed to read {}", path.display())),
     }
 }

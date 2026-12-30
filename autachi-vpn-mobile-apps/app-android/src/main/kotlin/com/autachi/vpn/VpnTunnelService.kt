@@ -120,7 +120,16 @@ class VpnTunnelService : VpnService() {
         if (tunnel != null) return
         VpnPrefs.setEnabled(applicationContext, true)
 
-        val runner = VpnRunnerHolder.get(applicationContext)
+        val runner: VpnRunner
+        val documents: SettingsDocuments
+        try {
+            runner = VpnRunnerHolder.get(applicationContext)
+            documents = runBlocking { runner.loadDocuments() }
+        } catch (t: Throwable) {
+            Log.e(TAG, "could not open the saved data", t)
+            handleBringUpFailure(t.message ?: t.toString())
+            return
+        }
 
         // The node's derived 0200::/8 address; fall back to a placeholder if the
         // identity could not be read, so the tunnel still establishes.
@@ -131,7 +140,7 @@ class VpnTunnelService : VpnService() {
         // config that fails to parse cannot start the node anyway, so a
         // failure here just leaves the routes out.
         val routedRanges = runCatching {
-            runner.routedRanges(VpnPrefs.documents(applicationContext).routes)
+            runner.routedRanges(documents.routes)
         }.getOrDefault(emptyList())
 
         // When the config declares DoH/DoT upstream servers, the core resolves
@@ -141,7 +150,7 @@ class VpnTunnelService : VpnService() {
         // DNS, so foreign lookups keep working while the VPN is up; the
         // loopback proxy forwards through the platform resolver, so Private
         // DNS (DoT/DoH) is honored.
-        val hasConfigDnsUpstreams = VpnPrefs.documents(applicationContext).endpoint
+        val hasConfigDnsUpstreams = documents.endpoint
             .lineSequence()
             .any { it.trimStart().startsWith("dns_upstreams:") }
         if (hasConfigDnsUpstreams) {
@@ -159,7 +168,7 @@ class VpnTunnelService : VpnService() {
 
         val includeIpv6Fallback = needsIpv6Fallback(routedRanges)
         val pfd = try {
-            establishTunnel(nodeV6, tunMtu(runner), routedRanges, includeIpv6Fallback)
+            establishTunnel(nodeV6, runner.tunMtu(documents.endpoint), routedRanges, includeIpv6Fallback)
         } catch (t: Throwable) {
             Log.e(TAG, "VpnService.Builder chain or establish() threw", t)
             null
@@ -176,7 +185,7 @@ class VpnTunnelService : VpnService() {
         // fd, so tunnel?.close() on stop is a harmless no-op.
         try {
             runBlocking {
-                runner.start(VpnPrefs.documents(applicationContext), pfd.detachFd())
+                runner.start(documents, pfd.detachFd())
             }
             Log.i(TAG, "VpnRunner.start succeeded")
             AndroidVpnController.setRunning(true)
@@ -212,9 +221,6 @@ class VpnTunnelService : VpnService() {
     }
 
     /** Builds (and establishes) the VPN interface with the current route set. */
-    private fun tunMtu(runner: VpnRunner): Int =
-        runner.tunMtu(VpnPrefs.documents(applicationContext).endpoint)
-
     private fun establishTunnel(
         nodeV6: String,
         mtu: Int,
@@ -282,15 +288,16 @@ class VpnTunnelService : VpnService() {
     private fun refreshIpv6FallbackRoute(runner: VpnRunner) {
         // A queued network callback can run after the tunnel was stopped.
         if (tunnel == null) return
+        val documents = runBlocking { runner.loadDocuments() }
         val routedRanges = runCatching {
-            runner.routedRanges(VpnPrefs.documents(applicationContext).routes)
+            runner.routedRanges(documents.routes)
         }.getOrDefault(emptyList())
         val needed = needsIpv6Fallback(routedRanges)
         if (needed == ipv6FallbackRouteActive) return
 
         val nodeV6 = runner.nodeIpv6().ifBlank { "0200::1" }
         val pfd = try {
-            establishTunnel(nodeV6, tunMtu(runner), routedRanges, needed)
+            establishTunnel(nodeV6, runner.tunMtu(documents.endpoint), routedRanges, needed)
         } catch (t: Throwable) {
             Log.e(TAG, "could not re-establish the VPN for the IPv6 route change", t)
             null
@@ -500,13 +507,14 @@ class VpnTunnelService : VpnService() {
     }
 }
 
-/** Persisted tunnel intent + config, so a system restart can restore them. */
+/** Persisted tunnel intent, so a system restart can restore it. */
 object VpnPrefs {
     private const val PREFS_NAME = "vpn_node"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_ENDPOINT_CONFIG = "endpoint_config_yaml"
     private const val KEY_FIREWALL_CONFIG = "firewall_yaml"
     private const val KEY_ROUTES_CONFIG = "routes_yaml"
+    private val DOCUMENT_KEYS = listOf(KEY_ENDPOINT_CONFIG, KEY_FIREWALL_CONFIG, KEY_ROUTES_CONFIG)
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -517,8 +525,9 @@ object VpnPrefs {
         prefs(context).edit { putBoolean(KEY_ENABLED, value) }
     }
 
-    // With an empty document, the core's defaults apply.
-    fun documents(context: Context): SettingsDocuments = with(prefs(context)) {
+    /** The settings that older versions saved here, if they still exist. */
+    fun plainDocuments(context: Context): SettingsDocuments? = with(prefs(context)) {
+        if (DOCUMENT_KEYS.none { contains(it) }) return null
         SettingsDocuments(
             endpoint = getString(KEY_ENDPOINT_CONFIG, null).orEmpty(),
             firewall = getString(KEY_FIREWALL_CONFIG, null).orEmpty(),
@@ -526,11 +535,7 @@ object VpnPrefs {
         )
     }
 
-    fun setDocuments(context: Context, documents: SettingsDocuments) {
-        prefs(context).edit {
-            putString(KEY_ENDPOINT_CONFIG, documents.endpoint)
-            putString(KEY_FIREWALL_CONFIG, documents.firewall)
-            putString(KEY_ROUTES_CONFIG, documents.routes)
-        }
+    fun removePlainDocuments(context: Context) {
+        prefs(context).edit { DOCUMENT_KEYS.forEach { remove(it) } }
     }
 }

@@ -33,9 +33,6 @@ object AndroidVpnController : VpnController {
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 16)
     override val errors: SharedFlow<String> = _errors.asSharedFlow()
 
-    private val _documents = MutableStateFlow(SettingsDocuments())
-    override val documents: StateFlow<SettingsDocuments> = _documents.asStateFlow()
-
     private var appContext: Context? = null
 
     /** Set by [MainActivity] so [start] can show the system consent dialog. */
@@ -44,7 +41,6 @@ object AndroidVpnController : VpnController {
 
     fun init(context: Context) {
         appContext = context.applicationContext
-        _documents.value = VpnPrefs.documents(context)
     }
 
     override fun nodeId(): String {
@@ -111,7 +107,10 @@ object AndroidVpnController : VpnController {
      */
     override val connectionStats: StateFlow<ConnectionStats> = callbackFlow {
         val context = appContext ?: run { close(); return@callbackFlow }
-        val runner = VpnRunnerHolder.get(context)
+        // Without a runner there is nothing to watch. Loading the settings
+        // reports why.
+        val runner = runCatching { VpnRunnerHolder.get(context) }.getOrNull()
+            ?: run { trySend(ConnectionStats(0, 0)); close(); return@callbackFlow }
         val listener = ConnectionStatsListener { stats -> trySend(stats) }
         runner.setConnectionStatsListener(listener)
         trySend(runner.connectionStats())
@@ -123,7 +122,8 @@ object AndroidVpnController : VpnController {
 
     private fun connectionStatsSnapshot(): ConnectionStats {
         val context = appContext ?: return ConnectionStats(0, 0)
-        return VpnRunnerHolder.get(context).connectionStats()
+        return runCatching { VpnRunnerHolder.get(context).connectionStats() }
+            .getOrDefault(ConnectionStats(0, 0))
     }
 
     private fun readPrivateDns(cm: ConnectivityManager?): PrivateDnsInfo {
@@ -171,8 +171,7 @@ object AndroidVpnController : VpnController {
 
     override suspend fun saveDocuments(documents: SettingsDocuments) {
         val context = appContext ?: return
-        VpnPrefs.setDocuments(context, documents)
-        _documents.value = documents
+        storeDocuments(documents)
         if (_isRunning.value) {
             // Restart the tunnel so the new config takes effect. Both intents
             // run on the service's single-thread executor, so the teardown

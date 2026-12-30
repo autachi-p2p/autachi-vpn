@@ -92,9 +92,6 @@ internal object IosVpnController : VpnController {
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 16)
     override val errors: SharedFlow<String> = _errors.asSharedFlow()
 
-    private val _documents = MutableStateFlow(readDocuments())
-    override val documents: StateFlow<SettingsDocuments> = _documents.asStateFlow()
-
     /** The VPN manager we last touched. */
     private var currentManager: NETunnelProviderManager? = null
 
@@ -249,7 +246,7 @@ internal object IosVpnController : VpnController {
             // Loaded again for the same reason as in [stop].
             val manager = loadAllManagers().firstOrNull() ?: NETunnelProviderManager()
             currentManager = manager
-            manager.protocolConfiguration = newProtocol(_documents.value)
+            manager.protocolConfiguration = newProtocol()
             manager.localizedDescription = "Autachi VPN"
             manager.enabled = true
             // iOS apps can't start at boot. With this rule, iOS itself brings
@@ -290,26 +287,19 @@ internal object IosVpnController : VpnController {
     }
 
     override suspend fun saveDocuments(documents: SettingsDocuments) = withContext(Dispatchers.Main) {
-        writeDocuments(documents)
-        _documents.value = documents
+        storeDocuments(documents)
         if (_isRunning.value || _isStarting.value) {
             // Restart the tunnel so the new config takes effect; the
-            // extension reads the config from the providerConfiguration on
-            // each start.
+            // extension loads it on each start.
             stop()
             start()
         }
     }
 
-    /** A fresh tunnel protocol carrying the settings for the extension. */
-    private fun newProtocol(documents: SettingsDocuments) = NETunnelProviderProtocol().apply {
+    /** A fresh tunnel protocol. The extension loads the settings from the core's files. */
+    private fun newProtocol() = NETunnelProviderProtocol().apply {
         providerBundleIdentifier = PROVIDER_BUNDLE_ID
         serverAddress = SERVER_ADDRESS
-        providerConfiguration = mapOf(
-            "endpoint_config" to documents.endpoint,
-            "firewall" to documents.firewall,
-            "routes" to documents.routes,
-        )
         disconnectOnSleep = false
     }
 

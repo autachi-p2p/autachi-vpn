@@ -12,6 +12,7 @@ import com.autachi.vpn.resources.settings_saved
 import com.ensody.reactivestate.derived
 import com.ensody.reactivestate.dispatchers
 import com.ensody.reactivestate.get
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -58,6 +59,14 @@ public class VpnViewModel(
     /** The settings in the forms, with the user's unsaved changes; null while loading. */
     public val settings: StateFlow<Settings?> = _settings
 
+    private val _loadError = MutableStateFlow<String?>(null)
+
+    /**
+     * Why the saved data couldn't be loaded. It's a state and not an error
+     * event, because the app can't do anything until this is solved.
+     */
+    public val loadError: StateFlow<String?> = _loadError
+
     /** Whether the forms differ from what is saved. */
     public val hasChanges: StateFlow<Boolean> = derived { get(_settings) != get(savedSettings) }
 
@@ -92,7 +101,15 @@ public class VpnViewModel(
                 networks.value = service.listNetworks()
             }
 
-            launch { loadSettings() }
+            launch {
+                try {
+                    loadSettings()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _loadError.value = ErrorManager.mapError(e)
+                }
+            }
         }
     }
 
@@ -107,10 +124,14 @@ public class VpnViewModel(
     }
 
     private suspend fun loadSettings() {
+        // If this fails, the forms stay empty, so that saving can't replace
+        // settings that exist but couldn't be loaded.
+        val documents = service.loadDocuments()
         try {
-            val settings = service.readSettings(service.documents.value)
+            val settings = service.readSettings(documents)
             savedSettings.value = settings
             _settings.value = settings
+            _loadError.value = null
         } catch (e: SettingsException) {
             // Saving replaces the broken settings with the defaults.
             _settings.value = service.readSettings(SettingsDocuments())

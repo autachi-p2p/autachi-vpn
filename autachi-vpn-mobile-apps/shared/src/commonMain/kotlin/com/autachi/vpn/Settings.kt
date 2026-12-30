@@ -51,7 +51,7 @@ public data class RelaySettings(public val port: String, public val networks: Ne
 @Serializable
 public data class RouterEntry(public val router: String, public val ranges: List<String>)
 
-/** The YAML documents that the app stores and the core starts with. */
+/** The YAML documents that the core saves and starts with. */
 @Serializable
 public data class SettingsDocuments(
     public val endpoint: String = "",
@@ -104,6 +104,14 @@ internal fun randomPort(): String = Random.nextInt(10_000, 30_000).toString()
 @JsonClassDiscriminator("op")
 private sealed interface SettingsRequest {
     @Serializable
+    @SerialName("load")
+    data object Load : SettingsRequest
+
+    @Serializable
+    @SerialName("save")
+    data class Save(val documents: SettingsDocuments) : SettingsRequest
+
+    @Serializable
     @SerialName("read")
     data class Read(val documents: SettingsDocuments) : SettingsRequest
 
@@ -130,24 +138,39 @@ private data class SettingsResponse(
 
 private val settingsJson = Json { encodeDefaults = true }
 
-private suspend fun VpnController.request(request: SettingsRequest): SettingsResponse {
+/** Gives access to the core's settings, which it saves encrypted. */
+public interface SettingsCore {
+    /** Lets the core read, check, load or save settings, see [readSettings]. */
+    public suspend fun settingsRequest(request: String): String
+}
+
+/** The saved settings. With an empty document, the core's defaults apply. */
+public suspend fun SettingsCore.loadDocuments(): SettingsDocuments =
+    request(SettingsRequest.Load).documents ?: SettingsDocuments()
+
+/** Only saves the settings, unlike [VpnController.saveDocuments]. */
+public suspend fun SettingsCore.storeDocuments(documents: SettingsDocuments) {
+    request(SettingsRequest.Save(documents))
+}
+
+private suspend fun SettingsCore.request(request: SettingsRequest): SettingsResponse {
     val text = settingsRequest(settingsJson.encodeToString(request))
     val response = settingsJson.decodeFromString<SettingsResponse>(text)
     response.error?.let { throw SettingsException(it.replaceFirstChar(Char::uppercase)) }
     return response
 }
 
-internal suspend fun VpnController.readSettings(documents: SettingsDocuments): Settings =
+internal suspend fun SettingsCore.readSettings(documents: SettingsDocuments): Settings =
     checkNotNull(request(SettingsRequest.Read(documents)).settings)
 
 /** Checks the settings, too. */
-internal suspend fun VpnController.writeSettings(settings: Settings): SettingsDocuments =
+internal suspend fun SettingsCore.writeSettings(settings: Settings): SettingsDocuments =
     checkNotNull(request(SettingsRequest.Write(settings)).documents)
 
 /** The settings with the parts replaced that [yaml] contains. */
-internal suspend fun VpnController.replaceSettings(settings: Settings, yaml: String): Settings =
+internal suspend fun SettingsCore.replaceSettings(settings: Settings, yaml: String): Settings =
     checkNotNull(request(SettingsRequest.Replace(settings, yaml)).settings)
 
 /** The public key of this device's hidden relay. */
-internal suspend fun VpnController.relayKey(): String =
+internal suspend fun SettingsCore.relayKey(): String =
     checkNotNull(request(SettingsRequest.RelayKey).relayKey)

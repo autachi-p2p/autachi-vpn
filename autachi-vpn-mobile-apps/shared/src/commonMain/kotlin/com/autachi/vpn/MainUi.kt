@@ -198,6 +198,8 @@ private fun OverviewPage(viewModel: VpnViewModel) {
     val isStarting by viewModel.isStarting.collectAsStateWithLifecycle()
     val privateDns by viewModel.privateDns.collectAsStateWithLifecycle()
     val connectionStats by viewModel.connectionStats.collectAsStateWithLifecycle()
+    val loadError by viewModel.loadError.collectAsStateWithLifecycle()
+    loadError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     val clipboard = rememberClipboard()
     Section("VPN") {
         Text(

@@ -262,6 +262,7 @@
   <string name="settings_pasted">Inställningarna har klistrats in. Kontrollera dem och tryck på Spara.</string>
   <string name="settings_copied">Inställningarna har kopierats</string>
   <string name="vpn_denied">Autachi VPN behöver din tillåtelse för att skapa en VPN-anslutning</string>
+  <string name="vpn_other_always_on">Om Android inte frågade dig och du har en annan VPN-app, stäng av ”Always-on VPN” för den i inställningarna</string>
   <string name="vpn_failed">VPN:et kunde inte starta</string>
   <string name="vpn_not_saved">VPN-konfigurationen kunde inte sparas: %1$s</string>
   <string name="start_to_refresh">Starta VPN:et för att uppdatera nätverk</string>

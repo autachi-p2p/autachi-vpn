@@ -262,6 +262,7 @@
   <string name="settings_pasted">已粘贴设置。请检查后点按“保存”。</string>
   <string name="settings_copied">已复制设置</string>
   <string name="vpn_denied">Autachi VPN 需要你的许可才能创建 VPN 连接</string>
+  <string name="vpn_other_always_on">如果 Android 没有询问你，而你有其他 VPN 应用，请在设置中关闭该应用的“始终开启的 VPN”</string>
   <string name="vpn_failed">VPN 无法启动</string>
   <string name="vpn_not_saved">无法保存 VPN 配置：%1$s</string>
   <string name="start_to_refresh">启动 VPN 以刷新网络</string>

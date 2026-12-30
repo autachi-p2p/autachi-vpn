@@ -262,6 +262,7 @@
   <string name="settings_pasted">Postavke su zalijepljene. Provjerite ih i dodirnite Spremi.</string>
   <string name="settings_copied">Postavke su kopirane</string>
   <string name="vpn_denied">Autachi VPN treba vaše dopuštenje za stvaranje VPN veze</string>
+  <string name="vpn_other_always_on">Ako vas Android nije pitao, a imate drugu VPN aplikaciju, u postavkama isključite njezinu opciju „Uvijek uključena VPN mreža”</string>
   <string name="vpn_failed">VPN se nije mogao pokrenuti</string>
   <string name="vpn_not_saved">VPN konfiguracija nije se mogla spremiti: %1$s</string>
   <string name="start_to_refresh">Pokrenite VPN da biste osvježili mreže</string>

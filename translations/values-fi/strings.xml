@@ -262,6 +262,7 @@
   <string name="settings_pasted">Asetukset liitetty. Tarkista ne ja napauta Tallenna.</string>
   <string name="settings_copied">Asetukset kopioitu</string>
   <string name="vpn_denied">Autachi VPN tarvitsee lupasi VPN-yhteyden luomiseen</string>
+  <string name="vpn_other_always_on">Jos Android ei kysynyt sinulta ja sinulla on toinen VPN-sovellus, poista sen ”Aina käytössä oleva VPN” käytöstä asetuksissa</string>
   <string name="vpn_failed">VPN ei käynnistynyt</string>
   <string name="vpn_not_saved">VPN-määritystä ei voitu tallentaa: %1$s</string>
   <string name="start_to_refresh">Käynnistä VPN, jotta voit päivittää verkkoja</string>

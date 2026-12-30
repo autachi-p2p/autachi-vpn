@@ -262,6 +262,7 @@
   <string name="settings_pasted">Nustatymai įklijuoti. Patikrinkite juos ir bakstelėkite „Įrašyti“.</string>
   <string name="settings_copied">Nustatymai nukopijuoti</string>
   <string name="vpn_denied">Autachi VPN reikia jūsų leidimo VPN ryšiui sukurti</string>
+  <string name="vpn_other_always_on">Jei „Android“ jūsų nepaklausė ir turite kitą VPN programą, nustatymuose išjunkite jos parinktį „Visada įjungtas VPN“</string>
   <string name="vpn_failed">Nepavyko paleisti VPN</string>
   <string name="vpn_not_saved">Nepavyko įrašyti VPN konfigūracijos: %1$s</string>
   <string name="start_to_refresh">Norėdami atnaujinti tinklus, paleiskite VPN</string>

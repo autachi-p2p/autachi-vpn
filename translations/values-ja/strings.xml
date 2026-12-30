@@ -262,6 +262,7 @@
   <string name="settings_pasted">設定を貼り付けました。確認して「保存」をタップしてください。</string>
   <string name="settings_copied">設定をコピーしました</string>
   <string name="vpn_denied">VPN接続を作成するには、Autachi VPNにあなたの許可が必要です</string>
+  <string name="vpn_other_always_on">Androidの確認画面が表示されず、他のVPNアプリがある場合は、設定でそのアプリの「常時接続 VPN」をオフにしてください</string>
   <string name="vpn_failed">VPNを開始できませんでした</string>
   <string name="vpn_not_saved">VPN構成を保存できませんでした: %1$s</string>
   <string name="start_to_refresh">ネットワークを更新するにはVPNを開始してください</string>

@@ -262,6 +262,7 @@
   <string name="settings_pasted">Is-settings ġew imwaħħla. Iċċekkjahom u agħfas Issejvja.</string>
   <string name="settings_copied">Is-settings ġew ikkupjati</string>
   <string name="vpn_denied">Autachi VPN għandu bżonn il-permess tiegħek biex joħloq konnessjoni VPN</string>
+  <string name="vpn_other_always_on">Jekk Android ma staqsiekx u għandek app oħra tal-VPN, itfi l-“Always-on VPN” tagħha fis-settings</string>
   <string name="vpn_failed">Il-VPN ma setax jibda</string>
   <string name="vpn_not_saved">Il-konfigurazzjoni tal-VPN ma setgħetx tiġi ssejvjata: %1$s</string>
   <string name="start_to_refresh">Ibda l-VPN biex taġġorna n-networks</string>

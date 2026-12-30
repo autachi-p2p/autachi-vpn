@@ -262,6 +262,7 @@
   <string name="settings_pasted">Настройки вставлены. Проверьте их и нажмите «Сохранить».</string>
   <string name="settings_copied">Настройки скопированы</string>
   <string name="vpn_denied">Autachi VPN нужно ваше разрешение, чтобы создать VPN-подключение</string>
+  <string name="vpn_other_always_on">Если Android не запросил разрешение и у вас есть другое VPN-приложение, отключите для него «Постоянная VPN» в настройках</string>
   <string name="vpn_failed">Не удалось запустить VPN</string>
   <string name="vpn_not_saved">Не удалось сохранить конфигурацию VPN: %1$s</string>
   <string name="start_to_refresh">Запустите VPN, чтобы обновить сети</string>

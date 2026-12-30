@@ -262,6 +262,7 @@
   <string name="settings_pasted">วางการตั้งค่าแล้ว ตรวจสอบแล้วแตะ “บันทึก”</string>
   <string name="settings_copied">คัดลอกการตั้งค่าแล้ว</string>
   <string name="vpn_denied">Autachi VPN ต้องได้รับอนุญาตจากคุณเพื่อสร้างการเชื่อมต่อ VPN</string>
+  <string name="vpn_other_always_on">หาก Android ไม่ได้ถามคุณและคุณมีแอป VPN อื่น ให้ปิด “การเชื่อมต่อ VPN ตลอดเวลา” ของแอปนั้นในการตั้งค่า</string>
   <string name="vpn_failed">เริ่ม VPN ไม่ได้</string>
   <string name="vpn_not_saved">บันทึกการกำหนดค่า VPN ไม่ได้: %1$s</string>
   <string name="start_to_refresh">เริ่ม VPN เพื่อรีเฟรชเครือข่าย</string>

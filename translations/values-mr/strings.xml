@@ -262,6 +262,7 @@
   <string name="settings_pasted">सेटिंग्ज पेस्ट केली. ती तपासा आणि “सेव्ह करा” वर टॅप करा.</string>
   <string name="settings_copied">सेटिंग्ज कॉपी केली</string>
   <string name="vpn_denied">VPN कनेक्शन तयार करण्यासाठी Autachi VPN ला तुमची परवानगी हवी आहे</string>
+  <string name="vpn_other_always_on">Android ने तुम्हाला विचारले नसल्यास आणि तुमच्याकडे दुसरे VPN अ‍ॅप असल्यास, सेटिंग्जमध्ये त्याचे “नेहमी सुरू असलेले VPN” बंद करा</string>
   <string name="vpn_failed">VPN सुरू होऊ शकले नाही</string>
   <string name="vpn_not_saved">VPN कॉन्फिगरेशन सेव्ह करता आले नाही: %1$s</string>
   <string name="start_to_refresh">नेटवर्क रिफ्रेश करण्यासाठी VPN सुरू करा</string>

@@ -262,6 +262,7 @@
   <string name="settings_pasted">Wklejono ustawienia. Sprawdź je i dotknij Zapisz.</string>
   <string name="settings_copied">Skopiowano ustawienia</string>
   <string name="vpn_denied">Autachi VPN potrzebuje Twojej zgody na utworzenie połączenia VPN</string>
+  <string name="vpn_other_always_on">Jeśli Android nie zapytał Cię o zgodę, a masz inną aplikację VPN, wyłącz dla niej w ustawieniach „Stały VPN”</string>
   <string name="vpn_failed">Nie udało się uruchomić VPN</string>
   <string name="vpn_not_saved">Nie udało się zapisać konfiguracji VPN: %1$s</string>
   <string name="start_to_refresh">Uruchom VPN, aby odświeżyć sieci</string>

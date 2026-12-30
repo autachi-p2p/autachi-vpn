@@ -262,6 +262,7 @@
   <string name="settings_pasted">Iestatījumi ielīmēti. Pārbaudiet tos un pieskarieties “Saglabāt”.</string>
   <string name="settings_copied">Iestatījumi nokopēti</string>
   <string name="vpn_denied">Autachi VPN vajadzīga jūsu atļauja, lai izveidotu VPN savienojumu</string>
+  <string name="vpn_other_always_on">Ja Android jums nejautāja un jums ir cita VPN lietotne, iestatījumos izslēdziet tās “Vienmēr ieslēgts VPN”</string>
   <string name="vpn_failed">VPN neizdevās palaist</string>
   <string name="vpn_not_saved">VPN konfigurāciju neizdevās saglabāt: %1$s</string>
   <string name="start_to_refresh">Lai atsvaidzinātu tīklus, palaidiet VPN</string>

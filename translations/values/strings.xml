@@ -262,6 +262,7 @@
   <string name="settings_pasted">Pasted the settings. Check them and tap Save.</string>
   <string name="settings_copied">Copied the settings</string>
   <string name="vpn_denied">Autachi VPN needs your permission to create a VPN connection</string>
+  <string name="vpn_other_always_on">If Android didn't ask you and you have another VPN app, turn off its “Always-on VPN” in the settings</string>
   <string name="vpn_failed">The VPN couldn't start</string>
   <string name="vpn_not_saved">The VPN configuration couldn't be saved: %1$s</string>
   <string name="start_to_refresh">Start the VPN to refresh networks</string>

@@ -9,6 +9,11 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.ObjCObjectVar
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.value
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,16 +29,15 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.jetbrains.compose.resources.getString
 import platform.Foundation.NSData
+import platform.Foundation.NSError
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
-import platform.Foundation.NSUserDefaults
 import platform.NetworkExtension.NEOnDemandRuleConnect
 import platform.NetworkExtension.NETunnelProviderManager
 import platform.NetworkExtension.NETunnelProviderProtocol
 import platform.NetworkExtension.NETunnelProviderSession
 import platform.NetworkExtension.NEVPNConfigurationChangeNotification
-import platform.NetworkExtension.NEVPNConnection
 import platform.NetworkExtension.NEVPNStatusConnected
 import platform.NetworkExtension.NEVPNStatusConnecting
 import platform.NetworkExtension.NEVPNStatusDidChangeNotification
@@ -58,34 +62,12 @@ private const val SERVER_ADDRESS = "Autachi VPN"
  */
 private const val IMPORT_TIMEOUT_MILLIS = 120_000L
 
-private const val KEY_ENDPOINT_CONFIG = "endpoint_config_yaml"
-private const val KEY_FIREWALL_CONFIG = "firewall_yaml"
-private const val KEY_ROUTES_CONFIG = "routes_yaml"
-
 /** The dir in the App Group's container where the node identity + peers cache live. */
 internal fun vpnConfigDir(appGroup: String): String? =
     NSFileManager.defaultManager
         .containerURLForSecurityApplicationGroupIdentifier(appGroup)
         ?.path
         ?.let { "$it/vpn" }
-
-/** The settings that are saved in an App Group. */
-internal class VpnPrefs(appGroup: String) {
-    private val defaults: NSUserDefaults = NSUserDefaults(suiteName = appGroup)
-
-    // With an empty document, the core's defaults apply.
-    var documents: SettingsDocuments
-        get() = SettingsDocuments(
-            endpoint = defaults.stringForKey(KEY_ENDPOINT_CONFIG).orEmpty(),
-            firewall = defaults.stringForKey(KEY_FIREWALL_CONFIG).orEmpty(),
-            routes = defaults.stringForKey(KEY_ROUTES_CONFIG).orEmpty(),
-        )
-        set(value) {
-            defaults.setObject(value.endpoint, forKey = KEY_ENDPOINT_CONFIG)
-            defaults.setObject(value.firewall, forKey = KEY_FIREWALL_CONFIG)
-            defaults.setObject(value.routes, forKey = KEY_ROUTES_CONFIG)
-        }
-}
 
 /**
  * iOS [VpnController]: drives the system VPN through `NETunnelProviderManager`
@@ -110,11 +92,10 @@ internal object IosVpnController : VpnController {
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 16)
     override val errors: SharedFlow<String> = _errors.asSharedFlow()
 
-    private val prefs = VpnPrefs(APP_GROUP)
-    private val _documents = MutableStateFlow(prefs.documents)
+    private val _documents = MutableStateFlow(readDocuments())
     override val documents: StateFlow<SettingsDocuments> = _documents.asStateFlow()
 
-    /** The VPN manager we last touched; used to filter status notifications. */
+    /** The VPN manager we last touched. */
     private var currentManager: NETunnelProviderManager? = null
 
     private fun configDir(): String? = vpnConfigDir(APP_GROUP)
@@ -127,11 +108,8 @@ internal object IosVpnController : VpnController {
             name = NEVPNStatusDidChangeNotification,
             `object` = null,
             queue = NSOperationQueue.mainQueue,
-        ) { note ->
-            val connection = note?.`object` as? NEVPNConnection
-            if (connection == null || connection == currentManager?.connection) {
-                scope.launch { refreshStatus() }
-            }
+        ) { _ ->
+            scope.launch { refreshStatus() }
         }
         // Connect On Demand can also be switched in the iOS Settings.
         NSNotificationCenter.defaultCenter.addObserverForName(
@@ -268,8 +246,8 @@ internal object IosVpnController : VpnController {
 
     override suspend fun start() = withContext(Dispatchers.Main) {
         try {
-            val manager = currentManager ?: loadAllManagers().firstOrNull()
-                ?: NETunnelProviderManager()
+            // Loaded again for the same reason as in [stop].
+            val manager = loadAllManagers().firstOrNull() ?: NETunnelProviderManager()
             currentManager = manager
             manager.protocolConfiguration = newProtocol(_documents.value)
             manager.localizedDescription = "Autachi VPN"
@@ -284,6 +262,9 @@ internal object IosVpnController : VpnController {
                 refreshStatus()
                 return@withContext
             }
+            // A new configuration can't be started before it's loaded again.
+            loadManager(manager)
+            currentManager = manager
             startTunnel(manager)
         } catch (t: Throwable) {
             reportError(t.message ?: t.toString())
@@ -309,7 +290,7 @@ internal object IosVpnController : VpnController {
     }
 
     override suspend fun saveDocuments(documents: SettingsDocuments) = withContext(Dispatchers.Main) {
-        prefs.documents = documents
+        writeDocuments(documents)
         _documents.value = documents
         if (_isRunning.value || _isStarting.value) {
             // Restart the tunnel so the new config takes effect; the
@@ -339,6 +320,15 @@ internal object IosVpnController : VpnController {
             }
         }
 
+    private suspend fun loadManager(manager: NETunnelProviderManager) {
+        val error = suspendCancellableCoroutine { cont ->
+            manager.loadFromPreferencesWithCompletionHandler { cont.resume(it) }
+        }
+        if (error != null) {
+            throw VpnStartException(startFailure(error))
+        }
+    }
+
     /** Returns whether saving succeeded; failures are already reported. */
     private suspend fun saveManager(manager: NETunnelProviderManager): Boolean {
         val error = suspendCancellableCoroutine { cont ->
@@ -358,10 +348,19 @@ internal object IosVpnController : VpnController {
         }
         // The synchronous variant only validates the request; the tunnel comes
         // up asynchronously and its state arrives via the status notification.
-        if (!session.startVPNTunnelWithOptions(null, andReturnError = null)) {
-            reportError(getString(Res.string.vpn_failed))
+        val failure = memScoped {
+            val error = alloc<ObjCObjectVar<NSError?>>()
+            if (session.startVPNTunnelWithOptions(null, andReturnError = error.ptr)) {
+                return
+            }
+            error.value
         }
+        reportError(startFailure(failure))
     }
+
+    private suspend fun startFailure(error: NSError?): String =
+        listOfNotNull(getString(Res.string.vpn_failed), error?.localizedDescription)
+            .joinToString(": ")
 
     private fun reportError(message: String) {
         _errors.tryEmit(message)

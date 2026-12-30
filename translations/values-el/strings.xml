@@ -262,6 +262,7 @@
   <string name="settings_pasted">Οι ρυθμίσεις επικολλήθηκαν. Ελέγξτε τις και πατήστε «Αποθήκευση».</string>
   <string name="settings_copied">Οι ρυθμίσεις αντιγράφηκαν</string>
   <string name="vpn_denied">Το Autachi VPN χρειάζεται την άδειά σας για να δημιουργήσει σύνδεση VPN</string>
+  <string name="vpn_other_always_on">Αν το Android δεν σας ρώτησε και έχετε άλλη εφαρμογή VPN, απενεργοποιήστε το «Πάντα ενεργοποιημένο VPN» της στις ρυθμίσεις</string>
   <string name="vpn_failed">Δεν ήταν δυνατή η εκκίνηση του VPN</string>
   <string name="vpn_not_saved">Δεν ήταν δυνατή η αποθήκευση των ρυθμίσεων VPN: %1$s</string>
   <string name="start_to_refresh">Εκκινήστε το VPN για να ανανεώσετε τα δίκτυα</string>

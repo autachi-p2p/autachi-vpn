@@ -1,12 +1,5 @@
 package com.autachi.vpn
 
-import kotlinx.cinterop.CPointer
-import kotlinx.cinterop.ObjCObjectVar
-import kotlinx.cinterop.alloc
-import kotlinx.cinterop.memScoped
-import kotlinx.cinterop.ptr
-import kotlinx.cinterop.value
-import platform.Foundation.NSError
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSUserDefaults
 
@@ -42,27 +35,17 @@ internal fun importPeerLan() {
         val copy = "$newDir.import"
         files.removeIfExists(copy)
         fileOperation { files.copyItemAtPath(oldDir, toPath = copy, error = it) }
-        VpnPrefs(APP_GROUP).documents = VpnPrefs(PEERLAN_APP_GROUP).documents
+        writeDocuments(documentsInPreferences(PEERLAN_APP_GROUP), copy)
         files.removeIfExists(newDir)
         fileOperation { files.moveItemAtPath(copy, toPath = newDir, error = it) }
         defaults.setBool(true, forKey = KEY_IMPORTED)
         PeerLanImportResult.Imported
-    } catch (e: PeerLanImportException) {
+    } catch (e: StorageException) {
         PeerLanImportResult.Failed(e.message.orEmpty())
     }
     PeerLanImport.finish(result)
 }
 
-private class PeerLanImportException(message: String) : Exception(message)
-
 private fun NSFileManager.removeIfExists(path: String) {
     if (fileExistsAtPath(path)) fileOperation { removeItemAtPath(path, error = it) }
-}
-
-/** Throws the `NSError` that [operation] reports by returning false. */
-private fun fileOperation(operation: (CPointer<ObjCObjectVar<NSError?>>) -> Boolean) = memScoped {
-    val error = alloc<ObjCObjectVar<NSError?>>()
-    if (!operation(error.ptr)) {
-        throw PeerLanImportException(error.value?.localizedDescription ?: "unknown error")
-    }
 }

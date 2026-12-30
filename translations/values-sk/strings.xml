@@ -262,6 +262,7 @@
   <string name="settings_pasted">Nastavenia vložené. Skontrolujte ich a ťuknite na Uložiť.</string>
   <string name="settings_copied">Nastavenia skopírované</string>
   <string name="vpn_denied">Autachi VPN potrebuje vaše povolenie na vytvorenie pripojenia VPN</string>
+  <string name="vpn_other_always_on">Ak sa vás Android neopýtal a máte inú aplikáciu VPN, vypnite pri nej v nastaveniach možnosť „Vždy zapnutá VPN“</string>
   <string name="vpn_failed">VPN sa nepodarilo spustiť</string>
   <string name="vpn_not_saved">Konfiguráciu VPN sa nepodarilo uložiť: %1$s</string>
   <string name="start_to_refresh">Ak chcete obnoviť siete, spustite VPN</string>

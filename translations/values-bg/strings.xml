@@ -262,6 +262,7 @@
   <string name="settings_pasted">Настройките са поставени. Проверете ги и докоснете „Запазване“.</string>
   <string name="settings_copied">Настройките са копирани</string>
   <string name="vpn_denied">Autachi VPN се нуждае от вашето разрешение, за да създаде VPN връзка</string>
+  <string name="vpn_other_always_on">Ако Android не ви е попитал и имате друго VPN приложение, изключете неговата „Винаги включена VPN“ в настройките</string>
   <string name="vpn_failed">VPN не можа да се стартира</string>
   <string name="vpn_not_saved">Конфигурацията на VPN не можа да се запази: %1$s</string>
   <string name="start_to_refresh">Стартирайте VPN, за да опресните мрежите</string>

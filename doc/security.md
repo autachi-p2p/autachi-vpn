@@ -106,6 +106,11 @@ key.
   remove it from the clients and servers of its networks; to reset an
   identity, stop the service, delete the key and start the service again.
 - Mobile apps store the same `secret.key` inside the app's private container.
+  It isn't encrypted beyond the phone's own storage encryption. The apps keep
+  their data out of backups and transfers to a new phone, because two devices
+  must not have the same identity. A new phone gets a new EndpointID and has to
+  join its networks again. iOS only lets an app exclude files, so everything,
+  including the settings, is in one excluded folder.
 
 ## Networks and DNS
 

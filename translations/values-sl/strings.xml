@@ -262,6 +262,7 @@
   <string name="settings_pasted">Nastavitve so prilepljene. Preverite jih in tapnite Shrani.</string>
   <string name="settings_copied">Nastavitve so kopirane</string>
   <string name="vpn_denied">Autachi VPN potrebuje vaše dovoljenje za ustvarjanje povezave VPN</string>
+  <string name="vpn_other_always_on">Če vas Android ni vprašal in imate drugo aplikacijo VPN, v nastavitvah izklopite njeno možnost »Stalno vklopljen VPN«</string>
   <string name="vpn_failed">VPN-ja ni bilo mogoče zagnati</string>
   <string name="vpn_not_saved">Konfiguracije VPN ni bilo mogoče shraniti: %1$s</string>
   <string name="start_to_refresh">Zaženite VPN, da osvežite omrežja</string>

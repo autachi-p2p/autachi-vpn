@@ -262,6 +262,7 @@
   <string name="settings_pasted">Pengaturan ditempel. Periksa, lalu ketuk Simpan.</string>
   <string name="settings_copied">Pengaturan disalin</string>
   <string name="vpn_denied">Autachi VPN memerlukan izin Anda untuk membuat koneksi VPN</string>
+  <string name="vpn_other_always_on">Jika Android tidak menanyakannya dan Anda memiliki aplikasi VPN lain, nonaktifkan “VPN selalu aktif” untuk aplikasi itu di setelan</string>
   <string name="vpn_failed">VPN tidak dapat dimulai</string>
   <string name="vpn_not_saved">Konfigurasi VPN tidak dapat disimpan: %1$s</string>
   <string name="start_to_refresh">Mulai VPN untuk menyegarkan jaringan</string>

@@ -262,6 +262,7 @@
   <string name="settings_pasted">Configurações coladas. Confira-as e toque em Salvar.</string>
   <string name="settings_copied">Configurações copiadas</string>
   <string name="vpn_denied">O Autachi VPN precisa da sua permissão para criar uma conexão VPN</string>
+  <string name="vpn_other_always_on">Se o Android não perguntou e você tem outro app de VPN, desative a “VPN sempre ativa” dele nas configurações</string>
   <string name="vpn_failed">Não foi possível iniciar a VPN</string>
   <string name="vpn_not_saved">Não foi possível salvar a configuração da VPN: %1$s</string>
   <string name="start_to_refresh">Inicie a VPN para atualizar as redes</string>

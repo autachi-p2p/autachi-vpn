@@ -262,6 +262,7 @@
   <string name="settings_pasted">அமைப்புகள் ஒட்டப்பட்டன. சரிபார்த்து, “சேமி” என்பதைத் தட்டவும்.</string>
   <string name="settings_copied">அமைப்புகள் நகலெடுக்கப்பட்டன</string>
   <string name="vpn_denied">VPN இணைப்பை உருவாக்க Autachi VPN க்கு உங்கள் அனுமதி தேவை</string>
+  <string name="vpn_other_always_on">Android உங்களிடம் கேட்கவில்லை என்றால், உங்களிடம் வேறு VPN ஆப்ஸ் இருந்தால், அமைப்புகளில் அதன் “VPN ஐ எப்போதும் இயக்கத்தில் வை” என்பதை முடக்கவும்</string>
   <string name="vpn_failed">VPN ஐத் தொடங்க முடியவில்லை</string>
   <string name="vpn_not_saved">VPN உள்ளமைவைச் சேமிக்க முடியவில்லை: %1$s</string>
   <string name="start_to_refresh">நெட்வொர்க்குகளைப் புதுப்பிக்க VPN ஐத் தொடங்கவும்</string>

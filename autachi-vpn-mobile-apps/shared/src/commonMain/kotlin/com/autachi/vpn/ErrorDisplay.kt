@@ -1,5 +1,6 @@
 package com.autachi.vpn
 
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.compositionLocalOf
@@ -24,6 +25,6 @@ public class SnackbarErrorDisplay(
     private val scope: CoroutineScope,
 ) : ErrorDisplay {
     override fun showError(message: String) {
-        scope.launch { snackbarHostState.showSnackbar(message) }
+        scope.launch { snackbarHostState.showSnackbar(message, duration = SnackbarDuration.Long) }
     }
 }

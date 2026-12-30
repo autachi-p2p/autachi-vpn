@@ -262,6 +262,7 @@
   <string name="settings_pasted">Setările au fost lipite. Verifică-le și atinge Salvează.</string>
   <string name="settings_copied">Setările au fost copiate</string>
   <string name="vpn_denied">Autachi VPN are nevoie de permisiunea ta pentru a crea o conexiune VPN</string>
+  <string name="vpn_other_always_on">Dacă Android nu te-a întrebat și ai o altă aplicație VPN, dezactivează opțiunea ei „VPN activat permanent” în setări</string>
   <string name="vpn_failed">VPN-ul nu a putut porni</string>
   <string name="vpn_not_saved">Configurația VPN nu a putut fi salvată: %1$s</string>
   <string name="start_to_refresh">Pornește VPN-ul pentru a actualiza rețelele</string>

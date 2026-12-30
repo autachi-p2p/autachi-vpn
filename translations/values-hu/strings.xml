@@ -262,6 +262,7 @@
   <string name="settings_pasted">A beállítások beillesztve. Ellenőrizze őket, és koppintson a Mentés gombra.</string>
   <string name="settings_copied">A beállítások a vágólapra másolva</string>
   <string name="vpn_denied">Az Autachi VPN alkalmazásnak engedélyre van szüksége VPN-kapcsolat létrehozásához</string>
+  <string name="vpn_other_always_on">Ha az Android nem kérdezte meg, és van másik VPN-alkalmazása, kapcsolja ki annak „Mindig bekapcsolt VPN” beállítását a beállításokban</string>
   <string name="vpn_failed">A VPN nem indult el</string>
   <string name="vpn_not_saved">A VPN beállításai nem menthetők: %1$s</string>
   <string name="start_to_refresh">A hálózatok frissítéséhez indítsa el a VPN-t</string>

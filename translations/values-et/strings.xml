@@ -262,6 +262,7 @@
   <string name="settings_pasted">Seaded on kleebitud. Kontrolli neid ja puuduta Salvesta.</string>
   <string name="settings_copied">Seaded on kopeeritud</string>
   <string name="vpn_denied">Autachi VPN vajab VPN-ühenduse loomiseks sinu luba</string>
+  <string name="vpn_other_always_on">Kui Android sinult luba ei küsinud ja sul on mõni teine VPN-rakendus, lülita seadetes selle „Alati sees VPN“ välja</string>
   <string name="vpn_failed">VPN-i ei õnnestunud käivitada</string>
   <string name="vpn_not_saved">VPN-i seadistust ei õnnestunud salvestada: %1$s</string>
   <string name="start_to_refresh">Võrkude värskendamiseks käivita VPN</string>

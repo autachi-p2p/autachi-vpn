@@ -262,6 +262,7 @@
   <string name="settings_pasted">Instellingen geplakt. Controleer ze en tik op Opslaan.</string>
   <string name="settings_copied">Instellingen gekopieerd</string>
   <string name="vpn_denied">Autachi VPN heeft je toestemming nodig om een VPN-verbinding te maken</string>
+  <string name="vpn_other_always_on">Als Android je niets heeft gevraagd en je een andere VPN-app hebt, zet dan ‘Always-on VPN’ voor die app uit in de instellingen</string>
   <string name="vpn_failed">De VPN kon niet starten</string>
   <string name="vpn_not_saved">De VPN-configuratie kon niet worden opgeslagen: %1$s</string>
   <string name="start_to_refresh">Start de VPN om netwerken te vernieuwen</string>

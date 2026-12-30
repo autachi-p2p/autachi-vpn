@@ -16,7 +16,6 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
-import android.provider.Settings
 import android.util.Log
 import androidx.core.content.edit
 import com.autachi.vpn.app.android.R
@@ -76,7 +75,7 @@ class VpnTunnelService : VpnService() {
             // A genuinely null intent means the system restarted us after
             // killing the process, or started us for always-on VPN. Restore
             // from the persisted intent, or honor always-on.
-            if (VpnPrefs.isEnabled(applicationContext) || isAlwaysOnVpn()) {
+            if (VpnPrefs.isEnabled(applicationContext) || isAlwaysOn) {
                 startTunnel(startId)
             } else {
                 stopSelf()
@@ -378,10 +377,6 @@ class VpnTunnelService : VpnService() {
             // It wasn't registered.
         }
     }
-
-    /** Whether the system always-on VPN feature is enabled for this app. */
-    private fun isAlwaysOnVpn(): Boolean =
-        Settings.Secure.getString(contentResolver, "always_on_vpn_app") == packageName
 
     /** Common recovery for every way tunnel bring-up can fail. */
     private fun handleBringUpFailure(reason: String) {

@@ -262,6 +262,7 @@
   <string name="settings_pasted">Đã dán cài đặt. Hãy kiểm tra rồi nhấn Lưu.</string>
   <string name="settings_copied">Đã sao chép cài đặt</string>
   <string name="vpn_denied">Autachi VPN cần bạn cho phép để tạo kết nối VPN</string>
+  <string name="vpn_other_always_on">Nếu Android không hỏi bạn và bạn có ứng dụng VPN khác, hãy tắt “VPN luôn bật” của ứng dụng đó trong phần cài đặt</string>
   <string name="vpn_failed">Không thể khởi động VPN</string>
   <string name="vpn_not_saved">Không thể lưu cấu hình VPN: %1$s</string>
   <string name="start_to_refresh">Hãy khởi động VPN để làm mới các mạng</string>

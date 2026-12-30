@@ -17,6 +17,7 @@ import platform.UIKit.UIViewController
 public fun MainViewController(): UIViewController {
     selectTraditionalChinese()
     importPeerLan()
+    prepareStorage()
     VpnControllerProvider.register(IosVpnController)
     return ComposeUIViewController(
         // MainUi makes room for the keyboard itself (imePadding). By default,

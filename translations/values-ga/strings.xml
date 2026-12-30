@@ -262,6 +262,7 @@
   <string name="settings_pasted">Greamaíodh na socruithe. Seiceáil iad agus tapáil Sábháil.</string>
   <string name="settings_copied">Cóipeáladh na socruithe</string>
   <string name="vpn_denied">Tá do chead de dhíth ar Autachi VPN chun nasc VPN a chruthú</string>
+  <string name="vpn_other_always_on">Mura gcuir Android ceist ort agus má tá aip VPN eile agat, múch “Always-on VPN” di sna socruithe</string>
   <string name="vpn_failed">Níorbh fhéidir an VPN a thosú</string>
   <string name="vpn_not_saved">Níorbh fhéidir cumraíocht an VPN a shábháil: %1$s</string>
   <string name="start_to_refresh">Tosaigh an VPN chun líonraí a athnuachan</string>

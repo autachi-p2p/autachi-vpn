@@ -262,6 +262,7 @@
   <string name="settings_pasted">Ayarlar yapıştırıldı. Kontrol edip Kaydet’e dokunun.</string>
   <string name="settings_copied">Ayarlar kopyalandı</string>
   <string name="vpn_denied">Autachi VPN’in VPN bağlantısı oluşturmak için izninize ihtiyacı var</string>
+  <string name="vpn_other_always_on">Android size sormadıysa ve başka bir VPN uygulamanız varsa ayarlarda o uygulamanın “Her zaman açık VPN” seçeneğini kapatın</string>
   <string name="vpn_failed">VPN başlatılamadı</string>
   <string name="vpn_not_saved">VPN yapılandırması kaydedilemedi: %1$s</string>
   <string name="start_to_refresh">Ağları yenilemek için VPN’i başlatın</string>

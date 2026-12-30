@@ -17,6 +17,7 @@ import androidx.lifecycle.lifecycleScope
 import com.autachi.vpn.resources.Res
 import com.autachi.vpn.resources.cant_read_file
 import com.autachi.vpn.resources.vpn_denied
+import com.autachi.vpn.resources.vpn_other_always_on
 import kotlin.concurrent.thread
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -34,11 +35,18 @@ class MainActivity : AppCompatActivity() {
             if (result.resultCode == RESULT_OK) {
                 AndroidVpnController.startVpn()
             } else {
+                // Android refuses without showing the dialog while another app
+                // is the always-on VPN, and doesn't let us find out.
                 lifecycleScope.launch {
-                    AndroidVpnController.reportError(getString(Res.string.vpn_denied))
+                    AndroidVpnController.reportError(
+                        getString(Res.string.vpn_denied) + "\n" +
+                            getString(Res.string.vpn_other_always_on),
+                    )
                 }
             }
         }
+
+    private val consentLauncher: (Intent) -> Unit = { vpnConsent.launch(it) }
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -49,7 +57,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(statusBarStyle)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        AndroidVpnController.consentLauncher = { vpnConsent.launch(it) }
+        AndroidVpnController.consentLauncher = consentLauncher
         requestNotificationPermissionIfNeeded()
         setContent {
             MainUi()
@@ -117,7 +125,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        AndroidVpnController.consentLauncher = null
+        // A new activity can be created before the old one is destroyed.
+        if (AndroidVpnController.consentLauncher === consentLauncher) {
+            AndroidVpnController.consentLauncher = null
+        }
         super.onDestroy()
     }
 

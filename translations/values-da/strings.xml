@@ -262,6 +262,7 @@
   <string name="settings_pasted">Indstillingerne er indsat. Kontrollér dem, og tryk på Gem.</string>
   <string name="settings_copied">Indstillingerne er kopieret</string>
   <string name="vpn_denied">Autachi VPN skal have din tilladelse til at oprette en VPN-forbindelse</string>
+  <string name="vpn_other_always_on">Hvis Android ikke spurgte dig, og du har en anden VPN-app, skal du slå “Konstant VPN” fra for den i indstillingerne</string>
   <string name="vpn_failed">VPN'en kunne ikke starte</string>
   <string name="vpn_not_saved">VPN-konfigurationen kunne ikke gemmes: %1$s</string>
   <string name="start_to_refresh">Start VPN'en for at opdatere netværk</string>

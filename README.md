@@ -93,17 +93,6 @@ On Linux, a binary outside the system directories (e.g. in `~/bin`) is copied to
 in place. To update it, run `install` with the new binary's full path, e.g.
 `sudo ~/bin/autachi-vpn install`. On macOS, run `uninstall` before that.
 
-If you used this under its old name PeerLAN, `autachi-vpn install` replaces the
-`peerlan` service and moves its config directory, so the device keeps its
-identity, networks and settings. The macOS package does the same. Install it before
-you use any other command. PeerLAN and Autachi VPN can't connect to each other, so
-update all devices of a network. Networks and invites stay valid.
-
-On an iPhone, Autachi VPN is a separate app. Install it while PeerLAN is still
-there: at its first start it takes over the identity, networks and settings.
-Start the VPN in it, then delete PeerLAN. On Android, install Autachi VPN, join
-your networks again with its new EndpointID and delete PeerLAN.
-
 On Windows, use the [installer](doc/windows.md) instead of `autachi-vpn install`. It
 also updates an installed version. The [macOS package](doc/desktop.md#packages)
 does the same.

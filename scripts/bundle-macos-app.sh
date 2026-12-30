@@ -10,7 +10,7 @@ set -eu
 project=$(cd "$(dirname "$0")/.." && pwd)
 program=$1
 app=$2
-version=$(sed -n '/^\[workspace.package\]/,/^\[profile/s/^version = "\(.*\)"/\1/p' "$project/Cargo.toml")
+version=$("$project/scripts/version.sh")
 
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT

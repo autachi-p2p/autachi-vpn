@@ -11,6 +11,13 @@ OUT_DIR="$APP_IOS/Frameworks"
 XCFRAMEWORK="$OUT_DIR/AutachiVpnMobile.xcframework"
 BINDINGS_DIR="$APP_IOS/Sources/AutachiVpnMobile"
 
+# Xcode sets MARKETING_VERSION. The project has the version it was generated with.
+version="$("$REPO_ROOT/scripts/version.sh")"
+if [ "${MARKETING_VERSION:-$version}" != "$version" ]; then
+    echo "error: the Xcode project has version $MARKETING_VERSION, but Cargo.toml $version: run generate-project.sh" >&2
+    exit 1
+fi
+
 # Make cargo work in Xcode build phases:
 # - Xcode doesn't inherit the shell's PATH, so ~/.cargo/bin is missing.
 # - Xcode's PATH starts with the toolchain's own clang, which has no default

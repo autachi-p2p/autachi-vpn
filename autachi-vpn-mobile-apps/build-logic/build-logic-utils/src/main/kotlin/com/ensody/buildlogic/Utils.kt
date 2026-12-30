@@ -94,16 +94,14 @@ fun File.withParents(): List<File> =
 fun Project.getGeneratedBuildFilesRoot(): File =
     file("$projectDir/build/generated/source/build-logic")
 
-fun Project.detectProjectVersion(): String =
-    System.getenv("OVERRIDE_VERSION")?.removePrefix("v")?.removePrefix("-")?.takeIf { it.isNotBlank() }
-        ?: runCatching { cli("git", "tag", "--points-at", "HEAD") }.getOrNull()?.split("\n")?.filter {
-            versionRegex.matchEntire(it) != null
-        }?.maxByOrNull {
-            VersionComparable(versionPartsRegex.findAll(it).map { it.value }.toList())
-        }?.removePrefix("v")?.removePrefix("-")?.takeIf { System.getenv("RUNNING_ON_CI") == "true" }
-        ?: run {
-            "0.0.1-local.1"
-        }
+/** The workspace version in Cargo.toml, which all of Autachi VPN uses. */
+fun Project.detectProjectVersion(): String {
+    val cargoToml = rootProject.layout.projectDirectory.file("../Cargo.toml")
+    val text = providers.fileContents(cargoToml).asText.get()
+    val workspacePackage = text.substringAfter("[workspace.package]", "").substringBefore("\n[")
+    return requireNotNull(cargoVersionRegex.find(workspacePackage)) { "No workspace version in $cargoToml" }
+        .groupValues[1]
+}
 
 enum class OS {
     Linux,
@@ -140,19 +138,8 @@ enum class CpuArch {
     }
 }
 
-private class VersionComparable(val parts: List<String>) : Comparable<VersionComparable> {
-    override fun compareTo(other: VersionComparable): Int {
-        for ((l, r) in parts.zip(other.parts)) {
-            val result = l.compareTo(r)
-            if (result != 0) return result
-        }
-        return parts.size.compareTo(other.parts.size)
-    }
-}
-
 private fun sanitizeBranchName(name: String): String =
     sanitizeRegex.replace(name, "-")
 
-private val versionRegex = Regex("""v-?(\d+)\.(\d+)\.(\d+)(.*)""")
-private val versionPartsRegex = Regex("""[0-9]+|[a-zA-Z]+""")
+private val cargoVersionRegex = Regex("""(?m)^version = "(.+)"$""")
 private val sanitizeRegex = Regex("""[^A-Za-z0-9\-]""")

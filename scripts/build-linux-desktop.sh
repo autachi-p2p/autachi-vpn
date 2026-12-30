@@ -29,7 +29,7 @@ root=$(dirname "$project")
 runtime=${CONTAINER_RUNTIME:-$(command -v podman >/dev/null 2>&1 && echo podman || echo docker)}
 builder=localhost/autachi-vpn-linux-desktop-builder:latest
 target=$arch-unknown-linux-gnu
-version=$(sed -n '/^\[workspace.package\]/,/^\[profile/s/^version = "\(.*\)"/\1/p' "$project/Cargo.toml")
+version=$("$project/scripts/version.sh")
 package=autachi-vpn-$version-linux-$arch.tar.gz
 
 "$runtime" build -q -t "$builder" - >/dev/null <<'CONTAINERFILE'

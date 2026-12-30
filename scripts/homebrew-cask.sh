@@ -19,7 +19,7 @@ set -eu
 packages=$(cd "$1" && pwd)
 base_url=${2:-file://$packages}
 cd "$(dirname "$0")/.."
-version=$(sed -n '/^\[workspace.package\]/,/^\[profile/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+version=$(scripts/version.sh)
 
 # source_of PACKAGE INDENT: where the cask gets it, or nothing if there is none.
 source_of() {

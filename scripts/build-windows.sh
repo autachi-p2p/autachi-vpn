@@ -24,7 +24,7 @@ root=$(dirname "$project")
 runtime=${CONTAINER_RUNTIME:-$(command -v podman >/dev/null 2>&1 && echo podman || echo docker)}
 builder=localhost/autachi-vpn-windows-builder:latest
 target=x86_64-pc-windows-gnu
-version=$(sed -n '/^\[workspace.package\]/,/^\[profile/s/^version = "\(.*\)"/\1/p' "$project/Cargo.toml")
+version=$("$project/scripts/version.sh")
 # The official DLL, signed by WireGuard. The tun-rs crate contains it, so it needs
 # no separate download. If a tun-rs update brings another version, check the
 # signature of the new DLL before changing these.

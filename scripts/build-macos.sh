@@ -20,7 +20,7 @@ set -eu
 mkdir -p "$1"
 output=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
-version=$(sed -n '/^\[workspace.package\]/,/^\[profile/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+version=$(scripts/version.sh)
 targets="aarch64-apple-darwin x86_64-apple-darwin"
 export MACOSX_DEPLOYMENT_TARGET=11.0
 

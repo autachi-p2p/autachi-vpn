@@ -1,6 +1,6 @@
 # Hidden relays
 
-Note: Autachi VPN and other p2p solutions depend on coordination servers (like
+Autachi VPN and other p2p solutions depend on coordination servers (like
 iroh-relay) to find and connect to other peers. For full decentralization
 you might want to self-host iroh-relay. But self-hosting on the public Internet
 comes with risks, especially in the age of AI-based cyber attacks.

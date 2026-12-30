@@ -48,9 +48,6 @@ virtual networks for access-rights management. Connect to other computers as if 
   networks.
 - **Desktop app** — a tray icon and a window for macOS, Windows and Linux to
   [manage everything](doc/desktop.md) without the command line.
-- **40 languages** — the desktop and mobile apps are
-  [translated](doc/translations.md) into all official languages of the EU and
-  other widely used ones, e.g. Chinese, Hindi and Japanese.
 - **DoH/DoT upstream** — optionally you can enable forwarding of all DNS queries
   through DoH/DoT upstreams, replacing the default DNS in your operating system.
 

@@ -578,6 +578,8 @@ impl Node {
         replace: Option<String>,
     ) -> Result<DnsZoneInfo, VpnError> {
         let dns = self.dns_store()?;
+        // A running node starts tasks for the relays of the network.
+        let _runtime = self.runtime.enter();
         let replace = replace
             .as_deref()
             .map(autachi_vpn::networks::Fingerprint::from_hex)
@@ -643,6 +645,7 @@ impl Node {
     /// Remove a trusted root and its cache.
     pub fn dns_remove(&self, root: String) -> Result<(), VpnError> {
         let dns = self.dns_store()?;
+        let _runtime = self.runtime.enter();
         let root = autachi_vpn::networks::Fingerprint::from_hex(&root).bad_config()?;
         dns.remove(root).map(|_| ()).network()
     }
@@ -848,6 +851,42 @@ mod tests {
             node.dns_refresh(root),
             Err(VpnError::Network(message)) if message.contains("tunnel")
         ));
+    }
+
+    /// An invite for a network with a relay that nothing listens on.
+    #[cfg(target_vendor = "apple")]
+    fn invite() -> String {
+        use autachi_vpn::networks::{GrantSecretKey, NetworkConfig, RootGrant, SigningGrant};
+        let seed = iroh::SecretKey::generate().public().to_z32();
+        let yaml = format!(
+            "domain: example.vpn\nn0: false\nseeds:\n- endpoint: {seed}\n  description: seed\n\
+             relay_sets:\n- relays:\n  - url: https://127.0.0.1:1\n"
+        );
+        let config = NetworkConfig::from_yaml(&yaml).unwrap();
+        let (root_key, key) = (GrantSecretKey::generate(), GrantSecretKey::generate());
+        let root = RootGrant::generate(&config.domain, None, None, &root_key).unwrap();
+        let now = time::OffsetDateTime::now_utc();
+        let signing =
+            SigningGrant::sign(&root, &root_key, &key, &config.policy(), now, None, None).unwrap();
+        config.sign(&signing, &key, now).unwrap().0.jws
+    }
+
+    /// The app calls these from threads outside of the tokio runtime.
+    // Only Apple's tunnel can be a socket pair, like on iOS.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn networks_can_change_while_the_tunnel_runs() {
+        use std::os::fd::IntoRawFd;
+        let dir = TempDir::new().unwrap();
+        let node = node_in(&dir);
+        let (tun, _app) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        tun.set_nonblocking(true).unwrap();
+        node.start(tun.into_raw_fd()).unwrap();
+        let zone = node.dns_import_bundle(invite(), None).unwrap();
+        assert!(node.is_running());
+        node.dns_remove(zone.root).unwrap();
+        assert!(node.dns_list().unwrap().is_empty());
+        node.stop();
     }
 
     #[test]

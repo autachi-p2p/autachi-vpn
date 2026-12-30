@@ -607,6 +607,10 @@ impl VpnProtocol {
             }
         };
         drop(tasks);
+        // Tells the peers, which can take 3s if they don't answer. Dropping an
+        // open endpoint could also deadlock: if an address lookup holds the last
+        // reference to it, iroh waits for a lock that this lookup holds.
+        self.endpoint().close().await;
         // Shut down the relay session drivers.
         self.relay_pool.shutdown();
         send_result

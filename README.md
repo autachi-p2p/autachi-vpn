@@ -69,6 +69,74 @@ packet by its destination address and sends it as a QUIC datagram. The
 receiver checks the packet against its firewall before it reaches the OS. See
 [doc/arch.md](doc/arch.md) for details.
 
+## Installation
+
+The packages contain the `autachi-vpn` command, which also runs the VPN as a
+service, and the [desktop app](doc/desktop.md). Updates keep your configuration,
+networks and keys.
+
+The packages aren't signed yet, so macOS and Windows warn about an unknown
+developer when you open a downloaded one.
+
+### macOS
+
+Needs macOS 11 or newer, on Apple or Intel processors. With
+[Homebrew](https://brew.sh):
+
+```bash
+brew tap autachi-p2p/tap
+brew trust --cask autachi-p2p/tap/autachi-vpn
+brew install --cask autachi-p2p/tap/autachi-vpn
+```
+
+`brew upgrade` installs new versions. Without Homebrew, open the `.pkg` of the
+[latest release](https://github.com/autachi-p2p/autachi-vpn/releases/latest), also
+to update. Both start the service.
+
+### Windows
+
+Needs Windows 10 or newer on x86_64. Open the `.msi` of the
+[latest release](https://github.com/autachi-p2p/autachi-vpn/releases/latest), also
+to update. It starts the service. See [Windows installer](doc/windows.md) for
+details.
+
+### Linux
+
+Needs systemd and glibc 2.31 or newer, on x86_64 or aarch64. With
+[Homebrew](https://brew.sh), which also suits immutable systems such as Fedora
+Silverblue:
+
+```bash
+brew tap autachi-p2p/tap
+brew trust --cask autachi-p2p/tap/autachi-vpn
+brew install --cask autachi-p2p/tap/autachi-vpn
+sudo "$(brew --prefix)/bin/autachi-vpn" install
+```
+
+The last command starts the service, which uses its own copy of the program in
+`/usr/local/bin`. Update that copy after each `brew upgrade`:
+
+```bash
+sudo "$(brew --prefix)/bin/autachi-vpn" uninstall
+sudo "$(brew --prefix)/bin/autachi-vpn" install
+```
+
+Without Homebrew, unpack the `.tar.gz` of the
+[latest release](https://github.com/autachi-p2p/autachi-vpn/releases/latest) into
+`/usr/local`. To update, run `sudo /usr/local/bin/autachi-vpn uninstall` and then
+the same commands:
+
+```bash
+sudo tar -C /usr/local -xzf autachi-vpn-VERSION-linux-ARCH.tar.gz
+sudo update-mime-database /usr/local/share/mime
+sudo update-desktop-database /usr/local/share/applications
+sudo /usr/local/bin/autachi-vpn install
+```
+
+### Android and iOS
+
+The mobile apps aren't in Google Play and the App Store yet.
+
 ## Quick start
 
 The example uses Linux; the config directory table below lists the macOS and
@@ -76,23 +144,22 @@ Windows paths.
 
 ### 1. Install the daemon and get the node identity
 
-Install the service once. The daemon generates the node key on first start, and
-`install` grants the invoking sudo user operator access so every later command
-runs without sudo:
+[Install Autachi VPN](#installation), which also starts the service. The daemon
+generates the node key on first start. The user who installs it becomes the
+operator, so every later command runs without sudo:
 
 ```bash
-sudo autachi-vpn install
 autachi-vpn info
 ```
 
-On Linux, a binary outside the system directories (e.g. in `~/bin`) is copied to
-`/usr/local/bin/autachi-vpn` and the service runs that copy; `uninstall` leaves it
-in place. To update it, run `install` with the new binary's full path, e.g.
-`sudo ~/bin/autachi-vpn install`. On macOS, run `uninstall` before that.
+If you built the command yourself, start the service with its full path, e.g.
+`sudo ~/bin/autachi-vpn install`. On Linux, a binary outside the system
+directories is copied to `/usr/local/bin/autachi-vpn` and the service runs that
+copy; `uninstall` leaves it in place. To update, run `uninstall` and then
+`install` with the new binary.
 
-On Windows, use the [installer](doc/windows.md) instead of `autachi-vpn install`. It
-also updates an installed version. The [macOS package](doc/desktop.md#packages)
-does the same.
+On Windows, always use the [installer](doc/windows.md) instead of
+`autachi-vpn install`.
 
 If the install was not run through `sudo` from a user shell, grant the operator
 explicitly once:

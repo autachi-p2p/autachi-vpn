@@ -281,6 +281,9 @@ fn launchd_program_arguments(binary: &Path) -> Vec<String> {
     ]
 }
 
+/// The launchd job. Without `ProcessType` `Interactive`, launchd runs it below
+/// the priority of apps, and the tunnel stalls while they keep all cores busy
+/// (see doc/packet-optimization.md, §2.7).
 #[cfg(target_os = "macos")]
 fn launchd_plist(binary: &Path, config_dir: &Path, connection_stats: bool) -> String {
     let args = launchd_program_arguments(binary)
@@ -311,6 +314,8 @@ fn launchd_plist(binary: &Path, config_dir: &Path, connection_stats: bool) -> St
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
 {env}    <key>StandardOutPath</key>
     <string>{log}</string>
     <key>StandardErrorPath</key>

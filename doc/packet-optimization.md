@@ -518,6 +518,24 @@ TUN offload off is clearly worse (TCP 323, UDP 518).
 took ~65-70% of the process CPU, ~42 percentage points of it in per-packet
 `sendmsg`; that is what fix 3 removed.
 
+### 2.7 Service priority on macOS
+
+launchd throttles the CPU usage of jobs without a `ProcessType`: the daemon ran
+at priority 20, below the 31 of normal processes, and starved while they kept
+all cores busy. The service therefore sets `ProcessType` to `Interactive`
+(`service.rs`), which has no such limit.
+
+Measured before the change (M1 Max with 10 cores to a Linux host, one TCP
+stream sent for 5 s; the direct link did 2.3 Gbit/s in every case it was
+tested):
+
+| Other CPU load | Upload through the tunnel |
+|---|---|
+| none | 550 Mbit/s |
+| 8 busy threads | 284-305 Mbit/s |
+| 12 busy threads | 0.6-5 Mbit/s |
+| 12 busy threads at background priority | 556 Mbit/s |
+
 ## 3. Correctness gaps found while analyzing the hot path
 
 These are not purely performance issues, but they must be fixed in the same

@@ -275,6 +275,7 @@
   <string name="only_added_devices">শুধু আপনার যোগ করা ডিভাইস যোগ দিতে পারে</string>
   <string name="other_records">অন্যান্য DNS রেকর্ড</string>
   <string name="other_records_hint">এমন নামের জন্য যা নেটওয়ার্কের কোনো ডিভাইসের নয়, যেমন CNAME, MX বা TXT রেকর্ড।</string>
+  <string name="record_names_hint">নাম হিসেবে শুধু %1$s-এর সাবডোমেন লিখুন, অথবা ডোমেনটির জন্য খালি রাখুন।</string>
   <string name="add_record">DNS রেকর্ড যোগ করুন</string>
   <string name="leave_network">নেটওয়ার্ক ছেড়ে যান</string>
   <string name="leave_keys">এই নেটওয়ার্কের জন্য এটির কীগুলোও মুছে যায়, তাই আগে সেগুলোর ব্যাকআপ নিন।</string>

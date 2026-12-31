@@ -275,6 +275,7 @@
   <string name="only_added_devices">추가한 기기만 참여할 수 있음</string>
   <string name="other_records">기타 DNS 레코드</string>
   <string name="other_records_hint">CNAME, MX, TXT 레코드 등 네트워크의 기기에 속하지 않는 이름에 사용합니다.</string>
+  <string name="record_names_hint">이름에는 %1$s의 하위 도메인만 입력하세요. 도메인 자체는 비워 두세요.</string>
   <string name="add_record">DNS 레코드 추가</string>
   <string name="leave_network">네트워크 나가기</string>
   <string name="leave_keys">이 네트워크용 키도 삭제되므로 먼저 백업하세요.</string>

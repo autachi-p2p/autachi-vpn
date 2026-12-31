@@ -275,6 +275,7 @@
   <string name="only_added_devices">Jistgħu jingħaqdu biss l-apparati li żżid</string>
   <string name="other_records">Rekords DNS oħra</string>
   <string name="other_records_hint">Għal ismijiet li ma jappartjenux lil apparat fin-network, bħal rekords CNAME, MX jew TXT.</string>
+  <string name="record_names_hint">Bħala isem daħħal biss is-sottodominju ta’ %1$s, jew xejn għad-dominju nnifsu.</string>
   <string name="add_record">Żid rekord DNS</string>
   <string name="leave_network">Itlaq min-network</string>
   <string name="leave_keys">Jitħassru wkoll iċ-ċwievet tiegħu għal dan in-network, għalhekk l-ewwel agħmel backup tagħhom.</string>

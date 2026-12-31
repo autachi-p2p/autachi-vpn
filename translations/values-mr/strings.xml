@@ -275,6 +275,7 @@
   <string name="only_added_devices">फक्त तुम्ही जोडलेली डिव्हाइस सामील होऊ शकतात</string>
   <string name="other_records">इतर DNS रेकॉर्ड</string>
   <string name="other_records_hint">नेटवर्कमधील कोणत्याही डिव्हाइसची नसलेल्या नावांसाठी, जसे CNAME, MX किंवा TXT रेकॉर्ड.</string>
+  <string name="record_names_hint">नाव म्हणून फक्त %1$s चे सबडोमेन टाका किंवा स्वतः डोमेनसाठी रिकामे ठेवा.</string>
   <string name="add_record">DNS रेकॉर्ड जोडा</string>
   <string name="leave_network">नेटवर्क सोडा</string>
   <string name="leave_keys">या नेटवर्कसाठीच्या त्याच्या की देखील हटवल्या जातात, त्यामुळे आधी त्यांचा बॅकअप घ्या.</string>

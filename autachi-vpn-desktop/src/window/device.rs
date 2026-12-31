@@ -44,10 +44,22 @@ pub fn role(device: &Device) -> String {
     }
 }
 
+/// The fields for the names of a DNS record, without the network's domain.
+pub fn edit_names(ui: &mut Ui, names: &mut Vec<String>, domain: &str, width: f32) {
+    let short = names.iter().map(|name| short_name(name, domain));
+    let mut short: Vec<_> = short.collect();
+    policy::edit_strings(ui, &mut short, texts::name(), width);
+    let full = short.iter().map(|name| match name.trim() {
+        "" => String::new(),
+        name => full_name(name, domain),
+    });
+    *names = full.collect();
+}
+
 /// An entry without a name or value yet.
-pub fn empty_record(name: String) -> DnsRecord {
+pub fn empty_record() -> DnsRecord {
     DnsRecord {
-        name: name.into(),
+        name: String::new().into(),
         rtype: RecordType::Aaaa,
         ttl: 60,
         value: String::new().into(),
@@ -266,7 +278,8 @@ impl DeviceDialog {
         if input.is_server {
             ui.label(texts::dns_name());
             let domain = format!(".{}", dns_domain(&config.domain));
-            policy::edit_strings_with(ui, &mut input.names, "nas", &domain, 268.0);
+            let width = ui.available_width();
+            policy::edit_strings_with(ui, &mut input.names, "nas", &domain, width);
             theme::hint(ui, texts::dns_name_hint());
         }
         theme::advanced(ui, input.seed != Seed::No, |ui| {
@@ -340,6 +353,21 @@ mod tests {
             input.is_server = !input.is_server;
             input.server_changed();
             assert_eq!(input.seed, expected, "{names:?} {seed:?}");
+        }
+    }
+
+    #[test]
+    fn names_are_entered_without_the_domain() {
+        // (entered, full name, shown again)
+        let cases = [
+            ("a", "a.home.vpn", "a"),
+            ("a.b", "a.b.home.vpn", "a.b"),
+            ("*", "*.home.vpn", "*"),
+            ("@", "home.vpn", "@"),
+        ];
+        for (entered, full, shown) in cases {
+            assert_eq!(full_name(entered, "home.vpn"), full);
+            assert_eq!(short_name(full, "home.vpn"), shown);
         }
     }
 

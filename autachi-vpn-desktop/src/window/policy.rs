@@ -5,7 +5,7 @@ use super::theme;
 use crate::texts;
 use anyhow::Result;
 use autachi_vpn::networks::{NetworkConfig, NetworkHiddenRelay, NetworkRelay, NetworkRelaySet};
-use eframe::egui::{Button, DragValue, TextEdit, TextStyle, Ui, WidgetText};
+use eframe::egui::{Button, DragValue, TextEdit, TextStyle, Ui, Vec2, WidgetText};
 
 /// Checks and normalizes an edited network like the YAML import does.
 pub fn validate(config: &NetworkConfig) -> Result<NetworkConfig> {
@@ -128,6 +128,10 @@ fn new_hidden_relay() -> NetworkHiddenRelay {
 pub fn edit_rows<T>(ui: &mut Ui, items: &mut Vec<T>, edit: impl Fn(&mut Ui, &mut T)) {
     let mut removed = None;
     for (index, item) in items.iter_mut().enumerate() {
+        if index > 0 {
+            // Keeps an item with several lines apart from the next one.
+            ui.add_space(12.0);
+        }
         ui.push_id(index, |ui| {
             ui.horizontal_top(|ui| {
                 edit(ui, item);
@@ -146,11 +150,14 @@ pub fn edit_rows<T>(ui: &mut Ui, items: &mut Vec<T>, edit: impl Fn(&mut Ui, &mut
 /// `share` of the space that `others`, the width of further controls, and the
 /// remove button leave.
 pub fn split_width(ui: &Ui, others: f32, share: f32) -> [f32; 2] {
-    let remove = WidgetText::from(texts::remove());
-    let remove = remove.into_galley(ui, None, f32::INFINITY, TextStyle::Button);
-    let remove_width = remove.size().x + 56.0;
+    let remove_width = text_width(ui, texts::remove(), TextStyle::Button) + 56.0;
     let width = (ui.available_width() - others - remove_width).max(200.0);
     [width * share, width * (1.0 - share)]
+}
+
+fn text_width(ui: &Ui, text: &str, style: TextStyle) -> f32 {
+    let text = WidgetText::from(text).into_galley(ui, None, f32::INFINITY, style);
+    text.size().x
 }
 
 /// One or more values below each other.
@@ -158,7 +165,8 @@ pub fn edit_strings(ui: &mut Ui, values: &mut Vec<String>, hint: &str, width: f3
     edit_strings_with(ui, values, hint, "", width);
 }
 
-/// Shows `suffix` after each value.
+/// Shows `suffix` after each value. `width` includes it and the buttons, whose
+/// places are the same in every row.
 pub fn edit_strings_with(
     ui: &mut Ui,
     values: &mut Vec<String>,
@@ -169,22 +177,28 @@ pub fn edit_strings_with(
     if values.is_empty() {
         values.push(String::new());
     }
+    const BUTTON: Vec2 = Vec2::splat(28.0);
+    let gap = ui.spacing().item_spacing.x;
+    let mut field_width = width - 2.0 * (BUTTON.x + gap);
+    if !suffix.is_empty() {
+        field_width -= text_width(ui, suffix, TextStyle::Body) + gap;
+    }
     let mut added = false;
     let mut removed = None;
     let count = values.len();
+    let button = |text| Button::new(text).small().min_size(BUTTON);
     for (index, value) in values.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            // Leaves space for both buttons, so that all fields are equally wide.
-            text_field(ui, value, hint, width - 68.0);
+            text_field(ui, value, hint, field_width.max(100.0));
             if !suffix.is_empty() {
                 ui.label(suffix);
             }
-            let remove = ui.add_enabled(count > 1, Button::new("−").small());
+            let remove = ui.add_enabled(count > 1, button("−"));
             if remove.on_hover_text(texts::remove()).clicked() {
                 removed = Some(index);
             }
             if index + 1 == count {
-                let add = ui.small_button("+").on_hover_text(texts::add_another());
+                let add = ui.add(button("+")).on_hover_text(texts::add_another());
                 added = add.clicked();
             }
         });

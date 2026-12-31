@@ -275,6 +275,7 @@
   <string name="only_added_devices">Pievienoties var tikai jūsu pievienotās ierīces</string>
   <string name="other_records">Citi DNS ieraksti</string>
   <string name="other_records_hint">Nosaukumiem, kas nepieder tīkla ierīcei, piem., CNAME, MX vai TXT ierakstiem.</string>
+  <string name="record_names_hint">Kā nosaukumu ievadiet tikai %1$s apakšdomēnu vai neko pašam domēnam.</string>
   <string name="add_record">Pievienot DNS ierakstu</string>
   <string name="leave_network">Pamest tīklu</string>
   <string name="leave_keys">Tiek dzēstas arī tās atslēgas šim tīklam, tāpēc vispirms izveidojiet to dublējumu.</string>

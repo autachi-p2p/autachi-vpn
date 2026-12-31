@@ -275,6 +275,7 @@
   <string name="only_added_devices">Připojit se mohou jen zařízení, která přidáte</string>
   <string name="other_records">Ostatní DNS záznamy</string>
   <string name="other_records_hint">Pro názvy, které nepatří zařízení v síti, např. záznamy CNAME, MX nebo TXT.</string>
+  <string name="record_names_hint">Jako název zadejte jen subdoménu domény %1$s, nebo nic pro samotnou doménu.</string>
   <string name="add_record">Přidat DNS záznam</string>
   <string name="leave_network">Opustit síť</string>
   <string name="leave_keys">Smažou se i jeho klíče k této síti, proto je nejdřív zálohujte.</string>

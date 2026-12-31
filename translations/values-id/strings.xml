@@ -275,6 +275,7 @@
   <string name="only_added_devices">Hanya perangkat yang Anda tambahkan yang dapat bergabung</string>
   <string name="other_records">Data DNS lain</string>
   <string name="other_records_hint">Untuk nama yang bukan milik perangkat di jaringan, seperti data CNAME, MX, atau TXT.</string>
+  <string name="record_names_hint">Sebagai nama, masukkan hanya subdomain dari %1$s, atau kosongkan untuk domain itu sendiri.</string>
   <string name="add_record">Tambahkan data DNS</string>
   <string name="leave_network">Tinggalkan jaringan</string>
   <string name="leave_keys">Kuncinya untuk jaringan ini juga dihapus, jadi cadangkan dahulu.</string>

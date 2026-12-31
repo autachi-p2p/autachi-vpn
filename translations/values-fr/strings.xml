@@ -275,6 +275,7 @@
   <string name="only_added_devices">Seuls les appareils que vous ajoutez peuvent rejoindre</string>
   <string name="other_records">Autres enregistrements DNS</string>
   <string name="other_records_hint">Pour les noms qui n'appartiennent à aucun appareil du réseau, comme les enregistrements CNAME, MX ou TXT.</string>
+  <string name="record_names_hint">Comme nom, saisissez uniquement le sous-domaine de %1$s, ou rien pour le domaine lui-même.</string>
   <string name="add_record">Ajouter un enregistrement DNS</string>
   <string name="leave_network">Quitter le réseau</string>
   <string name="leave_keys">Ses clés pour ce réseau sont aussi supprimées, sauvegardez-les donc d'abord.</string>

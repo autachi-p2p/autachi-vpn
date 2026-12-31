@@ -275,6 +275,7 @@
   <string name="only_added_devices">Μπορούν να μπουν μόνο οι συσκευές που προσθέτετε</string>
   <string name="other_records">Άλλες εγγραφές DNS</string>
   <string name="other_records_hint">Για ονόματα που δεν ανήκουν σε συσκευή του δικτύου, π.χ. εγγραφές CNAME, MX ή TXT.</string>
+  <string name="record_names_hint">Ως όνομα εισαγάγετε μόνο τον υποτομέα του %1$s ή τίποτα για τον ίδιο τον τομέα.</string>
   <string name="add_record">Προσθήκη εγγραφής DNS</string>
   <string name="leave_network">Αποχώρηση από το δίκτυο</string>
   <string name="leave_keys">Διαγράφονται και τα κλειδιά της για αυτό το δίκτυο, οπότε δημιουργήστε πρώτα αντίγραφο ασφαλείας τους.</string>

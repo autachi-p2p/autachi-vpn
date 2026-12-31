@@ -275,6 +275,7 @@
   <string name="only_added_devices">Kun enheder, du tilføjer, kan deltage</string>
   <string name="other_records">Andre DNS-poster</string>
   <string name="other_records_hint">Til navne, der ikke hører til en af netværkets enheder, f.eks. CNAME-, MX- eller TXT-poster.</string>
+  <string name="record_names_hint">Angiv kun underdomænet til %1$s som navn, eller intet for selve domænet.</string>
   <string name="add_record">Tilføj DNS-post</string>
   <string name="leave_network">Forlad netværk</string>
   <string name="leave_keys">Dens nøgler til dette netværk slettes også, så sikkerhedskopiér dem først.</string>

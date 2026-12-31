@@ -275,6 +275,7 @@
   <string name="only_added_devices">Alleen apparaten die je toevoegt kunnen lid worden</string>
   <string name="other_records">Andere DNS-records</string>
   <string name="other_records_hint">Voor namen die niet bij een apparaat van het netwerk horen, zoals CNAME-, MX- of TXT-records.</string>
+  <string name="record_names_hint">Voer als naam alleen het subdomein van %1$s in, of niets voor het domein zelf.</string>
   <string name="add_record">DNS-record toevoegen</string>
   <string name="leave_network">Netwerk verlaten</string>
   <string name="leave_keys">Ook de sleutels voor dit netwerk worden verwijderd, dus maak er eerst een back-up van.</string>

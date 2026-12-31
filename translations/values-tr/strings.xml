@@ -275,6 +275,7 @@
   <string name="only_added_devices">Yalnızca eklediğiniz cihazlar katılabilir</string>
   <string name="other_records">Diğer DNS kayıtları</string>
   <string name="other_records_hint">CNAME, MX veya TXT kayıtları gibi ağdaki bir cihaza ait olmayan adlar için.</string>
+  <string name="record_names_hint">Ad olarak yalnızca %1$s alt alan adını girin veya alan adının kendisi için boş bırakın.</string>
   <string name="add_record">DNS kaydı ekle</string>
   <string name="leave_network">Ağdan ayrıl</string>
   <string name="leave_keys">Bu ağa ait anahtarları da silinir, bu yüzden önce onları yedekleyin.</string>

@@ -275,6 +275,7 @@
   <string name="only_added_devices">Mogu se pridružiti samo uređaji koje dodate</string>
   <string name="other_records">Ostali DNS zapisi</string>
   <string name="other_records_hint">Za nazive koji ne pripadaju uređaju u mreži, npr. CNAME, MX ili TXT zapise.</string>
+  <string name="record_names_hint">Kao naziv unesite samo poddomenu domene %1$s ili ništa za samu domenu.</string>
   <string name="add_record">Dodaj DNS zapis</string>
   <string name="leave_network">Napusti mrežu</string>
   <string name="leave_keys">Brišu se i njegovi ključevi za ovu mrežu, stoga najprije napravite njihovu sigurnosnu kopiju.</string>

@@ -275,6 +275,7 @@
   <string name="only_added_devices">நீங்கள் சேர்க்கும் சாதனங்கள் மட்டுமே சேர முடியும்</string>
   <string name="other_records">மற்ற DNS பதிவுகள்</string>
   <string name="other_records_hint">CNAME, MX அல்லது TXT பதிவுகள் போன்று, நெட்வொர்க்கில் உள்ள சாதனத்திற்குச் சொந்தமில்லாத பெயர்களுக்கு.</string>
+  <string name="record_names_hint">பெயராக %1$s இன் துணை டொமைனை மட்டும் உள்ளிடவும், டொமைனுக்கே எனில் காலியாக விடவும்.</string>
   <string name="add_record">DNS பதிவைச் சேர்</string>
   <string name="leave_network">நெட்வொர்க்கிலிருந்து விலகு</string>
   <string name="leave_keys">இந்த நெட்வொர்க்கிற்கான அதன் விசைகளும் நீக்கப்படும், எனவே முதலில் அவற்றைக் காப்புப் பிரதி எடுக்கவும்.</string>

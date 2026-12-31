@@ -275,6 +275,7 @@
   <string name="only_added_devices">మీరు జోడించే పరికరాలు మాత్రమే చేరగలవు</string>
   <string name="other_records">ఇతర DNS రికార్డ్‌లు</string>
   <string name="other_records_hint">CNAME, MX లేదా TXT రికార్డ్‌ల వంటి, నెట్‌వర్క్‌లోని పరికరానికి చెందని పేర్ల కోసం.</string>
+  <string name="record_names_hint">పేరుగా %1$s యొక్క సబ్‌డొమైన్‌ను మాత్రమే నమోదు చేయండి, డొమైన్‌కే అయితే ఖాళీగా వదిలేయండి.</string>
   <string name="add_record">DNS రికార్డ్‌ను జోడించండి</string>
   <string name="leave_network">నెట్‌వర్క్ నుండి వైదొలగండి</string>
   <string name="leave_keys">ఈ నెట్‌వర్క్ కోసం దాని కీలు కూడా తొలగించబడతాయి, కాబట్టి ముందుగా వాటిని బ్యాకప్ చేయండి.</string>

@@ -275,6 +275,7 @@
   <string name="only_added_devices">Possono entrare solo i dispositivi che aggiungi</string>
   <string name="other_records">Altri record DNS</string>
   <string name="other_records_hint">Per i nomi che non appartengono a un dispositivo della rete, come i record CNAME, MX o TXT.</string>
+  <string name="record_names_hint">Come nome inserisci solo il sottodominio di %1$s, o niente per il dominio stesso.</string>
   <string name="add_record">Aggiungi record DNS</string>
   <string name="leave_network">Lascia la rete</string>
   <string name="leave_keys">Vengono eliminate anche le sue chiavi per questa rete, quindi prima fanne un backup.</string>

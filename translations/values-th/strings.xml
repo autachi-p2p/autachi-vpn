@@ -275,6 +275,7 @@
   <string name="only_added_devices">เฉพาะอุปกรณ์ที่คุณเพิ่มเท่านั้นที่เข้าร่วมได้</string>
   <string name="other_records">ระเบียน DNS อื่น</string>
   <string name="other_records_hint">สำหรับชื่อที่ไม่ได้เป็นของอุปกรณ์ในเครือข่าย เช่น ระเบียน CNAME, MX หรือ TXT</string>
+  <string name="record_names_hint">ป้อนเฉพาะโดเมนย่อยของ %1$s เป็นชื่อ หรือเว้นว่างไว้สำหรับตัวโดเมนเอง</string>
   <string name="add_record">เพิ่มระเบียน DNS</string>
   <string name="leave_network">ออกจากเครือข่าย</string>
   <string name="leave_keys">คีย์ของอุปกรณ์สำหรับเครือข่ายนี้จะถูกลบด้วย โปรดสำรองข้อมูลคีย์ก่อน</string>

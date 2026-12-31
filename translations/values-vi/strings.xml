@@ -275,6 +275,7 @@
   <string name="only_added_devices">Chỉ những thiết bị bạn thêm mới có thể tham gia</string>
   <string name="other_records">Bản ghi DNS khác</string>
   <string name="other_records_hint">Dành cho các tên không thuộc về thiết bị nào trong mạng, chẳng hạn như bản ghi CNAME, MX hoặc TXT.</string>
+  <string name="record_names_hint">Chỉ nhập tên miền phụ của %1$s làm tên, hoặc để trống cho chính tên miền đó.</string>
   <string name="add_record">Thêm bản ghi DNS</string>
   <string name="leave_network">Rời khỏi mạng</string>
   <string name="leave_keys">Các khóa của thiết bị cho mạng này cũng bị xóa, vì vậy hãy sao lưu chúng trước.</string>

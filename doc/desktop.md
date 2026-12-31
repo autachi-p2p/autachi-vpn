@@ -73,7 +73,8 @@ Click a network under *Networks* to see its devices:
   needs the command [`autachi-vpn network invite --to`](custom-dns.md).
 - *Who can join* and *Relays* need the root key.
 - *Other DNS records* are the ones that don't belong to a device, e.g. `CNAME`,
-  `MX` and `TXT`.
+  `MX` and `TXT`. Their names are entered without the network's domain; an empty
+  name stands for the domain itself.
 - *Network as YAML* shows everything in [`network.yaml`](custom-dns.md) as text, e.g.
   to copy many entries at once.
 

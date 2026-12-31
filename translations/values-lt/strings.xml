@@ -275,6 +275,7 @@
   <string name="only_added_devices">Prisijungti gali tik jūsų pridėti įrenginiai</string>
   <string name="other_records">Kiti DNS įrašai</string>
   <string name="other_records_hint">Vardams, kurie nepriklauso tinklo įrenginiui, pvz., CNAME, MX arba TXT įrašams.</string>
+  <string name="record_names_hint">Kaip vardą įveskite tik %1$s subdomeną arba nieko, jei tai pats domenas.</string>
   <string name="add_record">Pridėti DNS įrašą</string>
   <string name="leave_network">Palikti tinklą</string>
   <string name="leave_keys">Jo raktai šiam tinklui taip pat ištrinami, todėl pirmiausia pasidarykite jų atsarginę kopiją.</string>

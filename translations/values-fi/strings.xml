@@ -275,6 +275,7 @@
   <string name="only_added_devices">Vain lisäämäsi laitteet voivat liittyä</string>
   <string name="other_records">Muut DNS-tietueet</string>
   <string name="other_records_hint">Nimille, jotka eivät kuulu verkon laitteelle, kuten CNAME-, MX- tai TXT-tietueille.</string>
+  <string name="record_names_hint">Anna nimeksi vain verkkotunnuksen %1$s alitunnus tai jätä tyhjäksi, jos tarkoitat itse verkkotunnusta.</string>
   <string name="add_record">Lisää DNS-tietue</string>
   <string name="leave_network">Poistu verkosta</string>
   <string name="leave_keys">Myös sen avaimet tähän verkkoon poistetaan, joten varmuuskopioi ne ensin.</string>

@@ -275,6 +275,7 @@
   <string name="only_added_devices">Solo pueden unirse los dispositivos que añadas</string>
   <string name="other_records">Otros registros DNS</string>
   <string name="other_records_hint">Para nombres que no pertenecen a ningún dispositivo de la red, como registros CNAME, MX o TXT.</string>
+  <string name="record_names_hint">Como nombre, introduce solo el subdominio de %1$s, o nada para el propio dominio.</string>
   <string name="add_record">Añadir registro DNS</string>
   <string name="leave_network">Abandonar la red</string>
   <string name="leave_keys">También se eliminan sus claves de esta red, así que haz antes una copia de seguridad.</string>

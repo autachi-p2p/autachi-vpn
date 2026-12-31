@@ -301,11 +301,12 @@ impl NetworkPage {
             View::Records(records) => {
                 theme::title(ui, texts::other_records());
                 theme::card(ui, |ui| {
+                    let domain = device::dns_domain(&self.zone.domain);
                     theme::hint(ui, texts::other_records_hint());
-                    policy::edit_rows(ui, records, edit_record);
+                    theme::hint(ui, &texts::record_names_hint(domain));
+                    policy::edit_rows(ui, records, |ui, record| edit_record(ui, record, domain));
                     if ui.button(texts::add_record()).clicked() {
-                        let domain = device::dns_domain(&self.zone.domain);
-                        records.push(device::empty_record(format!(".{domain}")));
+                        records.push(device::empty_record());
                     }
                 });
             }
@@ -325,6 +326,12 @@ impl NetworkPage {
             View::Records(records) => {
                 let mut config = saved.clone();
                 config.dns_records = records.clone();
+                let names = config.dns_records.iter_mut();
+                for name in names.flat_map(|record| &mut record.name.0) {
+                    if name.is_empty() {
+                        *name = device::dns_domain(&saved.domain).into();
+                    }
+                }
                 policy::validate(&config)?
             }
             View::Yaml(yaml) => NetworkConfig::from_yaml(yaml)?,
@@ -773,11 +780,17 @@ fn save_config(app: &mut App, config: NetworkConfig, password: Option<String>) {
     });
 }
 
-fn edit_record(ui: &mut Ui, record: &mut DnsRecord) {
-    let [name_width, value_width] = policy::split_width(ui, 104.0, 0.45);
-    ui.vertical(|ui| policy::edit_strings(ui, &mut record.name.0, texts::name(), name_width));
+fn edit_record(ui: &mut Ui, record: &mut DnsRecord, domain: &str) {
+    // The same for every type, so that all rows line up.
+    const TYPE_WIDTH: f32 = 96.0;
+    let gaps = 2.0 * ui.spacing().item_spacing.x;
+    let [name_width, value_width] = policy::split_width(ui, TYPE_WIDTH + gaps, 0.45);
+    ui.vertical(|ui| {
+        ui.set_width(name_width);
+        device::edit_names(ui, &mut record.name.0, domain, name_width);
+    });
     ComboBox::from_id_salt("type")
-        .width(64.0)
+        .width(TYPE_WIDTH)
         .selected_text(record.rtype.as_str())
         .show_ui(ui, |ui| {
             for rtype in RECORD_TYPES {
@@ -785,6 +798,7 @@ fn edit_record(ui: &mut Ui, record: &mut DnsRecord) {
             }
         });
     ui.vertical(|ui| {
+        ui.set_width(value_width);
         policy::edit_strings(ui, &mut record.value.0, texts::value(), value_width);
         let is_mx = record.rtype == RecordType::Mx;
         let is_srv = record.rtype == RecordType::Srv;

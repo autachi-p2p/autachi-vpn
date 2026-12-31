@@ -275,6 +275,7 @@
   <string name="only_added_devices">Могат да се присъединят само добавените от вас устройства</string>
   <string name="other_records">Други DNS записи</string>
   <string name="other_records_hint">За имена, които не принадлежат на устройство в мрежата, напр. CNAME, MX или TXT записи.</string>
+  <string name="record_names_hint">Като име въведете само поддомейна на %1$s или нищо за самия домейн.</string>
   <string name="add_record">Добавяне на DNS запис</string>
   <string name="leave_network">Напускане на мрежата</string>
   <string name="leave_keys">Ключовете му за тази мрежа също се изтриват, затова първо ги архивирайте.</string>

@@ -275,6 +275,7 @@
   <string name="only_added_devices">只有您添加的设备才能加入</string>
   <string name="other_records">其他 DNS 记录</string>
   <string name="other_records_hint">用于不属于网络中任何设备的名称，例如 CNAME、MX 或 TXT 记录。</string>
+  <string name="record_names_hint">名称只需输入 %1$s 的子域名；留空表示域名本身。</string>
   <string name="add_record">添加 DNS 记录</string>
   <string name="leave_network">退出网络</string>
   <string name="leave_keys">此设备上该网络的密钥也会被删除，因此请先备份。</string>

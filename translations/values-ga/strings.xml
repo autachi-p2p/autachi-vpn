@@ -275,6 +275,7 @@
   <string name="only_added_devices">Ní féidir ach le gléasanna a chuireann tú leis dul isteach</string>
   <string name="other_records">Taifid DNS eile</string>
   <string name="other_records_hint">D'ainmneacha nach mbaineann le gléas sa líonra, amhail taifid CNAME, MX nó TXT.</string>
+  <string name="record_names_hint">Mar ainm, ná cuir isteach ach fofhearann %1$s, nó fág folamh é don fhearann féin.</string>
   <string name="add_record">Cuir taifead DNS leis</string>
   <string name="leave_network">Fág an líonra</string>
   <string name="leave_keys">Scriostar a eochracha don líonra seo freisin, mar sin déan cúltaca díobh ar dtús.</string>

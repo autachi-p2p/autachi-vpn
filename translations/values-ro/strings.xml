@@ -275,6 +275,7 @@
   <string name="only_added_devices">Se pot alătura doar dispozitivele adăugate de tine</string>
   <string name="other_records">Alte înregistrări DNS</string>
   <string name="other_records_hint">Pentru nume care nu aparțin unui dispozitiv din rețea, cum ar fi înregistrările CNAME, MX sau TXT.</string>
+  <string name="record_names_hint">Ca nume, introdu doar subdomeniul lui %1$s sau nimic pentru domeniul însuși.</string>
   <string name="add_record">Adaugă înregistrare DNS</string>
   <string name="leave_network">Părăsește rețeaua</string>
   <string name="leave_keys">Și cheile lui pentru această rețea sunt șterse, așa că fă-le mai întâi o copie de rezervă.</string>

@@ -275,6 +275,7 @@
   <string name="only_added_devices">Nur von dir hinzugefügte Geräte können beitreten</string>
   <string name="other_records">Andere DNS-Einträge</string>
   <string name="other_records_hint">Für Namen, die zu keinem Gerät des Netzwerks gehören, z. B. CNAME-, MX- oder TXT-Einträge.</string>
+  <string name="record_names_hint">Gib als Namen nur die Subdomain von %1$s ein oder nichts für die Domain selbst.</string>
   <string name="add_record">DNS-Eintrag hinzufügen</string>
   <string name="leave_network">Netzwerk verlassen</string>
   <string name="leave_keys">Auch seine Schlüssel für dieses Netzwerk werden gelöscht. Sichere sie vorher.</string>

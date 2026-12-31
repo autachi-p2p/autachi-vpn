@@ -275,6 +275,7 @@
   <string name="only_added_devices">Mogą dołączyć tylko dodane przez Ciebie urządzenia</string>
   <string name="other_records">Inne rekordy DNS</string>
   <string name="other_records_hint">Dla nazw, które nie należą do urządzenia w sieci, np. rekordy CNAME, MX lub TXT.</string>
+  <string name="record_names_hint">Jako nazwę podaj tylko subdomenę domeny %1$s albo nic dla samej domeny.</string>
   <string name="add_record">Dodaj rekord DNS</string>
   <string name="leave_network">Opuść sieć</string>
   <string name="leave_keys">Usunięte zostaną też jego klucze do tej sieci, więc najpierw utwórz ich kopię zapasową.</string>

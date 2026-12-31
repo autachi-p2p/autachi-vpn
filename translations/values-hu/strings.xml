@@ -275,6 +275,7 @@
   <string name="only_added_devices">Csak az Ön által hozzáadott eszközök csatlakozhatnak</string>
   <string name="other_records">Egyéb DNS-rekordok</string>
   <string name="other_records_hint">Olyan nevekhez, amelyek nem a hálózat egyik eszközéhez tartoznak, például CNAME-, MX- vagy TXT-rekordokhoz.</string>
+  <string name="record_names_hint">Névként csak a(z) %1$s aldomainjét adja meg, vagy hagyja üresen magához a domainhez.</string>
   <string name="add_record">DNS-rekord hozzáadása</string>
   <string name="leave_network">Kilépés a hálózatból</string>
   <string name="leave_keys">Az eszköz ehhez a hálózathoz tartozó kulcsai is törlődnek, ezért előbb készítsen róluk biztonsági mentést.</string>

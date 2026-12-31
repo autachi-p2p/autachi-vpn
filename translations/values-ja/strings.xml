@@ -275,6 +275,7 @@
   <string name="only_added_devices">追加したデバイスだけが参加できます</string>
   <string name="other_records">その他のDNSレコード</string>
   <string name="other_records_hint">CNAME、MX、TXTレコードなど、ネットワークのデバイスに属さない名前に使います。</string>
+  <string name="record_names_hint">名前には%1$sのサブドメインだけを入力します。ドメイン自体の場合は空のままにします。</string>
   <string name="add_record">DNSレコードを追加</string>
   <string name="leave_network">ネットワークから退出</string>
   <string name="leave_keys">このネットワーク用の鍵も削除されるため、先にバックアップしてください。</string>

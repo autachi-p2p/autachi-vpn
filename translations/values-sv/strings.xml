@@ -275,6 +275,7 @@
   <string name="only_added_devices">Bara enheter som du lägger till kan gå med</string>
   <string name="other_records">Andra DNS-poster</string>
   <string name="other_records_hint">För namn som inte hör till någon av nätverkets enheter, till exempel CNAME-, MX- eller TXT-poster.</string>
+  <string name="record_names_hint">Ange bara underdomänen till %1$s som namn, eller inget för själva domänen.</string>
   <string name="add_record">Lägg till DNS-post</string>
   <string name="leave_network">Lämna nätverk</string>
   <string name="leave_keys">Dess nycklar för nätverket raderas också, så säkerhetskopiera dem först.</string>

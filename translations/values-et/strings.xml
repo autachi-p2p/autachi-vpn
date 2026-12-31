@@ -275,6 +275,7 @@
   <string name="only_added_devices">Liituda saavad ainult sinu lisatud seadmed</string>
   <string name="other_records">Muud DNS-kirjed</string>
   <string name="other_records_hint">Nimedele, mis ei kuulu võrgu seadmele, nt CNAME-, MX- või TXT-kirjed.</string>
+  <string name="record_names_hint">Sisesta nimeks ainult domeeni %1$s alamdomeen või jäta domeeni enda jaoks tühjaks.</string>
   <string name="add_record">Lisa DNS-kirje</string>
   <string name="leave_network">Lahku võrgust</string>
   <string name="leave_keys">Kustutatakse ka selle seadme võtmed selle võrgu jaoks, seega varunda need enne.</string>

@@ -275,6 +275,7 @@
   <string name="only_added_devices">सिर्फ़ आपके जोड़े गए डिवाइस शामिल हो सकते हैं</string>
   <string name="other_records">दूसरे DNS रिकॉर्ड</string>
   <string name="other_records_hint">ऐसे नामों के लिए जो नेटवर्क के किसी डिवाइस के नहीं हैं, जैसे CNAME, MX या TXT रिकॉर्ड।</string>
+  <string name="record_names_hint">नाम में केवल %1$s का सबडोमेन डालें, या स्वयं डोमेन के लिए खाली छोड़ें।</string>
   <string name="add_record">DNS रिकॉर्ड जोड़ें</string>
   <string name="leave_network">नेटवर्क छोड़ें</string>
   <string name="leave_keys">इस नेटवर्क के लिए इसकी कुंजियाँ भी मिटा दी जाती हैं, इसलिए पहले उनका बैकअप लें।</string>

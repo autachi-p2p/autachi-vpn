@@ -257,8 +257,8 @@ pub fn collect_localhost_ports(rules: &[FirewallRule]) -> Result<LocalhostPorts,
 mod tests {
     use super::*;
     use crate::networks::{
-        ClientsJws, EndpointEntry, Fingerprint, GrantPolicy, GrantSecretKey, NetworkRelays,
-        PublicJwk, RootGrant, ServersJws, SigningGrant,
+        ClientsJws, Fingerprint, GrantPolicy, GrantSecretKey, NetworkRelays, PublicJwk, RootGrant,
+        ServersJws, SigningGrant,
     };
     use crate::ports::{PortProtocol, PortRange};
     use iroh::SecretKey;
@@ -295,13 +295,12 @@ mod tests {
             .unwrap();
         let domain = format!("net{}.test", &kid.to_hex()[..16]);
         let root = RootGrant::generate(&domain, None, None, root_key).unwrap();
-        let seed = EndpointEntry::new(seed(), "seed");
         let now = OffsetDateTime::now_utc();
         let signing = SigningGrant::sign(
             &root,
             root_key,
             signing_key,
-            &GrantPolicy::new(&[seed], open, NetworkRelays::N0),
+            &GrantPolicy::new(&[seed()], open, NetworkRelays::N0),
             now,
             None,
             None,
@@ -310,14 +309,19 @@ mod tests {
         let records: String = servers
             .iter()
             .enumerate()
-            .map(|(i, server)| format!("  - name: s{i}.{domain}\n    value: {}\n", server.to_z32()))
+            .map(|(i, server)| {
+                format!(
+                    "  - dns: s{i}.{domain}\n    endpoint: {}\n",
+                    server.to_z32()
+                )
+            })
             .collect();
         let records = if records.is_empty() {
-            "records: []\n".to_string()
+            "servers: []\n".to_string()
         } else {
-            format!("records:\n{records}")
+            format!("servers:\n{records}")
         };
-        let entries = ServersJws::sign(&records, now, &root, &signing, signing_key).unwrap();
+        let entries = ServersJws::sign(&records, now, &signing, signing_key).unwrap();
         let clients = if full_state {
             let clients: String = clients
                 .iter()
@@ -329,7 +333,7 @@ mod tests {
                 })
                 .collect();
             Some(
-                ClientsJws::sign(&format!("clients:\n{clients}"), now, &signing, signing_key)
+                ClientsJws::sign(&format!("devices:\n{clients}"), now, &signing, signing_key)
                     .unwrap(),
             )
         } else {

@@ -299,8 +299,8 @@ impl Networks {
 
 /// Seeds and servers of the network, without this node.
 pub(super) fn sync_candidates(state: &ZoneState, self_id: EndpointId) -> BTreeSet<EndpointId> {
-    let mut candidates: BTreeSet<EndpointId> = state.effective_seeds().into_iter().collect();
-    candidates.extend(state.servers.endpoint_ids().unwrap_or_default());
+    let mut candidates = state.servers.endpoint_ids();
+    candidates.extend(state.effective_seeds());
     candidates.remove(&self_id);
     candidates
 }

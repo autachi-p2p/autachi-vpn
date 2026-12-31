@@ -40,8 +40,8 @@ impl ZoneState {
         self.servers.is_usable_now(&self.root)
     }
 
-    pub fn effective_seeds(&self) -> Vec<EndpointId> {
-        self.servers.seed_ids().unwrap_or_default()
+    pub fn effective_seeds(&self) -> &BTreeSet<EndpointId> {
+        self.servers.seed_ids()
     }
 
     pub fn is_open(&self) -> bool {
@@ -64,9 +64,7 @@ impl ZoneState {
     }
 
     pub fn is_server(&self, endpoint: EndpointId) -> bool {
-        self.servers
-            .endpoint_ids()
-            .is_ok_and(|servers| servers.contains(&endpoint))
+        self.servers.endpoint_ids().contains(&endpoint)
     }
 
     /// Whether this endpoint is a seed or server for the network.
@@ -107,8 +105,8 @@ impl ZoneState {
         if !self.is_usable() || self.is_open() {
             return BTreeSet::new();
         }
-        let mut peers: BTreeSet<EndpointId> = self.valid_client_ids().into_iter().collect();
-        peers.extend(self.server_ids());
+        let mut peers = self.valid_client_ids();
+        peers.extend(self.servers.endpoint_ids());
         peers.extend(self.effective_seeds());
         peers
     }
@@ -117,23 +115,19 @@ impl ZoneState {
     /// or not the snapshots are currently valid. Seeds only count if they are
     /// listed as well.
     pub fn member_ids(&self) -> BTreeSet<EndpointId> {
-        let mut members: BTreeSet<EndpointId> = self.server_ids().into_iter().collect();
+        let mut members = self.servers.endpoint_ids();
         if let Some(clients) = &self.clients {
-            members.extend(clients.client_ids().unwrap_or_default());
+            members.extend(clients.client_ids());
         }
         members
     }
 
-    fn server_ids(&self) -> Vec<EndpointId> {
-        self.servers.endpoint_ids().unwrap_or_default()
-    }
-
     /// The listed clients, or none if the clients snapshot isn't valid.
-    fn valid_client_ids(&self) -> Vec<EndpointId> {
+    fn valid_client_ids(&self) -> BTreeSet<EndpointId> {
         self.clients
             .as_ref()
             .filter(|clients| clients.is_usable_now(&self.root))
-            .and_then(|clients| clients.client_ids().ok())
+            .map(ClientsJws::client_ids)
             .unwrap_or_default()
     }
 

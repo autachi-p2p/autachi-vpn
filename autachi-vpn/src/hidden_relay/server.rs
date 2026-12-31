@@ -560,8 +560,7 @@ mod tests {
     use super::*;
     use crate::access::NetworkSelection;
     use crate::networks::{
-        EndpointEntry, GrantPolicy, GrantSecretKey, NetworkRelays, RootGrant, ServersJws,
-        SigningGrant,
+        GrantPolicy, GrantSecretKey, NetworkRelays, RootGrant, ServersJws, SigningGrant,
     };
     use iroh::SecretKey;
     use iroh_utils::hidden_relay::proxy::{
@@ -578,22 +577,17 @@ mod tests {
         let now = OffsetDateTime::now_utc();
         let (root_key, signing_key) = (GrantSecretKey::generate(), GrantSecretKey::generate());
         let root = RootGrant::generate("test.vpn", None, None, &root_key).unwrap();
-        let seeds: Vec<_> = members
-            .iter()
-            .map(|id| EndpointEntry::new(*id, "member"))
-            .collect();
         let signing = SigningGrant::sign(
             &root,
             &root_key,
             &signing_key,
-            &GrantPolicy::new(&seeds, false, NetworkRelays::N0),
+            &GrantPolicy::new(members, false, NetworkRelays::N0),
             now,
             None,
             None,
         )
         .unwrap();
-        let entries =
-            ServersJws::sign("records: []\n", now, &root, &signing, &signing_key).unwrap();
+        let entries = ServersJws::sign("servers: []\n", now, &signing, &signing_key).unwrap();
         let networks = Networks::load(dir).unwrap();
         networks
             .import_bundle(&entries.jws, None, None, None)

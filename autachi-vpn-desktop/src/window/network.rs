@@ -1,6 +1,6 @@
 //! Managing one network: devices, invites, policy, DNS records and keys.
 
-use super::device::{self, Device, DeviceDialog, DialogResult};
+use super::device::{self, DeviceDialog, DialogResult};
 use super::password::{NewPassword, PasswordAction, PasswordDialog, Passwords, edit_password};
 use super::policy::Expiry;
 use super::{App, Question, Screen, networks, policy, theme};
@@ -10,7 +10,8 @@ use autachi_vpn::control::{ControlRequest, NetworkKeyExportResponse, request_dat
 use autachi_vpn::fsutil::write_private;
 use autachi_vpn::manage::{self, NetworkUpdate};
 use autachi_vpn::networks::{
-    DnsRecord, NetworkConfig, RecordType, SigningGrant, SigningKeyFile, StoredRootKey, ZoneInfo,
+    Device, DnsRecord, NetworkConfig, RecordType, SigningGrant, SigningKeyFile, StoredRootKey,
+    ZoneInfo,
 };
 use eframe::egui::{self, ComboBox, Context as EguiContext, DragValue, Ui};
 use std::path::{Path, PathBuf};
@@ -89,7 +90,7 @@ impl NetworkPage {
         match &self.view {
             View::Main | View::Keys => false,
             View::Access(config) | View::Relays(config) => config != saved,
-            View::Records(records) => *records != device::other_records(saved),
+            View::Records(records) => *records != saved.dns_records,
             View::Yaml(yaml) => saved.to_yaml().is_ok_and(|saved| *yaml != saved),
         }
     }
@@ -254,14 +255,14 @@ impl NetworkPage {
             return;
         }
         ui.separator();
-        let records = device::other_records(config);
+        let records = &config.dns_records;
         let value = if records.is_empty() {
             texts::none().into()
         } else {
             texts::dns_records(records.len())
         };
         if theme::setting(ui, texts::other_records(), &value, texts::edit()) {
-            self.view = View::Records(records);
+            self.view = View::Records(records.clone());
         }
         ui.separator();
         let title = texts::network_yaml();
@@ -323,7 +324,7 @@ impl NetworkPage {
             View::Access(config) | View::Relays(config) => policy::validate(config)?,
             View::Records(records) => {
                 let mut config = saved.clone();
-                device::set_other_records(&mut config, records.clone());
+                config.dns_records = records.clone();
                 policy::validate(&config)?
             }
             View::Yaml(yaml) => NetworkConfig::from_yaml(yaml)?,
@@ -580,35 +581,37 @@ fn show_devices(
         theme::hint(ui, texts::read_only_hint());
     }
     let this_device = app.service.endpoint_id();
-    for device in device::devices(config) {
+    let mut devices: Vec<_> = config.devices.iter().collect();
+    devices.sort_by_cached_key(|device| device.description.to_lowercase());
+    for device in devices {
         ui.separator();
-        let is_this_device = this_device.as_ref() == Some(&device.id);
+        let is_this_device = this_device.as_ref() == Some(&device.endpoint.to_z32());
         let sides = egui::Sides::new().shrink_left().wrap();
         let (_, edit) = sides.show(
             ui,
-            |ui| show_device(ui, &device, &config.domain, is_this_device),
+            |ui| show_device(ui, device, is_this_device),
             |ui| is_editable && ui.button(texts::edit()).clicked(),
         );
         if edit {
-            dialog = Some(DeviceDialog::edit(device, is_this_device));
+            dialog = Some(DeviceDialog::edit(device, &config.domain, is_this_device));
         }
     }
     dialog
 }
 
-fn show_device(ui: &mut Ui, device: &Device, network: &str, is_this_device: bool) {
+fn show_device(ui: &mut Ui, device: &Device, is_this_device: bool) {
     ui.vertical(|ui| {
         ui.spacing_mut().interact_size.y = 20.0;
         ui.horizontal_wrapped(|ui| {
-            ui.label(device.name());
+            ui.label(&device.description);
             if is_this_device {
                 theme::badge(ui, texts::this_device());
             }
-            if device.is_seed {
+            if device.is_seed() {
                 theme::badge(ui, texts::seed());
             }
         });
-        theme::hint(ui, &device.role(network));
+        theme::hint(ui, &device::role(device));
     });
 }
 

@@ -212,19 +212,15 @@ pub async fn generate_signing(
     println!("Network: {}", signing.root.scope.name);
     println!("Root ID: {}", signing.root.kid);
     println!("Signing: {}", signing.kid);
-    let GrantPolicy {
-        seeds,
-        open,
-        relays,
-    } = &signing.policy;
+    let GrantPolicy { open, relays, .. } = &signing.policy;
     println!("Open:    {}", if *open { "yes" } else { "no" });
     println!("Created: {}", format_time(signing.created_at)?);
     if let Some(not_after) = signing.not_after {
         println!("Expires: {}", format_time(not_after)?);
     }
     println!("Seeds:");
-    for seed in seeds {
-        println!("  {} ({})", seed.endpoint, seed.description);
+    for seed in config.devices.iter().filter(|device| device.is_seed()) {
+        println!("  {} ({})", seed.endpoint.to_z32(), seed.description);
     }
     println!("Relays:");
     if relays.n0 {
@@ -765,7 +761,12 @@ fn print_zone_details(zone: &ZoneInfo) {
     if !zone.seeds.is_empty() {
         println!("Seeds:");
         for seed in &zone.seeds {
-            println!("  {} ({})", seed.endpoint, seed.description);
+            let id = seed.endpoint.to_z32();
+            if seed.description.is_empty() {
+                println!("  {id}");
+            } else {
+                println!("  {id} ({})", seed.description);
+            }
         }
     }
     println!();
@@ -880,7 +881,7 @@ mod tests {
         std::fs::write(
             &config,
             format!(
-                "domain: nosign.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\nn0: true\n"
+                "domain: nosign.example\nopen: false\nn0: true\ndevices:\n  - endpoint: {seed}\n    description: Seed\n    seed: true\n"
             ),
         )
         .unwrap();
@@ -917,7 +918,7 @@ mod tests {
         std::fs::write(
             &config,
             format!(
-                "domain: keys.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\nn0: true\n"
+                "domain: keys.example\nopen: false\nn0: true\ndevices:\n  - endpoint: {seed}\n    description: Seed\n    seed: true\n"
             ),
         )
         .unwrap();
@@ -980,7 +981,7 @@ mod tests {
         std::fs::write(
             &config,
             format!(
-                "domain: delete.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\nn0: true\n"
+                "domain: delete.example\nopen: false\nn0: true\ndevices:\n  - endpoint: {seed}\n    description: Seed\n    seed: true\n"
             ),
         )
         .unwrap();
@@ -1021,7 +1022,7 @@ mod tests {
         std::fs::write(
             &config,
             format!(
-                "domain: create.example\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\nn0: true\nservers: []\nclients: []\n"
+                "domain: create.example\nopen: false\nn0: true\ndevices:\n  - endpoint: {seed}\n    description: Seed\n    seed: true\n"
             ),
         )
         .unwrap();
@@ -1063,7 +1064,7 @@ mod tests {
         std::fs::write(
             &config,
             format!(
-                "domain: {name}\nopen: false\nseeds:\n  - endpoint: {seed}\n    description: Seed\nn0: true\nservers: []\nclients: []\n"
+                "domain: {name}\nopen: false\nn0: true\ndevices:\n  - endpoint: {seed}\n    description: Seed\n    seed: true\n"
             ),
         )
         .unwrap();

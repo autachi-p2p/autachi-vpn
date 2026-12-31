@@ -11,6 +11,7 @@
 //! servers snapshots. This keeps the root key offline and makes the policy
 //! root-controlled.
 
+use super::devices::endpoint_id;
 use super::grant_key::{self, GrantPublicKey, GrantSecretKey};
 use super::relays::NetworkRelays;
 use anyhow::{Context, Result, bail};
@@ -18,7 +19,7 @@ use data_encoding::BASE64URL_NOPAD;
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Sha3_256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -126,57 +127,28 @@ pub fn parse_time(value: &str) -> Result<OffsetDateTime> {
 
 pub const MAX_DESCRIPTION_BYTES: usize = 512;
 
-/// An EndpointID with a mandatory human-readable description.
-///
-/// Used for both the root-controlled seed list and the signed clients list.
+/// An EndpointID and what the network's owner calls it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EndpointEntry {
-    pub endpoint: String,
+    #[serde(with = "endpoint_id")]
+    pub endpoint: EndpointId,
     pub description: String,
 }
 
-impl EndpointEntry {
-    pub fn new(endpoint: EndpointId, description: impl Into<String>) -> Self {
-        Self {
-            endpoint: endpoint.to_z32(),
-            description: description.into(),
-        }
+/// Trims a description, which must not be empty or contain control characters.
+pub(super) fn normalize_description(description: &str, kind: &str, id: &str) -> Result<String> {
+    let description = description.trim().to_string();
+    if description.is_empty() {
+        bail!("{kind} description for {id} must not be empty");
     }
-}
-
-/// Validates and canonicalizes entries: z32 endpoint, trimmed non-empty
-/// description without control characters, and no duplicate endpoints.
-pub(crate) fn normalize_entries(
-    entries: Vec<EndpointEntry>,
-    kind: &str,
-) -> Result<Vec<EndpointEntry>> {
-    let mut by_endpoint = BTreeMap::new();
-    for entry in entries {
-        let endpoint = EndpointId::from_z32(entry.endpoint.trim())
-            .map_err(|e| anyhow::anyhow!("invalid {kind} endpoint '{}': {e}", entry.endpoint))?
-            .to_z32();
-        let description = entry.description.trim().to_string();
-        if description.is_empty() {
-            bail!("{kind} description for {endpoint} must not be empty");
-        }
-        if description.len() > MAX_DESCRIPTION_BYTES {
-            bail!("{kind} description for {endpoint} is longer than {MAX_DESCRIPTION_BYTES} bytes");
-        }
-        if description.chars().any(char::is_control) {
-            bail!("{kind} description for {endpoint} contains control characters");
-        }
-        if by_endpoint.insert(endpoint.clone(), description).is_some() {
-            bail!("duplicate {kind} endpoint {endpoint}");
-        }
+    if description.len() > MAX_DESCRIPTION_BYTES {
+        bail!("{kind} description for {id} is longer than {MAX_DESCRIPTION_BYTES} bytes");
     }
-    Ok(by_endpoint
-        .into_iter()
-        .map(|(endpoint, description)| EndpointEntry {
-            endpoint,
-            description,
-        })
-        .collect())
+    if description.chars().any(char::is_control) {
+        bail!("{kind} description for {id} contains control characters");
+    }
+    Ok(description)
 }
 
 pub(crate) fn b64_encode(bytes: &[u8]) -> String {
@@ -643,16 +615,16 @@ impl RootKeyFile {
 /// whether it's open.  Whoever steals the signing key can't change it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrantPolicy {
-    pub seeds: Vec<EndpointEntry>,
+    pub seeds: BTreeSet<EndpointId>,
     /// Whether the network is open (the clients list is ignored for access).
     pub open: bool,
     pub relays: NetworkRelays,
 }
 
 impl GrantPolicy {
-    pub fn new(seeds: &[EndpointEntry], open: bool, relays: NetworkRelays) -> Self {
+    pub fn new(seeds: &[EndpointId], open: bool, relays: NetworkRelays) -> Self {
         Self {
-            seeds: seeds.to_vec(),
+            seeds: seeds.iter().copied().collect(),
             open,
             relays,
         }
@@ -660,7 +632,7 @@ impl GrantPolicy {
 
     pub(super) fn normalize(self) -> Result<Self> {
         Ok(Self {
-            seeds: normalize_entries(self.seeds, "seed")?,
+            seeds: self.seeds,
             open: self.open,
             relays: self.relays.normalize()?,
         })
@@ -676,9 +648,24 @@ pub struct SigningGrant {
     /// The root grant embedded in this signing grant.
     pub root: RootGrant,
     pub policy: GrantPolicy,
+    /// Only grants in the old format describe their seeds. Now the clients list
+    /// does.
+    pub seed_descriptions: BTreeMap<EndpointId, String>,
     pub created_at: OffsetDateTime,
     pub not_before: Option<OffsetDateTime>,
     pub not_after: Option<OffsetDateTime>,
+}
+
+const SIGNING_FORMAT: u32 = 2;
+/// Nodes still have grants with described seeds in their state and get them from
+/// older peers.
+const OLD_SIGNING_FORMAT: u32 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum SeedEntry {
+    Id(#[serde(with = "endpoint_id")] EndpointId),
+    Old(EndpointEntry),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -687,7 +674,7 @@ struct SigningPayload {
     format: u32,
     root_grant: String,
     key: PublicJwk,
-    seeds: Vec<EndpointEntry>,
+    seeds: Vec<SeedEntry>,
     #[serde(default)]
     open: bool,
     relays: NetworkRelays,
@@ -716,10 +703,10 @@ impl SigningGrant {
         let key = PublicJwk::from_public(&signing_key.public());
         let kid = key.thumbprint()?;
         let payload = SigningPayload {
-            format: 1,
+            format: SIGNING_FORMAT,
             root_grant: root.jws.clone(),
             key,
-            seeds,
+            seeds: seeds.into_iter().map(SeedEntry::Id).collect(),
             open,
             relays,
             created_at: format_time(created_at)?,
@@ -739,7 +726,7 @@ impl SigningGrant {
         let parts = JwsParts::decode(jws)?;
         let payload: SigningPayload =
             serde_json::from_slice(&parts.payload).context("invalid signing grant payload")?;
-        if payload.format != 1 {
+        if ![SIGNING_FORMAT, OLD_SIGNING_FORMAT].contains(&payload.format) {
             bail!("unsupported signing grant format {}", payload.format);
         }
         let root = RootGrant::parse_and_verify(&payload.root_grant)?;
@@ -748,8 +735,19 @@ impl SigningGrant {
         check_key_id(&parts, kid)?;
         parts.verify_with(&root.public_key)?;
 
+        let mut seeds = BTreeSet::new();
+        let mut seed_descriptions = BTreeMap::new();
+        for seed in payload.seeds {
+            seeds.insert(match seed {
+                SeedEntry::Id(id) => id,
+                SeedEntry::Old(seed) => {
+                    seed_descriptions.insert(seed.endpoint, seed.description);
+                    seed.endpoint
+                }
+            });
+        }
         let policy = GrantPolicy {
-            seeds: payload.seeds,
+            seeds,
             open: payload.open,
             relays: payload.relays,
         }
@@ -760,6 +758,7 @@ impl SigningGrant {
         Ok(Self {
             jws: jws.trim().to_string(),
             policy,
+            seed_descriptions,
             kid,
             public_key,
             root,
@@ -790,16 +789,8 @@ impl SigningGrant {
         self.kid == other.kid && self.created_at == other.created_at && self.policy == other.policy
     }
 
-    pub fn seed_ids(&self) -> Result<Vec<EndpointId>> {
-        self.policy
-            .seeds
-            .iter()
-            .map(|seed| {
-                EndpointId::from_z32(&seed.endpoint).map_err(|e| {
-                    anyhow::anyhow!("invalid seed endpoint id '{}': {e}", seed.endpoint)
-                })
-            })
-            .collect()
+    pub fn seed_ids(&self) -> &BTreeSet<EndpointId> {
+        &self.policy.seeds
     }
 }
 
@@ -991,10 +982,7 @@ mod tests {
             &root_a_key,
             &signing_key,
             &GrantPolicy::new(
-                &[EndpointEntry::new(
-                    iroh::SecretKey::from_bytes(&[2u8; 32]).public(),
-                    "seed",
-                )],
+                &[iroh::SecretKey::from_bytes(&[2u8; 32]).public()],
                 false,
                 NetworkRelays::N0,
             ),
@@ -1013,7 +1001,7 @@ mod tests {
         let signing_key = GrantSecretKey::generate();
         let root = RootGrant::generate("example.com", None, None, &root_key).unwrap();
         let now = OffsetDateTime::now_utc();
-        let grant = |seeds: &[EndpointEntry]| {
+        let grant = |seeds: &[EndpointId]| {
             SigningGrant::sign(
                 &root,
                 &root_key,
@@ -1027,17 +1015,16 @@ mod tests {
         };
         let peer = iroh::SecretKey::generate().public();
         let server = format!(
-            "records:\n  - name: server.example.com\n    value: {}\n",
+            "servers:\n  - endpoint: {}\n    dns: server.example.com\n",
             peer.to_z32()
         );
-        let entries = |signing: &SigningGrant, yaml: &str| {
-            ServersJws::sign(yaml, now, &root, signing, &signing_key)
-        };
+        let entries =
+            |signing: &SigningGrant, yaml: &str| ServersJws::sign(yaml, now, signing, &signing_key);
 
         let seedless = grant(&[]);
-        assert!(entries(&seedless, "records: []\n").is_err());
+        assert!(entries(&seedless, "servers: []\n").is_err());
         entries(&seedless, &server).unwrap();
-        entries(&grant(&[EndpointEntry::new(peer, "seed")]), "records: []\n").unwrap();
+        entries(&grant(&[peer]), "servers: []\n").unwrap();
     }
 
     #[test]
@@ -1059,10 +1046,7 @@ mod tests {
             &root_key,
             &signing_key,
             &GrantPolicy::new(
-                &[EndpointEntry::new(
-                    iroh::SecretKey::from_bytes(&[9u8; 32]).public(),
-                    "seed",
-                )],
+                &[iroh::SecretKey::from_bytes(&[9u8; 32]).public()],
                 false,
                 NetworkRelays::N0,
             ),

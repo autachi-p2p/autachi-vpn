@@ -33,7 +33,7 @@ pub fn edit(ui: &mut Ui, config: &mut RoutesConfig, joined: &[ZoneInfo]) {
         theme::hint(ui, texts::routes_hint());
         edit_rows(ui, &mut config.routes, |ui, route| {
             text_field(ui, &mut route.router, texts::router(), 260.0);
-            ui.vertical(|ui| edit_strings(ui, &mut route.ranges.0, "2001:db8::/32", 200.0));
+            ui.vertical(|ui| edit_strings(ui, &mut route.ranges.0, "2001:db8::/32", 234.0));
         });
         if ui.button(texts::add_router()).clicked() {
             config.routes.push(RouteEntry {

@@ -648,16 +648,15 @@ async fn removing_a_member_revokes_access_and_drops_the_connection() {
         let old_servers = ServersJws::parse_embedded(&bundle.servers).unwrap();
         let version = OffsetDateTime::now_utc() + time::Duration::seconds(30);
         let new_entries = ServersJws::sign(
-            "records: []\n",
+            "servers: []\n",
             version,
-            &old_servers.signing.root,
             &old_servers.signing,
             &bundle.signing_key,
         )
         .unwrap();
         let newer = ClientsJws::sign(
             &format!(
-                "clients:\n  - endpoint: {}\n    description: client\n",
+                "devices:\n  - endpoint: {}\n    description: client\n",
                 a_id.to_z32()
             ),
             version,

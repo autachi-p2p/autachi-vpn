@@ -64,8 +64,8 @@ the open setting, and to renew the signing key. You can set, change or remove it
 Click a network under *Networks* to see its devices:
 
 - *Add device* needs the EndpointID of the device. Every device is a client unless
-  you turn on *Server*. Every device needs a label, and a server a DNS name, too.
-  Servers without a label, e.g. from an older version, need one once you edit them.
+  you turn on *Server*. Every device needs a label, and a server at least one DNS
+  name, too. The name `@` stands for the network's domain itself.
   *Seed* is under *Advanced options*, where a seed can also be *Only a seed*: then
   it's neither a client nor a server.
 - All new devices can use the same invite. Add a device first, then send it the

@@ -1,7 +1,7 @@
 # Root-signed Autachi VPN networks
 
 Autachi VPN networks are root-signed. This document describes the data model,
-the `autachi-vpn network` CLI, servers and clients. A network's
+the `autachi-vpn network` CLI, devices and DNS records. A network's
 *members* are its servers and clients; seeds only distribute its state. How snapshots reach other
 nodes is in [Network sync](sync.md); how members are used for access control
 is in [Networking details](networking.md); how the OS routes DNS queries is in
@@ -97,9 +97,6 @@ draft-ietf-jose-pq-composite-sigs (Composite ML-DSA of RFC 10073,
 ```yaml
 domain: mymesh.vpn@10-dev
 open: false
-seeds:
-  - endpoint: <endpoint-id-z32>
-    description: Seed server
 n0: false
 relay_sets:
   - relays:
@@ -111,31 +108,37 @@ relay_sets:
       - host: relay3.example.com:7341
         key: <output of `autachi-vpn relay-key` on the relay>
     data_over_relay: true
-servers:
-  - description: Home server
-    name: server.mymesh.vpn
-    value: <endpoint-id-z32>
-clients:
-  - endpoint: <endpoint-id-z32>
-    description: Alice's laptop
+devices:
+  # A server
+  - description: NAS
+    endpoint: <endpoint-id-z32>
+    dns: nas.mymesh.vpn
+  # A client
+  - description: Alice's laptop
+    endpoint: <endpoint-id-z32>
+  # Just a seed
+  - description: Seeder
+    endpoint: <endpoint-id-z32>
+    seed: true
+dns_records:
+  - name: www.mymesh.vpn
+    type: A
+    value: 192.0.2.10
 ```
 
 - `domain` holds the full network name. The optional `@`-separated identifiers
   distinguish overlapping networks; DNS records stay below the DNS domain
   before the first `@`.
-- `seeds` is optional; every seed needs a description. Seeds only distribute
-  the snapshots; to give a seed access to exposed ports or routers, also list
-  it under `servers` or `clients`. A network needs at
-  least one seed or server (an AAAA record whose value is an
-  endpoint ID), because nodes only sync from those; a servers snapshot without
-  either is rejected. Seeds are worth having if you keep the root key apart:
+- `devices` lists all devices, see [Devices](#devices). `dns_records` has the
+  [other DNS records](#other-dns-records).
+- A network needs at least one seed or server, because nodes only sync from
+  those; a servers snapshot without either is rejected. Seeds are worth having if you keep the root key apart:
   only the root key can change them, while the signing key controls the
   servers. Example: someone steals the signing key and publishes a servers list
   in which their own node is the only server. Without a seed, all nodes then
   sync only from that evil node. With a seed under your control, you could
   create a new signing grant (with your root key) and override any evil
   changes done by the attacker.
-- Every client needs a description.
 - `n0` is required: `true` makes the members reachable via n0's public relays
   and DNS (iroh.link), which then learn their endpoint IDs and addresses.
   `relay_sets` lists custom relays; their tokens are part of the
@@ -159,9 +162,6 @@ clients:
 - `data_over_relay: true` lets tunneled traffic use the set's relays when no
   direct path exists; otherwise they only help with hole punching. n0 relays
   never carry tunneled traffic.
-- `servers` entries default to `type: AAAA` and `ttl: 60`, so most only need
-  `name` and `value`. The optional `description` says which device it is, see
-  [Servers](#servers).
 
 ## Commands
 
@@ -269,8 +269,8 @@ autachi-vpn network import network.yaml
 
 Import signs with the signing key already in daemon state. `--signing <file>`
 uses an external signing file for this import without storing it. The signing
-grant must have the same network name, seeds (order does not matter), relays and
-`open` flag as `network.yaml`.
+grant must have the same network name, seeds, relays and `open` flag as
+`network.yaml`.
 
 To change seeds, relays or the `open` flag, edit `network.yaml`, create a new
 signing grant with the root key and import again:
@@ -328,10 +328,7 @@ servers only):
 autachi-vpn network export <root-key-id-or-network-name> --out ./network.yaml
 ```
 
-The YAML is written in the order `domain`, `open`, `seeds`, `n0`,
-`relay_sets`, `servers`, `clients`.
-Clients and seeds are sorted by description and then by the z32 endpoint, so
-related entries stay together. Edit the file, then re-import it:
+The devices are sorted by description, so related entries stay together. Edit the file, then re-import it:
 
 ```bash
 autachi-vpn network import ./network.yaml --signing mymesh.signing
@@ -410,34 +407,60 @@ question. Back up the root key before if you still want to manage the network.
 additionally prints the signing grant version, member count (when known), servers
 version, record count and seeds.
 
-## Servers
-
-The `servers` section of `network.yaml` holds the DNS records of the network's
-domain. Every node that an `AAAA` record points to by its EndpointID is a
-*server*: other members can find and reach it, and it helps to distribute the
-network's state. All other records (addresses outside the VPN, `CNAME`, `TXT`
-etc.) are plain DNS records and don't make anybody a member.
+## Devices
 
 ```yaml
-servers:
-  - name: alice.mymesh.vpn
-    value: <endpoint-id-z32>
+devices:
+  - description: NAS
+    endpoint: <endpoint-id-z32>
+    dns: [nas.mymesh.vpn, files.mymesh.vpn]
+```
 
+- `dns` has one or several DNS names and makes the device a *server*: other
+  members can find and reach it, and it helps to distribute the network's
+  state. Its names resolve to its overlay IPv6 address. Several devices may
+  share a name; then their addresses are returned in random order.
+- A device without `dns` is a *client*. It connects to servers, but other
+  clients can't find it.
+- `seed: true` makes the device a seed, which distributes the network's state.
+  Without `dns` it's just a seed: it has no access, i.e. the firewall and routers
+  don't accept it.
+- `seed: client` is for a seed that is a client, too. It can't be combined with
+  `dns`, because servers have access anyway.
+- Every device needs a non-empty `description`. Each EndpointID can only be listed
+  once.
+
+Check the EndpointIDs carefully: every device that isn't just a seed gets access.
+
+The signed state splits the list:
+
+| Part | Content | Who gets it |
+|------|---------|-------------|
+| Signing grant | EndpointIDs of the seeds | all nodes |
+| Servers snapshot | EndpointIDs and DNS names of the servers, `dns_records` | all nodes |
+| Clients snapshot | EndpointIDs, descriptions and `seed` of all devices | seeds and servers |
+
+- Only the root key can change which devices are seeds. Their descriptions and
+  whether they are clients don't need it.
+- A node that stops being a seed or server for a network drops its
+  cached clients snapshot.
+- Open networks still store the clients snapshot but ignore it for access.
+
+## Other DNS records
+
+`dns_records` holds records for names that don't belong to a device. They don't
+make anybody a member.
+
+```yaml
+dns_records:
   - name: www.mymesh.vpn
     type: A
     value: 192.0.2.10
 
-  - name: long-lived.mymesh.vpn
-    ttl: 3600
-    value: <endpoint-id-z32>
-
-  # Several names for one peer.
+  # Several addresses for several names.
   - name: [db.mymesh.vpn, cache.mymesh.vpn]
-    value: <endpoint-id-z32>
-
-  # Several addresses for one name (returned in random order).
-  - name: sync.mymesh.vpn
-    value: [<endpoint-id-z32>, <endpoint-id-z32>, 2001:db8::5]
+    ttl: 3600
+    value: ["2001:db8::5", "2001:db8::6"]
 
   # TXT: the list is the character-strings of one TXT record.
   - name: info.mymesh.vpn
@@ -445,53 +468,37 @@ servers:
     value: [first string, second string]
 ```
 
-- `type` defaults to `AAAA`; `ttl` defaults to 60 seconds. Answers count the
-  TTL down from the last successful sync of the network, so it never
-  promises data older than that.
+- `type` defaults to `AAAA`; `ttl` defaults to 60 seconds, which the names of
+  devices always use. Answers count the TTL down from the last successful sync of
+  the network, so it never promises data older than that.
 - `name` and `value` each take one string or a list. Every listed name gets
-  every listed value, so one entry can map many names to many addresses.
-  Duplicates are removed and lists are sorted, except for TXT.
-- `description` is optional and only allowed if the value is exactly one
-  EndpointID. It's signed as an entry of the clients list, which only seeds and
-  servers get, so clients can't see it. A device has one description: an export
-  shows it at the first record that only belongs to this device, and not under
-  `clients` anymore.
+  every listed value. Duplicates are removed and lists are sorted, except for
+  TXT.
 - For `TXT`, the `value` list holds the character-strings (up to 255 bytes
   each) of a single record; use separate entries for separate TXT records.
-- A `CNAME` takes exactly one value, and no other record may share any of its
-  names.
-- Owner names must be at or below the network's DNS domain (the part before
-  the first `@`).
-- `AAAA` values may be IPv6 literals or EndpointID z32 strings. An EndpointID
-  resolves to the peer's overlay IPv6 address.
-- `A` values are IPv4 literals.
+- A `CNAME` takes exactly one value, and no other record or device may share any
+  of its names.
+- Names must be at or below the network's DNS domain (the part before
+  the first `@`). This is also true for the names of devices.
+- `A` values are IPv4 literals, `AAAA` values IPv6 literals. EndpointIDs are
+  rejected; use `dns` of the device.
 - CNAME/MX/NS/SRV/PTR values are DNS names.
 - The `.vpn` suffix is not special.
 
-## Clients
+## Older versions
 
-*Clients* are the members without a DNS name. They connect to servers, but
-other clients can't find them.
+Up to version 0.2.0, the signed state had separate lists of seeds, servers and
+clients. Nodes still load it and sync it from older peers, but everything they
+sign has the new format, which older nodes can't read. **So update all nodes
+before you change a network.** Otherwise the older ones keep using the last state
+they understood, in which removed devices still have access, until they are
+updated.
 
-```yaml
-clients:
-  - endpoint: <endpoint-id-z32>
-    description: Alice's laptop
-```
+Only the current format of `network.yaml` can be imported. To convert an older
+file, publish it with the old version, update and export the network again:
 
-Every client needs a non-empty description.
-
-- The whole clients snapshot is signed once; descriptions are plain signed
-  payload fields.
-- At most 1000 clients are allowed.
-- Seeds from the signing grant don't need another entry to sync, but being a
-  seed grants no access: the firewall and routers only accept members.
-- A node that stops being a seed or server for a network drops its
-  cached clients snapshot.
-- Servers don't need a `clients` entry. One with the same description as the
-  server's record is allowed, a different one is an error. Check their EndpointIDs carefully: every
-  EndpointID in an `AAAA` record is a member and gets access.
-- Open networks still store the clients list but ignore it for access.
+- A server without a description gets its first DNS name as the description.
+- The TTL of names that point to devices is lost.
 
 ## Sync and access
 

@@ -5,7 +5,7 @@ use super::theme;
 use crate::texts;
 use anyhow::Result;
 use autachi_vpn::networks::{NetworkConfig, NetworkHiddenRelay, NetworkRelay, NetworkRelaySet};
-use eframe::egui::{DragValue, TextEdit, TextStyle, Ui, WidgetText};
+use eframe::egui::{Button, DragValue, TextEdit, TextStyle, Ui, WidgetText};
 
 /// Checks and normalizes an edited network like the YAML import does.
 pub fn validate(config: &NetworkConfig) -> Result<NetworkConfig> {
@@ -155,25 +155,37 @@ pub fn split_width(ui: &Ui, others: f32, share: f32) -> [f32; 2] {
 
 /// One or more values below each other.
 pub fn edit_strings(ui: &mut Ui, values: &mut Vec<String>, hint: &str, width: f32) {
+    edit_strings_with(ui, values, hint, "", width);
+}
+
+/// Shows `suffix` after each value.
+pub fn edit_strings_with(
+    ui: &mut Ui,
+    values: &mut Vec<String>,
+    hint: &str,
+    suffix: &str,
+    width: f32,
+) {
     if values.is_empty() {
         values.push(String::new());
     }
     let mut added = false;
     let mut removed = None;
+    let count = values.len();
     for (index, value) in values.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            text_field(ui, value, hint, width - 34.0);
-            if index == 0 {
-                added = ui
-                    .small_button("+")
-                    .on_hover_text(texts::add_another())
-                    .clicked();
-            } else if ui
-                .small_button("−")
-                .on_hover_text(texts::remove())
-                .clicked()
-            {
+            // Leaves space for both buttons, so that all fields are equally wide.
+            text_field(ui, value, hint, width - 68.0);
+            if !suffix.is_empty() {
+                ui.label(suffix);
+            }
+            let remove = ui.add_enabled(count > 1, Button::new("−").small());
+            if remove.on_hover_text(texts::remove()).clicked() {
                 removed = Some(index);
+            }
+            if index + 1 == count {
+                let add = ui.small_button("+").on_hover_text(texts::add_another());
+                added = add.clicked();
             }
         });
     }

@@ -10,8 +10,8 @@ use autachi_vpn::access::{AccessControl, FirewallRule, NetworkSelection};
 use autachi_vpn::firewall::{ConnectionTracker, FiveTuple};
 use autachi_vpn::mapping::Registry;
 use autachi_vpn::networks::{
-    ClientsJws, EndpointEntry, Fingerprint, GrantPolicy, GrantSecretKey, NetworkRelays,
-    NetworkSelector, Networks, RootGrant, ServersJws, SigningGrant,
+    ClientsJws, Fingerprint, GrantPolicy, GrantSecretKey, NetworkRelays, NetworkSelector, Networks,
+    RootGrant, ServersJws, SigningGrant,
 };
 use autachi_vpn::packet::{OutboundPacket, Packet};
 use autachi_vpn::ports::LocalhostPorts;
@@ -57,21 +57,17 @@ pub async fn make_bundle(open: bool, clients: &[EndpointId], seeds: &[EndpointId
     let signing_key = GrantSecretKey::generate();
     let now = OffsetDateTime::now_utc();
     let root = RootGrant::generate("test.example", None, None, &root_key).unwrap();
-    let seeds: Vec<EndpointEntry> = seeds
-        .iter()
-        .map(|seed| EndpointEntry::new(*seed, "seed"))
-        .collect();
     let signing = SigningGrant::sign(
         &root,
         &root_key,
         &signing_key,
-        &GrantPolicy::new(&seeds, open, NetworkRelays::N0),
+        &GrantPolicy::new(seeds, open, NetworkRelays::N0),
         now,
         None,
         None,
     )
     .unwrap();
-    let servers = ServersJws::sign("records: []\n", now, &root, &signing, &signing_key).unwrap();
+    let servers = ServersJws::sign("servers: []\n", now, &signing, &signing_key).unwrap();
     let clients: String = clients
         .iter()
         .map(|endpoint| {
@@ -82,7 +78,7 @@ pub async fn make_bundle(open: bool, clients: &[EndpointId], seeds: &[EndpointId
         })
         .collect();
     let clients =
-        ClientsJws::sign(&format!("clients:\n{clients}"), now, &signing, &signing_key).unwrap();
+        ClientsJws::sign(&format!("devices:\n{clients}"), now, &signing, &signing_key).unwrap();
     TestBundle {
         servers: servers.jws,
         clients: clients.jws,

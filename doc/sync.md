@@ -37,9 +37,12 @@ length).
   summaries, or a rejection reason such as `not_authorized`) and `keep_open`
   (whether the sender still selects the receiver). The other side answers only
   for the networks the initiator named, so it never reveals other networks.
-- On the wire (and in `sync.json` and the signed payloads) the clients
-  snapshot is still called `members`, and the servers snapshot `dns` or
-  `entries`. Renaming them would break the sync with older versions.
+- On the wire and in `sync.json`, the clients snapshot is still called `members`,
+  and the servers snapshot `dns` or `entries`. Renaming them would break the sync
+  with older versions.
+- Nodes still accept and pass on snapshots in the previous signed format, but
+  never sign it. Older nodes reject the current one, see
+  [Older versions](custom-dns.md#older-versions).
 - A snapshot summary is `{signing_created_at, version, hash}`. Ordering follows
   the trust store: a newer signing grant wins regardless of the version; with
   the same grant, the later version wins. `hash` is SHA3-256 over the compact

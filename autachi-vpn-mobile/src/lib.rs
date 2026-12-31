@@ -206,7 +206,11 @@ impl DnsZoneInfo {
             seed_count: info.seeds.len() as u32,
             usable: info.usable,
             record_count: info.record_count as u32,
-            seeds: info.seeds.into_iter().map(|seed| seed.endpoint).collect(),
+            seeds: info
+                .seeds
+                .into_iter()
+                .map(|seed| seed.endpoint.to_z32())
+                .collect(),
         }
     }
 }
@@ -230,13 +234,6 @@ impl From<autachi_vpn::networks::SyncOutcome> for NetworkSyncResult {
             errors: outcome.errors,
         }
     }
-}
-
-/// Unsigned clients and servers YAML for editing.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct SnapshotYamlExport {
-    pub clients: String,
-    pub servers: String,
 }
 
 /// Live connection stats for the UI: established connections and in-progress
@@ -655,16 +652,6 @@ impl Node {
         dns.export_invite(root, target).network()
     }
 
-    /// Export unsigned clients and servers YAML for editing.
-    pub fn dns_export_yaml(&self, root: String) -> Result<SnapshotYamlExport, VpnError> {
-        let dns = self.dns_store()?;
-        let root = autachi_vpn::networks::Fingerprint::from_hex(&root).bad_config()?;
-        Ok(SnapshotYamlExport {
-            clients: dns.export_clients_yaml(root).network()?,
-            servers: dns.export_servers_yaml(root).network()?,
-        })
-    }
-
     /// Remove a trusted root and its cache.
     pub fn dns_remove(&self, root: String) -> Result<(), VpnError> {
         let dns = self.dns_store()?;
@@ -887,7 +874,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let node = node_in(&dir);
         let server = format!(
-            "servers:\n- name: phone.example.vpn\n  value: {}\n",
+            "- endpoint: {}\n  description: phone\n  dns: phone.example.vpn\n",
             node.node_id()
         );
         let imported = node.dns_import_bundle(invite(&server), None).unwrap();
@@ -900,14 +887,14 @@ mod tests {
         assert!(!is_closed(&node), "open port");
     }
 
-    /// An invite for a network with a relay that nothing listens on. `servers`
-    /// is the part of the network YAML with the servers.
-    fn invite(servers: &str) -> String {
+    /// An invite for a network with a relay that nothing listens on. `devices`
+    /// is the part of the network YAML with further devices.
+    fn invite(devices: &str) -> String {
         use autachi_vpn::networks::{GrantSecretKey, NetworkConfig, RootGrant, SigningGrant};
         let seed = iroh::SecretKey::generate().public().to_z32();
         let yaml = format!(
-            "domain: example.vpn\nn0: false\nseeds:\n- endpoint: {seed}\n  description: seed\n\
-             relay_sets:\n- relays:\n  - url: https://127.0.0.1:1\n{servers}"
+            "domain: example.vpn\nn0: false\nrelay_sets:\n- relays:\n  - url: https://127.0.0.1:1\n\
+             devices:\n- endpoint: {seed}\n  description: seed\n  seed: true\n{devices}"
         );
         let config = NetworkConfig::from_yaml(&yaml).unwrap();
         let (root_key, key) = (GrantSecretKey::generate(), GrantSecretKey::generate());

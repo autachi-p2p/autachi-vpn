@@ -1,72 +1,62 @@
-//! Unified editable network YAML: network name, policy, seeds, relays, servers
-//! and clients.
+//! Unified editable network YAML: network name, policy, relays, devices and
+//! other DNS records.
 
 use super::GrantSecretKey;
 use super::clients::ClientsJws;
-use super::grant::{
-    EndpointEntry, GrantPolicy, SigningGrant, normalize_entries, normalize_network_name,
-};
+use super::devices::{Device, Seed, normalize_devices};
+use super::grant::{GrantPolicy, SigningGrant, normalize_network_name};
 use super::relays::{NetworkRelaySet, NetworkRelays};
-use super::servers::{DnsRecord, ServersJws};
+use super::servers::{DnsRecord, Server, ServersJws};
 use super::store::ZoneState;
+use crate::one_or_many::OneOrMany;
 use anyhow::{Context, Result, bail};
-use std::collections::BTreeSet;
+use iroh::EndpointId;
+use std::collections::BTreeMap;
 use time::OffsetDateTime;
 
 /// The editable source for one root-signed network.
 ///
-/// Field order is the exported YAML key order: domain, open, seeds, n0,
-/// relay_sets, servers, clients.  `n0` is required (see [`NetworkRelays`]).
+/// Field order is the exported YAML key order. `n0` is required (see
+/// [`NetworkRelays`]).
 ///
-/// The descriptions of servers are signed as entries of the clients list: only
-/// seeds and servers get that list, and a server in it has the same access.
+/// The devices are signed in three parts: the signing grant has the seeds, the
+/// servers snapshot the DNS names, and the clients list, which only seeds and
+/// servers get, the descriptions.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkConfig {
     pub domain: String,
     #[serde(default)]
     pub open: bool,
-    #[serde(default)]
-    pub seeds: Vec<EndpointEntry>,
     pub n0: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relay_sets: Vec<NetworkRelaySet>,
     #[serde(default)]
-    pub servers: Vec<DnsRecord>,
-    #[serde(default)]
-    pub clients: Vec<EndpointEntry>,
+    pub devices: Vec<Device>,
+    /// The records that don't point to a device.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns_records: Vec<DnsRecord>,
 }
 
 impl NetworkConfig {
     pub fn from_yaml(yaml: &str) -> Result<Self> {
         let config: Self = yaml_serde::from_str(yaml).context("failed to parse network YAML")?;
-        let domain = normalize_network_name(&config.domain)?;
-        let clients = with_described_servers(&config.servers, config.clients)?;
-        let (servers, clients) = describe_servers(config.servers, clients);
-        let policy = GrantPolicy {
-            seeds: config.seeds,
-            open: config.open,
-            relays: NetworkRelays {
-                n0: config.n0,
-                relay_sets: config.relay_sets,
-            },
-        }
-        .normalize()?;
+        let relays = config.policy().normalize()?.relays;
         Ok(Self {
-            domain,
-            open: policy.open,
-            seeds: policy.seeds,
-            n0: policy.relays.n0,
-            relay_sets: policy.relays.relay_sets,
-            servers,
-            clients,
+            domain: normalize_network_name(&config.domain)?,
+            open: config.open,
+            n0: relays.n0,
+            relay_sets: relays.relay_sets,
+            devices: normalize_devices(config.devices)?,
+            dns_records: config.dns_records,
         })
     }
 
     /// The part that goes into the root-signed signing grant.
     pub fn policy(&self) -> GrantPolicy {
+        let seeds = self.devices.iter().filter(|device| device.is_seed());
         GrantPolicy {
-            seeds: self.seeds.clone(),
+            seeds: seeds.map(|device| device.endpoint).collect(),
             open: self.open,
             relays: NetworkRelays {
                 n0: self.n0,
@@ -81,38 +71,52 @@ impl NetworkConfig {
 
     /// The editable config for a full-state zone.
     pub fn from_zone_state(state: &ZoneState) -> Result<Self> {
-        let mut clients = state
+        let clients = state
             .clients
             .as_ref()
-            .context("network export requires the clients list")?
-            .payload
-            .clients
-            .clone();
-        let servers;
-        (servers, clients) = describe_servers(state.servers.payload.records.clone(), clients);
-        clients.sort_by(|a, b| {
-            a.description
-                .cmp(&b.description)
-                .then_with(|| a.endpoint.cmp(&b.endpoint))
-        });
-        let GrantPolicy {
-            mut seeds,
-            open,
-            relays,
-        } = state.servers.signing.policy.clone();
-        seeds.sort_by(|a, b| {
-            a.description
-                .cmp(&b.description)
-                .then_with(|| a.endpoint.cmp(&b.endpoint))
-        });
+            .context("network export requires the clients list")?;
+        let listed = clients.payload.devices.iter().cloned();
+        let mut devices: BTreeMap<EndpointId, Device> =
+            listed.map(|device| (device.endpoint, device)).collect();
+        let servers = &state.servers.payload;
+        // The old format doesn't list all servers and seeds.
+        for server in &servers.servers {
+            let unlisted = || Device {
+                description: server.dns.0[0].clone(),
+                endpoint: server.endpoint,
+                seed: Seed::No,
+                dns: OneOrMany::default(),
+            };
+            let device = devices.entry(server.endpoint).or_insert_with(unlisted);
+            device.dns = server.dns.clone();
+        }
+        let signing = &state.servers.signing;
+        for seed in signing.seed_ids() {
+            let description = signing.seed_descriptions.get(seed).cloned();
+            devices.entry(*seed).or_insert_with(|| Device {
+                description: description.unwrap_or_else(|| seed.to_z32()),
+                endpoint: *seed,
+                seed: Seed::Yes,
+                dns: OneOrMany::default(),
+            });
+        }
+        for device in devices.values_mut() {
+            device.seed = if !signing.seed_ids().contains(&device.endpoint) {
+                Seed::No
+            } else if device.is_client() {
+                Seed::Client
+            } else {
+                Seed::Yes
+            };
+        }
+        let GrantPolicy { open, relays, .. } = signing.policy.clone();
         Ok(Self {
             domain: state.root.scope.name.clone(),
             open,
-            seeds,
             n0: relays.n0,
             relay_sets: relays.relay_sets,
-            servers,
-            clients,
+            devices: normalize_devices(devices.into_values().collect())?,
+            dns_records: servers.dns_records.clone(),
         })
     }
 
@@ -126,19 +130,12 @@ impl NetworkConfig {
             );
         }
         let policy = self.policy().normalize()?;
-        let seeds = |policy: &GrantPolicy| -> BTreeSet<_> {
-            policy
-                .seeds
-                .iter()
-                .map(|seed| (seed.endpoint.clone(), seed.description.clone()))
-                .collect()
-        };
         let differs = if policy.open != signing.policy.open {
             "open flag"
         } else if policy.relays != signing.policy.relays {
             "relays (n0 and relay_sets)"
-        } else if seeds(&policy) != seeds(&signing.policy) {
-            "seeds (endpoint and description)"
+        } else if policy.seeds != signing.policy.seeds {
+            "seeds"
         } else {
             return Ok(());
         };
@@ -158,376 +155,358 @@ impl NetworkConfig {
         version: OffsetDateTime,
     ) -> Result<(ServersJws, ClientsJws)> {
         self.verify(signing)?;
-        let root = &signing.root;
-        let clients = with_described_servers(&self.servers, self.clients.clone())?;
-        let mut servers = self.servers.clone();
-        for record in &mut servers {
-            record.description = None;
+        let (mut servers, mut clients) = (Vec::new(), Vec::new());
+        for device in &self.devices {
+            if device.is_server() {
+                servers.push(Server {
+                    endpoint: device.endpoint,
+                    dns: device.dns.clone(),
+                });
+            }
+            clients.push(Device {
+                dns: OneOrMany::default(),
+                ..device.clone()
+            });
         }
-        let servers = ServersJws::sign_records(servers, version, root, signing, signing_key)?;
-        let clients = ClientsJws::sign_entries(clients, version, signing, signing_key)?;
+        let records = self.dns_records.clone();
+        let servers = ServersJws::sign_servers(servers, records, version, signing, signing_key)?;
+        let clients = ClientsJws::sign_devices(clients, version, signing, signing_key)?;
         Ok((servers, clients))
     }
-}
-
-/// Adds the servers that have a description to `clients`.
-fn with_described_servers(
-    servers: &[DnsRecord],
-    clients: Vec<EndpointEntry>,
-) -> Result<Vec<EndpointEntry>> {
-    let mut entries = normalize_entries(clients, "client")?;
-    for record in servers {
-        let Some(description) = &record.description else {
-            continue;
-        };
-        let endpoint = record.only_endpoint().with_context(|| {
-            format!(
-                "only a record with exactly one EndpointID can have a description: {}",
-                record.name.0.join(", ")
-            )
-        })?;
-        let entry = normalize_entries(vec![EndpointEntry::new(endpoint, description)], "server")?;
-        for entry in entry {
-            match entries
-                .iter()
-                .find(|other| other.endpoint == entry.endpoint)
-            {
-                Some(other) if other.description != entry.description => bail!(
-                    "{} has two descriptions: {} and {}",
-                    entry.endpoint,
-                    other.description,
-                    entry.description
-                ),
-                Some(_) => {}
-                None => entries.push(entry),
-            }
-        }
-    }
-    Ok(entries)
-}
-
-/// The opposite of [`with_described_servers`]: moves the description of each
-/// server from `clients` to its first own record.
-fn describe_servers(
-    mut servers: Vec<DnsRecord>,
-    mut clients: Vec<EndpointEntry>,
-) -> (Vec<DnsRecord>, Vec<EndpointEntry>) {
-    for record in &mut servers {
-        record.description = None;
-        let Some(endpoint) = record.only_endpoint().map(|endpoint| endpoint.to_z32()) else {
-            continue;
-        };
-        if let Some(index) = clients
-            .iter()
-            .position(|client| client.endpoint == endpoint)
-        {
-            record.description = Some(clients.remove(index).description);
-        }
-    }
-    (servers, clients)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::networks::{RecordType, RootGrant};
+    use crate::networks::grant::{JwsHeader, sign_jws};
+    use crate::networks::{Invite, PublicJwk, RootGrant, Zone, grant_key};
     use iroh::SecretKey;
+    use serde_json::json;
+    use std::time::SystemTime;
 
-    fn seed(byte: u8) -> EndpointEntry {
-        EndpointEntry::new(SecretKey::from_bytes(&[byte; 32]).public(), "seed")
+    fn id(byte: u8) -> String {
+        SecretKey::from_bytes(&[byte; 32]).public().to_z32()
+    }
+
+    /// A network with one device of each kind.
+    fn yaml() -> String {
+        format!(
+            "domain: example.vpn@10-dev
+open: false
+n0: true
+devices:
+- description: Laptop
+  endpoint: {}
+  seed: client
+- description: NAS
+  endpoint: {}
+  seed: true
+  dns:
+  - nas.example.vpn
+  - example.vpn
+- description: Phone
+  endpoint: {}
+- description: Seeder
+  endpoint: {}
+  seed: true
+- description: Web
+  endpoint: {}
+  dns: web.example.vpn
+dns_records:
+- name: example.vpn
+  type: TXT
+  value: hello
+",
+            id(1),
+            id(2),
+            id(3),
+            id(4),
+            id(5)
+        )
+    }
+
+    struct Keys {
+        root_key: GrantSecretKey,
+        root: RootGrant,
+        signing_key: GrantSecretKey,
+    }
+
+    impl Keys {
+        fn new(domain: &str) -> Self {
+            let root_key = GrantSecretKey::generate();
+            Self {
+                root: RootGrant::generate(domain, None, None, &root_key).unwrap(),
+                root_key,
+                signing_key: GrantSecretKey::generate(),
+            }
+        }
+
+        fn grant(&self, policy: &GrantPolicy) -> SigningGrant {
+            let now = OffsetDateTime::now_utc();
+            let (root, key) = (&self.root, &self.root_key);
+            SigningGrant::sign(root, key, &self.signing_key, policy, now, None, None).unwrap()
+        }
+
+        /// All documents but root grants name the signing key.
+        fn sign_json(&self, payload: serde_json::Value, key: &GrantSecretKey) -> String {
+            let header = JwsHeader {
+                alg: grant_key::ALG.into(),
+                kid: PublicJwk::from_public(&self.signing_key.public())
+                    .thumbprint()
+                    .unwrap()
+                    .to_hex(),
+            };
+            sign_jws(&header, payload.to_string().as_bytes(), key).unwrap()
+        }
+    }
+
+    /// The state of a node after an import, which includes writing and reading
+    /// its file.
+    fn state(servers: ServersJws, clients: Option<ClientsJws>) -> ZoneState {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("sync.json");
+        Zone::new(servers, clients, SystemTime::now(), path.clone()).unwrap();
+        Zone::load(path).unwrap().snapshot()
     }
 
     #[test]
-    fn yaml_exports_keys_in_order() {
-        let config = NetworkConfig {
-            domain: "example.vpn".into(),
-            open: false,
-            seeds: vec![seed(1)],
-            n0: true,
-            relay_sets: vec![],
-            servers: vec![],
-            clients: vec![],
-        };
-        let yaml = config.to_yaml().unwrap();
-        let position = |key: &str| yaml.find(key).unwrap();
-        assert!(position("domain:") < position("open:"));
-        assert!(position("open:") < position("seeds:"));
-        assert!(position("seeds:") < position("n0:"));
-        assert!(position("n0:") < position("servers:"));
-        assert!(position("servers:") < position("clients:"));
-        assert!(yaml.contains("servers: []"));
-        assert!(yaml.contains("clients: []"));
-    }
+    fn yaml_survives_signing_and_export() {
+        let yaml = yaml();
+        let config = NetworkConfig::from_yaml(&yaml).unwrap();
+        assert_eq!(config.to_yaml().unwrap(), yaml);
+        let keys = Keys::new(&config.domain);
+        let signing = keys.grant(&config.policy());
+        let now = OffsetDateTime::now_utc();
+        let (servers, clients) = config.sign(&signing, &keys.signing_key, now).unwrap();
+        // Clients get the servers snapshot, which describes no device.
+        let public = serde_json::to_string(&servers.payload).unwrap();
+        assert!(!public.contains("NAS") && signing.seed_descriptions.is_empty());
 
-    #[test]
-    fn missing_domain_is_rejected() {
-        assert!(NetworkConfig::from_yaml("open: false\nseeds: []\nn0: true\n").is_err());
-    }
-
-    #[test]
-    fn unreachable_networks_are_rejected() {
-        let id = seed(1).endpoint;
-        let yaml = |relays: &str| {
-            format!("domain: example.vpn\nseeds:\n  - endpoint: {id}\n    description: s\n{relays}")
-        };
-        let cases = [
-            // (relay keys, expected error substring or None)
-            ("", Some("missing field `n0`")),
-            ("n0: false\n", Some("unreachable")),
-            ("n0: true\n", None),
+        let state = state(servers, Some(clients));
+        assert_eq!(NetworkConfig::from_zone_state(&state).unwrap(), config);
+        let members = [1, 2, 3, 4, 5].map(|byte| {
+            let id = SecretKey::from_bytes(&[byte; 32]).public();
             (
-                "n0: false\nrelay_sets:\n  - relays:\n      - url: https://r.example.com\n",
-                None,
+                state.is_authorized_peer(id),
+                state.member_ids().contains(&id),
+                state.may_sync(id),
+            )
+        });
+        let member = (true, true, true);
+        // Being a seed grants no access.
+        assert_eq!(
+            members,
+            [member, member, member, (false, false, true), member]
+        );
+    }
+
+    #[test]
+    fn signed_data_in_the_old_format_still_works() {
+        let config = NetworkConfig::from_yaml(&yaml()).unwrap();
+        let keys = Keys::new(&config.domain);
+        let old_seed = |byte, name: &str| json!({"endpoint": id(byte), "description": name});
+        let version = "2026-01-01T00:00:00Z";
+        let grant = json!({
+            "format": 1,
+            "root_grant": keys.root.jws,
+            "key": PublicJwk::from_public(&keys.signing_key.public()),
+            "seeds": [old_seed(1, "Seed"), old_seed(2, "Seed"), old_seed(4, "Seeder")],
+            "open": false,
+            "relays": {"n0": true},
+            "created_at": version,
+        });
+        let grant = keys.sign_json(grant, &keys.root_key);
+        let servers = json!({
+            "format": 2,
+            "version": version,
+            "signing": grant,
+            "records": [
+                {"name": "example.vpn", "type": "TXT", "value": "hello"},
+                {"name": ["example.vpn", "nas.example.vpn"], "ttl": 3600, "value": id(2)},
+                {"name": "web.example.vpn", "value": id(5)},
+                {"name": "both.example.vpn", "value": [id(5), id(2), "2001:db8::1"]},
+            ],
+        });
+        let clients = json!({
+            "format": 1,
+            "version": version,
+            "signing": grant,
+            "members": [old_seed(1, "Laptop"), old_seed(2, "NAS"), old_seed(3, "Phone")],
+        });
+        let servers = keys.sign_json(servers, &keys.signing_key);
+        let clients = keys.sign_json(clients, &keys.signing_key);
+        let invite = Invite::from_parts(&servers, Some(&clients)).unwrap();
+        // Older peers and the state file get it unchanged.
+        assert_eq!(
+            (&invite.servers.jws, &invite.clients.as_ref().unwrap().jws),
+            (&servers, &clients)
+        );
+
+        let state = state(invite.servers, invite.clients);
+        let mut expected = config.clone();
+        // It had no description.
+        expected.devices[4].description = "web.example.vpn".into();
+        expected.devices[1].dns.0 = ["example.vpn", "nas.example.vpn", "both.example.vpn"]
+            .map(String::from)
+            .into();
+        expected.devices[4].dns.0.push("both.example.vpn".into());
+        let exported = NetworkConfig::from_zone_state(&state).unwrap();
+        let both: DnsRecord =
+            yaml_serde::from_str("{name: both.example.vpn, value: '2001:db8::1'}").unwrap();
+        assert!(exported.dns_records.contains(&both));
+        expected.dns_records = exported.dns_records.clone();
+        let roles = |config: &NetworkConfig| {
+            let devices = config.devices.iter();
+            devices
+                .map(|device| {
+                    let mut dns = device.dns.0.clone();
+                    dns.sort();
+                    (
+                        device.description.clone(),
+                        device.endpoint,
+                        device.seed,
+                        dns,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(roles(&exported), roles(&expected));
+
+        // Saving it uses the new format, even with the old signing key.
+        let signing = &state.servers.signing;
+        let now = OffsetDateTime::now_utc();
+        let (servers, clients) = exported.sign(signing, &keys.signing_key, now).unwrap();
+        for (jws, key) in [(&servers.jws, "dns_records"), (&clients.jws, "devices")] {
+            let payload = jws.split('.').nth(1).unwrap();
+            let payload = data_encoding::BASE64URL_NOPAD
+                .decode(payload.as_bytes())
+                .unwrap();
+            let payload: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+            assert!(payload[key].is_array(), "{payload}");
+        }
+        let state = self::state(servers, Some(clients));
+        assert_eq!(NetworkConfig::from_zone_state(&state).unwrap(), exported);
+    }
+
+    #[test]
+    fn invalid_networks_are_rejected() {
+        let device = |extra: &str| {
+            format!(
+                "domain: example.vpn\nn0: true\ndevices:\n- {{endpoint: {}, description: s{extra}}}\n",
+                id(1)
+            )
+        };
+        let relays = |keys: &str| format!("domain: example.vpn\n{keys}");
+        let own_relay = "n0: false\nrelay_sets:\n  - relays:\n      - url: https://r.example.com\n";
+        // (YAML, expected error)
+        let cases = [
+            (device(""), None),
+            ("n0: true\n".into(), Some("missing field `domain`")),
+            (relays(""), Some("missing field `n0`")),
+            (relays("n0: false\n"), Some("unreachable")),
+            (relays(own_relay), None),
+            (
+                relays("n0: true\nseeds: []\n"),
+                Some("unknown field `seeds`"),
+            ),
+            (
+                device(", dns: a.example.vpn, seed: client"),
+                Some("use `seed: true`"),
             ),
         ];
-        for (relays, expected) in cases {
-            let result = NetworkConfig::from_yaml(&yaml(relays));
+        for (yaml, expected) in cases {
+            let result = NetworkConfig::from_yaml(&yaml);
             match expected {
-                None => assert!(result.is_ok(), "{relays}: {result:?}"),
-                Some(error) => {
-                    let message = format!("{:#}", result.expect_err(relays));
-                    assert!(message.contains(error), "{relays}: {message}");
+                None => assert!(result.is_ok(), "{yaml}: {result:?}"),
+                Some(expected) => {
+                    let error = format!("{:#}", result.expect_err(&yaml));
+                    assert!(error.contains(expected), "{yaml}: {error}");
                 }
             }
         }
     }
 
     #[test]
-    fn seed_order_does_not_matter_and_signs_snapshots() {
-        let root_key = GrantSecretKey::generate();
-        let signing_key = GrantSecretKey::generate();
-        let root = RootGrant::generate("example.vpn", None, None, &root_key).unwrap();
-        let a = seed(7);
-        let b = seed(8);
-        let signing = SigningGrant::sign(
-            &root,
-            &root_key,
-            &signing_key,
-            &GrantPolicy::new(&[a.clone(), b.clone()], false, NetworkRelays::N0),
-            OffsetDateTime::now_utc(),
-            None,
-            None,
-        )
-        .unwrap();
-        let config = NetworkConfig {
-            domain: "example.vpn".into(),
-            open: false,
-            seeds: vec![b, a],
-            n0: true,
-            relay_sets: vec![],
-            servers: vec![DnsRecord {
-                description: None,
-                name: "server.example.vpn".into(),
-                rtype: RecordType::Aaaa,
-                ttl: 3600,
-                value: seed(9).endpoint.into(),
-                preference: None,
-                priority: None,
-                weight: None,
-                port: None,
-            }],
-            clients: vec![seed(10)],
-        };
-        let (servers, clients) = config
-            .sign(&signing, &signing_key, OffsetDateTime::now_utc())
-            .unwrap();
-        assert_eq!(servers.payload.records.len(), 1);
-        assert_eq!(clients.payload.clients.len(), 1);
-    }
-
-    #[test]
-    fn descriptions_of_servers_are_signed_with_the_clients() {
-        let ids = [1, 2, 3].map(|byte| seed(byte).endpoint);
-        let [nas, web, phone] = &ids;
-        let yaml = |servers: &str| {
-            format!(
-                "domain: example.vpn\nn0: true\nseeds:\n- {{endpoint: {phone}, description: s}}\n\
-                 clients:\n- {{endpoint: {phone}, description: Phone}}\nservers:\n{servers}"
-            )
-        };
-        let servers = format!(
-            "- {{name: nas.example.vpn, value: {nas}}}\n\
-             - {{name: files.example.vpn, value: {nas}, description: The NAS}}\n\
-             - {{name: web.example.vpn, value: {web}}}\n"
-        );
-        let config = NetworkConfig::from_yaml(&yaml(&servers)).unwrap();
-        // The first record of a server has it.
-        let descriptions = config.servers.iter().map(|r| r.description.as_deref());
-        let expected = [Some("The NAS"), None, None];
-        assert_eq!(descriptions.collect::<Vec<_>>(), expected);
-        assert_eq!(config.clients.len(), 1);
-        let again = NetworkConfig::from_yaml(&config.to_yaml().unwrap()).unwrap();
-        assert_eq!(again, config);
-
-        let (root_key, key) = (GrantSecretKey::generate(), GrantSecretKey::generate());
-        let root = RootGrant::generate("example.vpn", None, None, &root_key).unwrap();
+    fn signing_checks_the_dns_names() {
+        let config = NetworkConfig::from_yaml(&yaml()).unwrap();
+        let keys = Keys::new(&config.domain);
+        let signing = keys.grant(&config.policy());
         let now = OffsetDateTime::now_utc();
-        let policy = config.policy();
-        let signing = SigningGrant::sign(&root, &root_key, &key, &policy, now, None, None).unwrap();
-        let (servers, clients) = config.sign(&signing, &key, now).unwrap();
-        // Clients get the servers, but not the descriptions.
-        assert!(!servers.to_yaml().unwrap().contains("The NAS"));
-        let mut signed: Vec<_> = clients
-            .payload
-            .clients
-            .iter()
-            .map(|c| &c.description)
-            .collect();
-        signed.sort();
-        assert_eq!(signed, ["Phone", "The NAS"]);
-        let (records, clients) = describe_servers(servers.payload.records, clients.payload.clients);
-        assert_eq!(clients, config.clients);
-        assert_eq!(records[0].description.as_deref(), Some("The NAS"));
-
-        // (servers, expected error)
+        let record = |yaml: &str| vec![yaml_serde::from_str::<DnsRecord>(yaml).unwrap()];
+        // (DNS name of a device, other records, expected error)
         let cases = [
+            // Identifiers aren't part of DNS names.
+            ("a.example.vpn@10-dev", vec![], "outside"),
+            ("a.other.vpn", vec![], "outside"),
             (
-                format!("- {{name: a.example.vpn, value: [{nas}, {web}], description: A}}\n"),
-                "exactly one EndpointID",
+                "a.example.vpn",
+                record("{name: a.example.vpn, type: CNAME, value: b.example.vpn}"),
+                "cannot coexist",
             ),
             (
-                "- {name: a.example.vpn, value: '2001:db8::1', description: A}\n".into(),
-                "exactly one EndpointID",
-            ),
-            (
-                format!("- {{name: a.example.vpn, value: {nas}, description: ' '}}\n"),
-                "must not be empty",
-            ),
-            (
-                format!("- {{name: a.example.vpn, value: {phone}, description: A}}\n"),
-                "two descriptions",
+                "a.example.vpn",
+                record(&format!("{{name: b.example.vpn, value: {}}}", id(9))),
+                "use `dns` of the device",
             ),
         ];
-        for (servers, expected) in cases {
-            let error = NetworkConfig::from_yaml(&yaml(&servers)).unwrap_err();
-            assert!(
-                format!("{error:#}").contains(expected),
-                "{expected}: {error:#}"
-            );
+        for (name, dns_records, expected) in cases {
+            let mut config = config.clone();
+            config.devices[2].dns = name.into();
+            config.dns_records = dns_records;
+            let error = config.sign(&signing, &keys.signing_key, now).unwrap_err();
+            assert!(format!("{error:#}").contains(expected), "{name}: {error:#}");
         }
     }
 
     #[test]
-    fn identifiers_are_not_part_of_dns_names() {
-        let root_key = GrantSecretKey::generate();
-        let signing_key = GrantSecretKey::generate();
-        let root = RootGrant::generate("example.vpn@10-dev", None, None, &root_key).unwrap();
-        let signing = SigningGrant::sign(
-            &root,
-            &root_key,
-            &signing_key,
-            &GrantPolicy::new(&[seed(33)], false, NetworkRelays::N0),
-            OffsetDateTime::now_utc(),
-            None,
-            None,
-        )
-        .unwrap();
-        let record = |name: &str| DnsRecord {
-            description: None,
-            name: name.into(),
-            rtype: RecordType::Aaaa,
-            ttl: 3600,
-            value: seed(34).endpoint.into(),
-            preference: None,
-            priority: None,
-            weight: None,
-            port: None,
-        };
-        let config = NetworkConfig {
-            domain: "example.vpn@10-dev".into(),
-            open: false,
-            seeds: vec![seed(33)],
-            n0: true,
-            relay_sets: vec![],
-            servers: vec![record("server.example.vpn")],
-            clients: vec![],
-        };
-        assert!(
-            config
-                .sign(&signing, &signing_key, OffsetDateTime::now_utc())
-                .is_ok()
-        );
-
-        let config = NetworkConfig {
-            servers: vec![record("server.example.vpn@10-dev")],
-            ..config
-        };
-        assert!(
-            config
-                .sign(&signing, &signing_key, OffsetDateTime::now_utc())
-                .is_err(),
-            "network identifiers must not appear in DNS owner names"
-        );
-    }
-
-    #[test]
     fn the_signing_key_cannot_change_the_policy() {
-        let root_key = GrantSecretKey::generate();
-        let signing_key = GrantSecretKey::generate();
-        let root = RootGrant::generate("example.vpn", None, None, &root_key).unwrap();
-        let config = NetworkConfig {
-            domain: "example.vpn".into(),
-            open: false,
-            seeds: vec![seed(3)],
-            n0: true,
-            relay_sets: vec![],
-            servers: vec![],
-            clients: vec![],
+        let config = NetworkConfig::from_yaml(&yaml()).unwrap();
+        let keys = Keys::new(&config.domain);
+        let signing = keys.grant(&config.policy());
+        let sign = |config: &NetworkConfig| {
+            config.sign(&signing, &keys.signing_key, OffsetDateTime::now_utc())
         };
-        let now = OffsetDateTime::now_utc();
-        let signing = SigningGrant::sign(
-            &root,
-            &root_key,
-            &signing_key,
-            &config.policy(),
-            now,
-            None,
-            None,
-        )
-        .unwrap();
-        let sign = |config: &NetworkConfig| config.sign(&signing, &signing_key, now);
         let (servers, _) = sign(&config).unwrap();
         assert_eq!(servers.signing.policy, config.policy());
 
-        let relay_sets = "- relays:\n    - url: https://r.example.com\n";
-        let described = EndpointEntry {
-            description: "other".into(),
-            ..seed(3)
+        let changed = |change: fn(&mut NetworkConfig)| {
+            let mut config = config.clone();
+            change(&mut config);
+            config
         };
         // (changed config, expected error)
         let cases = [
+            (changed(|c| c.open = true), Some("different open flag")),
             (
-                NetworkConfig {
-                    open: true,
-                    ..config.clone()
-                },
-                "different open flag",
+                changed(|c| {
+                    let sets = "- relays:\n    - url: https://r.example.com\n";
+                    c.relay_sets = yaml_serde::from_str(sets).unwrap();
+                }),
+                Some("different relays"),
             ),
             (
-                NetworkConfig {
-                    relay_sets: yaml_serde::from_str(relay_sets).unwrap(),
-                    ..config.clone()
-                },
-                "different relays",
+                changed(|c| c.devices[2].seed = Seed::Client),
+                Some("different seeds"),
             ),
             (
-                NetworkConfig {
-                    seeds: vec![seed(4)],
-                    ..config.clone()
-                },
-                "different seeds",
+                changed(|c| drop(c.devices.remove(3))),
+                Some("different seeds"),
             ),
-            (
-                NetworkConfig {
-                    seeds: vec![described],
-                    ..config.clone()
-                },
-                "different seeds",
-            ),
+            // The rest of a seed doesn't need the root key.
+            (changed(|c| c.devices[3].description = "New".into()), None),
+            (changed(|c| c.devices[3].seed = Seed::Client), None),
         ];
         for (config, expected) in cases {
-            let error = sign(&config).unwrap_err().to_string();
-            assert!(error.contains(expected), "{expected}: {error}");
+            let error = sign(&config).err().map(|e| e.to_string());
+            match expected {
+                None => assert_eq!(error, None),
+                Some(expected) => {
+                    assert!(
+                        error.as_ref().is_some_and(|e| e.contains(expected)),
+                        "{error:?}"
+                    );
+                }
+            }
         }
     }
 }

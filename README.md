@@ -24,7 +24,7 @@ virtual networks for access-rights management.
   A member is either a server or a client:
   - Servers are listed with a DNS name (e.g. phone.mymesh.vpn) and can be reached by other members.
   - Clients have no DNS name. They only connect to servers, can't be connected to and are invisible to other clients.
-  - Seeds only distribute the network's state. They aren't members unless they're also listed as a server or client.
+  - Seeds only distribute the network's state. They aren't members unless they're also a server or client.
 
   A signing grant (certificate and private key) is required in order to edit/sign the servers and clients.
 - **DNS** — each network defines which domain belongs to it (e.g. mymesh.vpn).
@@ -184,27 +184,25 @@ reads `DIR/config/config.yaml` and writes `DIR/state/`.
 ### 2. Create the root-signed network
 
 Create `network.yaml` with the network name (its DNS domain plus optional
-`@`-separated identifiers), seeds, servers and clients:
+`@`-separated identifiers) and its devices:
 
 ```yaml
 domain: mymesh.vpn
 open: false
 n0: true   # use n0's public relays and DNS
-seeds:
-  - endpoint: <seed-endpoint-id-z32>
-    description: Seed server
-servers:
-  - name: server.mymesh.vpn
-    value: <seed-endpoint-id-z32>
-clients:
-  - endpoint: <client-endpoint-id-z32>
-    description: Alice's laptop
+devices:
+  - description: Home server
+    endpoint: <server-endpoint-id-z32>
+    seed: true
+    dns: server.mymesh.vpn
+  - description: Alice's laptop
+    endpoint: <client-endpoint-id-z32>
 ```
 
-At least one seed or server is required. Every seed and client needs a description.
-Seeds only distribute the servers and clients. To let a seed use exposed
-ports or routers, also list it under `servers` or `clients`. `type` defaults to `AAAA` and `ttl` to 60, so
-most server entries only need `name` and `value`; both also take a list.
+At least one seed or server is required. A device with `dns` (one name or a list)
+is a server, any other one is a client. `seed: true` without `dns` makes it just a
+seed: it distributes the network's state but has no access. For a seed that is
+also a client, use `seed: client`. See [Devices](doc/custom-dns.md#devices).
 
 The `domain` field is the full network name. Append `@`-separated identifiers
 to run multiple overlapping networks on the same DNS domain, e.g.

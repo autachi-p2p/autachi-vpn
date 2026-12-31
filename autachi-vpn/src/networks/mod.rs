@@ -11,6 +11,7 @@
 //! are never part of a DNS name.
 
 mod clients;
+mod devices;
 mod dns_answer;
 mod grant;
 pub(crate) mod grant_key;
@@ -23,7 +24,9 @@ mod snapshot;
 mod store;
 mod sync;
 
-pub use clients::{ClientsInput, ClientsJws, ClientsPayload};
+pub use crate::one_or_many::OneOrMany;
+pub use clients::{ClientsJws, ClientsPayload};
+pub use devices::{Device, Seed};
 pub use dns_answer::CustomAnswer;
 pub use grant::{
     DomainScope, EndpointEntry, Fingerprint, GrantPolicy, NetworkSelector, PrivateJwk, PublicJwk,
@@ -35,7 +38,7 @@ pub use invite::Invite;
 pub use network_config::NetworkConfig;
 pub use relays::{NetworkHiddenRelay, NetworkRelay, NetworkRelaySet, NetworkRelays};
 pub use root_key::{EncryptedRootKey, StoredRootKey};
-pub use servers::{DnsRecord, Lookup, RecordType, ServersJws, ServersPayload};
+pub use servers::{DnsRecord, Lookup, RecordType, Server, ServersJws, ServersPayload};
 pub use snapshot::{SignedSnapshot, SnapshotPayload};
 use store::to_unix;
 pub use store::{Zone, ZoneState};
@@ -195,9 +198,7 @@ impl Networks {
         let mut endpoints = BTreeSet::new();
         for zone in self.zones() {
             let state = zone.snapshot();
-            if let Ok(zone_endpoints) = state.servers.endpoint_ids() {
-                endpoints.extend(zone_endpoints);
-            }
+            endpoints.extend(state.servers.endpoint_ids());
         }
         for endpoint in &endpoints {
             registry.register_endpoint(*endpoint);
@@ -464,8 +465,7 @@ impl Networks {
         let root = servers.signing.root.clone();
         if clients.is_some()
             && let Some(local_id) = local_id
-            && !servers.endpoint_ids()?.contains(&local_id)
-            && !servers.seed_ids()?.contains(&local_id)
+            && !servers.is_sync_capable(local_id)
         {
             bail!("full invite is for a seed or server; use a client invite");
         }
@@ -496,25 +496,10 @@ impl Networks {
         Ok(zone.snapshot().servers.jws)
     }
 
-    pub fn export_servers_yaml(&self, fingerprint: Fingerprint) -> Result<String> {
-        let zone = self.require_zone(fingerprint)?;
-        zone.snapshot().servers.to_yaml()
-    }
-
-    /// The full editable network YAML (domain, open, seeds, servers and clients).
+    /// The full editable network YAML (see [`NetworkConfig`]).
     pub fn export_network_yaml(&self, fingerprint: Fingerprint) -> Result<String> {
         let zone = self.require_zone(fingerprint)?;
         NetworkConfig::from_zone_state(&zone.snapshot())?.to_yaml()
-    }
-
-    pub fn export_clients_yaml(&self, fingerprint: Fingerprint) -> Result<String> {
-        let zone = self.require_zone(fingerprint)?;
-        let state = zone.snapshot();
-        state
-            .clients
-            .as_ref()
-            .context("zone has no clients snapshot")?
-            .to_yaml()
     }
 
     /// Exports an invite. Without `target` it is the client invite: one line
@@ -669,27 +654,36 @@ fn zone_info(zone: &Arc<Zone>) -> ZoneInfo {
             .as_ref()
             .and_then(|clients| format_time(clients.version).ok()),
         member_count: state.member_ids().len(),
-        servers: server_names(&state.servers.payload.records),
+        servers: server_names(&state.servers.payload.servers),
         usable: state.is_usable(),
-        record_count: state.servers.payload.records.len(),
-        seeds: state.servers.signing.policy.seeds.clone(),
+        record_count: state.servers.payload.servers.len() + state.servers.payload.dns_records.len(),
+        seeds: seeds(&state),
         last_attempt_unix: to_unix(state.last_attempt),
         last_success_unix: to_unix(state.last_success),
     }
 }
 
 /// A server with several names is one entry, e.g. `nas.home.vpn, files.home.vpn`.
-fn server_names(records: &[DnsRecord]) -> Vec<String> {
-    let mut names: Vec<_> = records
-        .iter()
-        .filter(|record| record.rtype == RecordType::Aaaa)
-        // Values with a colon are normal IPv6 addresses.
-        .filter(|record| record.value.iter().any(|value| !value.contains(':')))
-        .map(|record| record.name.0.join(", "))
-        .collect();
+fn server_names(servers: &[Server]) -> Vec<String> {
+    let names = servers.iter().map(|server| server.dns.0.join(", "));
+    let mut names: Vec<_> = names.collect();
     names.sort();
-    names.dedup();
     names
+}
+
+/// The description of a seed is empty if this node doesn't get the clients list.
+fn seeds(state: &ZoneState) -> Vec<EndpointEntry> {
+    let clients = state.clients.iter();
+    let devices = clients.flat_map(|clients| &clients.payload.devices);
+    let mut descriptions = state.servers.signing.seed_descriptions.clone();
+    descriptions.extend(devices.map(|device| (device.endpoint, device.description.clone())));
+    let seeds = state.effective_seeds().iter();
+    seeds
+        .map(|seed| EndpointEntry {
+            endpoint: *seed,
+            description: descriptions.remove(seed).unwrap_or_default(),
+        })
+        .collect()
 }
 
 fn domains_from_zones(zones: &BTreeMap<Fingerprint, Arc<Zone>>) -> Vec<String> {
@@ -743,7 +737,7 @@ mod tests {
     use time::OffsetDateTime;
 
     const ENTRIES: &str = r#"
-records:
+dns_records:
   - name: example.vpn
     type: A
     ttl: 60
@@ -787,10 +781,7 @@ records:
             &root_key,
             &signing_key,
             &GrantPolicy::new(
-                &[EndpointEntry::new(
-                    SecretKey::from_bytes(&[1u8; 32]).public(),
-                    "seed",
-                )],
+                &[SecretKey::from_bytes(&[1u8; 32]).public()],
                 false,
                 NetworkRelays::N0,
             ),
@@ -799,7 +790,7 @@ records:
             None,
         )
         .unwrap();
-        let servers = ServersJws::sign(ENTRIES, created_at, &root, &signing, &signing_key).unwrap();
+        let servers = ServersJws::sign(ENTRIES, created_at, &signing, &signing_key).unwrap();
         Fixture {
             custom,
             _dir: dir,
@@ -829,10 +820,7 @@ records:
             &root_key,
             &signing_key,
             &GrantPolicy::new(
-                &[EndpointEntry::new(
-                    SecretKey::from_bytes(&[1u8; 32]).public(),
-                    "seed",
-                )],
+                &[SecretKey::from_bytes(&[1u8; 32]).public()],
                 false,
                 NetworkRelays::N0,
             ),
@@ -841,7 +829,7 @@ records:
             None,
         )
         .unwrap();
-        let servers = ServersJws::sign(records, created_at, &root, &signing, &signing_key).unwrap();
+        let servers = ServersJws::sign(records, created_at, &signing, &signing_key).unwrap();
         custom
             .import_bundle(&bundle(&servers), None, None, None)
             .await
@@ -879,8 +867,7 @@ records:
         let other_root_key = GrantSecretKey::generate();
         let other_signing_key = GrantSecretKey::generate();
         let other_root = RootGrant::generate("example.vpn", None, None, &other_root_key).unwrap();
-        let other_seed =
-            EndpointEntry::new(SecretKey::from_bytes(&[11u8; 32]).public(), "other seed");
+        let other_seed = SecretKey::from_bytes(&[11u8; 32]).public();
         let other_signing = SigningGrant::sign(
             &other_root,
             &other_root_key,
@@ -894,7 +881,6 @@ records:
         let other_entries = ServersJws::sign(
             ENTRIES,
             now + time::Duration::seconds(1),
-            &other_root,
             &other_signing,
             &other_signing_key,
         )
@@ -913,7 +899,7 @@ records:
         let custom = Networks::load(dir.path()).unwrap();
         let now = OffsetDateTime::now_utc();
         let base = import_test_zone(&custom, "example.vpn", ENTRIES, now).await;
-        let dev_records = "records:\n  - name: dev.example.vpn\n    type: A\n    ttl: 60\n    value: 192.0.2.20\n";
+        let dev_records = "dns_records:\n  - name: dev.example.vpn\n    type: A\n    ttl: 60\n    value: 192.0.2.20\n";
         let dev = import_test_zone(
             &custom,
             "example.vpn@10-dev",
@@ -957,7 +943,7 @@ records:
         import_test_zone(
             &custom,
             "example.vpn",
-            "records:
+            "dns_records:
   - name: shared.example.vpn
     type: A
     ttl: 60
@@ -973,7 +959,7 @@ records:
         import_test_zone(
             &custom,
             "example.vpn@10-dev",
-            "records:
+            "dns_records:
   - name: shared.example.vpn
     type: A
     ttl: 60
@@ -1121,11 +1107,7 @@ records:
             &fixture.root,
             &fixture.root_key,
             &fixture.signing_key,
-            &GrantPolicy::new(
-                &[EndpointEntry::new(other_seed, "new seed")],
-                false,
-                NetworkRelays::N0,
-            ),
+            &GrantPolicy::new(&[other_seed], false, NetworkRelays::N0),
             now,
             None,
             None,
@@ -1134,7 +1116,6 @@ records:
         let servers = ServersJws::sign(
             ENTRIES,
             now + time::Duration::seconds(1),
-            &fixture.root,
             &same_time,
             &fixture.signing_key,
         )
@@ -1152,11 +1133,7 @@ records:
             &fixture.root,
             &fixture.root_key,
             &fixture.signing_key,
-            &GrantPolicy::new(
-                &[EndpointEntry::new(other_seed, "new seed")],
-                false,
-                NetworkRelays::N0,
-            ),
+            &GrantPolicy::new(&[other_seed], false, NetworkRelays::N0),
             now + time::Duration::milliseconds(1),
             None,
             None,
@@ -1165,7 +1142,6 @@ records:
         let servers = ServersJws::sign(
             ENTRIES,
             now + time::Duration::seconds(2),
-            &fixture.root,
             &newer,
             &fixture.signing_key,
         )
@@ -1176,7 +1152,8 @@ records:
             .await
             .unwrap();
         let info = fixture.custom.zone_info(fixture.root.kid).unwrap();
-        assert_eq!(info.seeds, vec![EndpointEntry::new(other_seed, "new seed")]);
+        assert_eq!(info.seeds.len(), 1);
+        assert_eq!(info.seeds[0].endpoint, other_seed);
     }
 
     #[tokio::test]
@@ -1192,10 +1169,7 @@ records:
             &root_key,
             &signing_key,
             &GrantPolicy::new(
-                &[EndpointEntry::new(
-                    SecretKey::from_bytes(&[3u8; 32]).public(),
-                    "seed",
-                )],
+                &[SecretKey::from_bytes(&[3u8; 32]).public()],
                 false,
                 NetworkRelays::N0,
             ),
@@ -1207,7 +1181,6 @@ records:
         let servers = ServersJws::sign(
             ENTRIES,
             now - time::Duration::hours(2),
-            &root,
             &signing,
             &signing_key,
         )
@@ -1313,13 +1286,12 @@ records:
         // An EndpointID in an AAAA value resolves to the overlay address.
         let peer = SecretKey::from_bytes(&[11u8; 32]).public();
         let servers_yaml = format!(
-            "records:\n  - name: peer.example.vpn\n    type: AAAA\n    ttl: 60\n    value: {}\n",
+            "servers:\n  - endpoint: {}\n    dns: peer.example.vpn\n",
             peer.to_z32()
         );
         let servers = ServersJws::sign(
             &servers_yaml,
             OffsetDateTime::now_utc() + time::Duration::seconds(1),
-            &fixture.root,
             &fixture.signing,
             &fixture.signing_key,
         )
@@ -1355,7 +1327,6 @@ records:
         let future = ServersJws::sign(
             ENTRIES,
             now + time::Duration::days(3650),
-            &fixture.root,
             &fixture.signing,
             &fixture.signing_key,
         )
@@ -1372,10 +1343,7 @@ records:
             &fixture.root_key,
             &new_key,
             &GrantPolicy::new(
-                &[EndpointEntry::new(
-                    SecretKey::from_bytes(&[5u8; 32]).public(),
-                    "seed",
-                )],
+                &[SecretKey::from_bytes(&[5u8; 32]).public()],
                 false,
                 NetworkRelays::N0,
             ),
@@ -1384,14 +1352,8 @@ records:
             None,
         )
         .unwrap();
-        let recovered = ServersJws::sign(
-            ENTRIES,
-            now + time::Duration::seconds(1),
-            &fixture.root,
-            &newer,
-            &new_key,
-        )
-        .unwrap();
+        let recovered =
+            ServersJws::sign(ENTRIES, now + time::Duration::seconds(1), &newer, &new_key).unwrap();
         fixture
             .custom
             .import_bundle(&bundle(&recovered), None, None, None)
@@ -1402,12 +1364,10 @@ records:
             info.servers_version,
             Some(format_time(recovered.version).unwrap())
         );
+        assert_eq!(info.seeds.len(), 1);
         assert_eq!(
-            info.seeds,
-            vec![EndpointEntry::new(
-                SecretKey::from_bytes(&[5u8; 32]).public(),
-                "seed"
-            )]
+            info.seeds[0].endpoint,
+            SecretKey::from_bytes(&[5u8; 32]).public()
         );
     }
 
@@ -1427,10 +1387,7 @@ records:
             &fixture.root_key,
             &new_key,
             &GrantPolicy::new(
-                &[EndpointEntry::new(
-                    SecretKey::from_bytes(&[4u8; 32]).public(),
-                    "seed",
-                )],
+                &[SecretKey::from_bytes(&[4u8; 32]).public()],
                 false,
                 NetworkRelays::N0,
             ),
@@ -1439,14 +1396,8 @@ records:
             None,
         )
         .unwrap();
-        let servers = ServersJws::sign(
-            ENTRIES,
-            now + time::Duration::seconds(2),
-            &fixture.root,
-            &newer,
-            &new_key,
-        )
-        .unwrap();
+        let servers =
+            ServersJws::sign(ENTRIES, now + time::Duration::seconds(2), &newer, &new_key).unwrap();
         fixture
             .custom
             .import_bundle(&bundle(&servers), None, None, None)
@@ -1457,7 +1408,6 @@ records:
         let old_newer = ServersJws::sign(
             ENTRIES,
             now + time::Duration::seconds(3),
-            &fixture.root,
             &fixture.signing,
             &fixture.signing_key,
         )
@@ -1486,27 +1436,23 @@ records:
             &root,
             &root_key,
             &signing_key,
-            &GrantPolicy::new(
-                &[EndpointEntry::new(seed, "seed")],
-                false,
-                NetworkRelays::N0,
-            ),
+            &GrantPolicy::new(&[seed], false, NetworkRelays::N0),
             now,
             None,
             None,
         )
         .unwrap();
         let clients_yaml = format!(
-            "clients:\n  - endpoint: {}\n    description: Alice\n  - endpoint: {}\n    description: Bob\n",
+            "devices:\n  - endpoint: {}\n    description: Alice\n  - endpoint: {}\n    description: Bob\n",
             member.to_z32(),
             other.to_z32()
         );
         let clients = ClientsJws::sign(&clients_yaml, now, &signing, &signing_key).unwrap();
         let servers_yaml = format!(
-            "records:\n  - name: alice.example.com\n    type: AAAA\n    ttl: 60\n    value: {}\n",
+            "servers:\n  - endpoint: {}\n    dns: alice.example.com\n",
             member.to_z32()
         );
-        let servers = ServersJws::sign(&servers_yaml, now, &root, &signing, &signing_key).unwrap();
+        let servers = ServersJws::sign(&servers_yaml, now, &signing, &signing_key).unwrap();
 
         let outcome = custom
             .import_bundle(&servers.jws, Some(&clients.jws), None, None)
@@ -1520,11 +1466,6 @@ records:
         assert!(info.full_state);
         assert_eq!(info.member_count, 2);
         assert_eq!(info.clients_version, Some(format_time(now).unwrap()));
-
-        let clients_yaml = custom.export_clients_yaml(root.kid).unwrap();
-        assert!(clients_yaml.contains("clients:"));
-        let servers_yaml = custom.export_servers_yaml(root.kid).unwrap();
-        assert!(servers_yaml.contains("records:"));
 
         let invites = [
             (Some(seed), 2),
@@ -1553,10 +1494,7 @@ records:
             &root_key,
             &signing_key,
             &GrantPolicy::new(
-                &[EndpointEntry::new(
-                    SecretKey::from_bytes(&[8u8; 32]).public(),
-                    "seed",
-                )],
+                &[SecretKey::from_bytes(&[8u8; 32]).public()],
                 false,
                 NetworkRelays::N0,
             ),
@@ -1565,12 +1503,12 @@ records:
             None,
         )
         .unwrap();
-        let clients = ClientsJws::sign("clients: []\n", now, &signing, &signing_key).unwrap();
+        let clients = ClientsJws::sign("devices: []\n", now, &signing, &signing_key).unwrap();
         let servers_yaml = format!(
-            "records:\n  - name: server.example.com\n    type: AAAA\n    ttl: 60\n    value: {}\n",
+            "servers:\n  - endpoint: {}\n    dns: server.example.com\n",
             server.to_z32()
         );
-        let servers = ServersJws::sign(&servers_yaml, now, &root, &signing, &signing_key).unwrap();
+        let servers = ServersJws::sign(&servers_yaml, now, &signing, &signing_key).unwrap();
 
         let info = custom
             .import_bundle(&servers.jws, Some(&clients.jws), None, None)

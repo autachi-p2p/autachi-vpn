@@ -2,7 +2,7 @@ use super::protocol::{Fetch, FetchResponse, SyncReject};
 use super::session::fetch_response;
 use super::*;
 use crate::networks::{
-    ClientsJws, EndpointEntry, GrantPolicy, GrantSecretKey, NetworkRelays, RootGrant, ServersJws,
+    ClientsJws, Device, GrantPolicy, GrantSecretKey, NetworkRelays, RootGrant, ServersJws,
     SigningGrant,
 };
 use iroh::address_lookup::EndpointData;
@@ -50,27 +50,35 @@ impl TestNetwork {
         );
     }
 
-    /// Servers snapshot that lists `servers` via AAAA records.
+    /// Servers snapshot that lists `servers` with a DNS name.
     fn servers(&self, version: OffsetDateTime, servers: &[EndpointId]) -> ServersJws {
         let domain = self.root.scope.domain.clone();
         let mut yaml = format!(
-            "records:\n  - name: {domain}\n    type: A\n    ttl: 60\n    value: 192.0.2.10\n"
+            "dns_records:\n  - name: {domain}\n    type: A\n    value: 192.0.2.10\nservers:\n"
         );
+        if servers.is_empty() {
+            yaml = yaml.replace("servers:", "servers: []");
+        }
         for (index, server) in servers.iter().enumerate() {
             yaml.push_str(&format!(
-                "  - name: s{index}.{domain}\n    type: AAAA\n    ttl: 60\n    value: {}\n",
+                "  - dns: s{index}.{domain}\n    endpoint: {}\n",
                 server.to_z32()
             ));
         }
-        ServersJws::sign(&yaml, version, &self.root, &self.signing, &self.signing_key).unwrap()
+        ServersJws::sign(&yaml, version, &self.signing, &self.signing_key).unwrap()
     }
 
     fn clients(&self, version: OffsetDateTime, clients: &[EndpointId]) -> ClientsJws {
-        let entries = clients
+        let devices = clients
             .iter()
-            .map(|client| EndpointEntry::new(*client, "client"))
+            .map(|client| Device {
+                description: "client".into(),
+                endpoint: *client,
+                seed: Default::default(),
+                dns: Default::default(),
+            })
             .collect();
-        ClientsJws::sign_entries(entries, version, &self.signing, &self.signing_key).unwrap()
+        ClientsJws::sign_devices(devices, version, &self.signing, &self.signing_key).unwrap()
     }
 }
 
@@ -81,15 +89,11 @@ fn sign_grant(
     seeds: &[EndpointId],
     created_at: OffsetDateTime,
 ) -> SigningGrant {
-    let seeds: Vec<EndpointEntry> = seeds
-        .iter()
-        .map(|seed| EndpointEntry::new(*seed, "seed"))
-        .collect();
     SigningGrant::sign(
         root,
         root_key,
         signing_key,
-        &GrantPolicy::new(&seeds, false, NetworkRelays::N0),
+        &GrantPolicy::new(seeds, false, NetworkRelays::N0),
         created_at,
         None,
         None,
@@ -606,8 +610,8 @@ async fn stored_and_sent_names_are_stable() {
         clients: Some(clients.jws.clone()),
     };
     let cases = [
-        ("servers payload", payload(&servers.jws), "records"),
-        ("clients payload", payload(&clients.jws), "members"),
+        ("servers payload", payload(&servers.jws), "servers"),
+        ("clients payload", payload(&clients.jws), "devices"),
         (
             "stored servers",
             std::fs::read(zone.path()).unwrap(),
@@ -667,9 +671,17 @@ async fn signed_documents_cannot_pass_as_another_kind() {
         ];
         for (parsed_as, error) in parsed {
             // Rejected because of the payload, not e.g. because of its key.
-            let expected = (kind != parsed_as).then(|| format!("invalid {parsed_as} payload"));
             let error = error.map(|e| e.to_string());
-            assert_eq!(error, expected, "{kind} parsed as {parsed_as}");
+            let expected = [
+                format!("invalid {parsed_as} payload"),
+                format!("unsupported {parsed_as} format"),
+            ];
+            let is_expected = |error: &String| expected.iter().any(|e| error.starts_with(e));
+            assert_eq!(kind == parsed_as, error.is_none(), "{kind} as {parsed_as}");
+            assert!(
+                error.iter().all(is_expected),
+                "{kind} as {parsed_as}: {error:?}"
+            );
         }
     }
 }

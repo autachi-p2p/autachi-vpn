@@ -216,10 +216,9 @@ mod tests {
 
     #[test]
     fn stored_keys_are_never_replaced_by_another_root() {
-        let config = NetworkConfig::from_yaml(
-            "domain: example.vpn\nopen: true\nn0: true\nservers: []\nclients: []\nseeds: []\n",
-        )
-        .unwrap();
+        let config =
+            NetworkConfig::from_yaml("domain: example.vpn\nopen: true\nn0: true\ndevices: []\n")
+                .unwrap();
         let generate = || {
             let keys = NetworkKeys::generate(&config, 0, 0).unwrap();
             let root = keys.root.to_json_pretty().unwrap();

@@ -18,15 +18,25 @@ use time::OffsetDateTime;
 /// The content of one kind of signed snapshot.
 pub trait SnapshotPayload: Clone + Serialize + DeserializeOwned {
     const FORMAT: u32;
+    /// The previous format. Nodes still have it in their state and get it from
+    /// older peers, but nothing is signed in it anymore.
+    const OLD_FORMAT: u32;
     /// Name used in error messages.
     const NAME: &'static str;
 
-    fn format(&self) -> u32;
-    fn version(&self) -> &str;
-    /// The embedded signing grant JWS.
-    fn signing(&self) -> &str;
+    /// Converts a payload in the old format.
+    fn from_old(payload: &[u8], signing: &SigningGrant) -> Result<Self>;
     /// Validates and canonicalizes the content.
     fn normalize(self, signing: &SigningGrant) -> Result<Self>;
+}
+
+/// What the payloads of all kinds and formats have in common.
+#[derive(Deserialize)]
+struct PayloadHead {
+    format: u32,
+    version: String,
+    /// The embedded signing grant JWS.
+    signing: String,
 }
 
 /// A signed snapshot with its verified signing chain.
@@ -61,15 +71,19 @@ impl<P: SnapshotPayload> SignedSnapshot<P> {
     /// the embedded root to its local trust store before accepting it.
     pub fn parse_embedded(jws: &str) -> Result<Self> {
         let parts = JwsParts::decode(jws)?;
-        let payload: P = serde_json::from_slice(&parts.payload)
-            .with_context(|| format!("invalid {} payload", P::NAME))?;
-        if payload.format() != P::FORMAT {
-            bail!("unsupported {} format {}", P::NAME, payload.format());
-        }
-        let signing = SigningGrant::parse_embedded(payload.signing())?;
+        let invalid = || format!("invalid {} payload", P::NAME);
+        let head: PayloadHead = serde_json::from_slice(&parts.payload).with_context(invalid)?;
+        let signing = SigningGrant::parse_embedded(&head.signing)?;
         check_key_id(&parts, signing.kid)?;
         parts.verify_with(&signing.public_key)?;
-        let version = parse_time(payload.version())?;
+        let version = parse_time(&head.version)?;
+        let payload: P = if head.format == P::FORMAT {
+            serde_json::from_slice(&parts.payload).with_context(invalid)?
+        } else if head.format == P::OLD_FORMAT {
+            P::from_old(&parts.payload, &signing).with_context(invalid)?
+        } else {
+            bail!("unsupported {} format {}", P::NAME, head.format);
+        };
         let payload = payload.normalize(&signing)?;
         let jws = jws.trim().to_string();
         let summary = SnapshotSummary::new(signing.created_at, version, &jws);

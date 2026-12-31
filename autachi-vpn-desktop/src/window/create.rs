@@ -7,12 +7,12 @@ use crate::texts;
 use anyhow::{Context, Result, ensure};
 use autachi_vpn::control::{ControlRequest, InfoResponse, request_data};
 use autachi_vpn::manage::{self, RootKeyStorage};
-use autachi_vpn::networks::{EndpointEntry, NetworkConfig};
+use autachi_vpn::networks::{Device, NetworkConfig, OneOrMany, Seed};
 use eframe::egui::Ui;
 use std::path::Path;
 
 pub struct CreateForm {
-    /// Names this device in the lists of seeds and clients.
+    /// Names this device in the list of devices.
     label: String,
     /// Keep the root key in a file instead of on this device.
     offline_root: bool,
@@ -36,11 +36,10 @@ impl CreateForm {
             config: NetworkConfig {
                 domain: String::new(),
                 open: false,
-                seeds: Vec::new(),
                 n0: true,
                 relay_sets: Vec::new(),
-                servers: Vec::new(),
-                clients: Vec::new(),
+                devices: Vec::new(),
+                dns_records: Vec::new(),
             },
             error: None,
         }
@@ -157,9 +156,12 @@ async fn create(
         ensure!(!path.exists(), "{}", texts::file_exists(path.display()));
     }
     let info: InfoResponse = request_data(dir, ControlRequest::Info).await?;
-    let entry = EndpointEntry::new(info.endpoint_id, label);
-    config.seeds.push(entry.clone());
-    config.clients.push(entry);
+    config.devices.push(Device {
+        description: label.into(),
+        endpoint: info.endpoint_id,
+        seed: Seed::Client,
+        dns: OneOrMany::default(),
+    });
     let config = policy::validate(&config).context(texts::cant_create_network())?;
     manage::create_network(dir, &config, root_storage, signing_valid_days).await?;
     Ok(config.domain)

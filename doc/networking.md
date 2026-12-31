@@ -27,7 +27,7 @@ is routed into the TUN and answered in the packet path from the signed DNS
 snapshots. Which names a network takes over and how overlapping networks are
 searched is described in
 [Network names and DNS domains](custom-dns.md#network-names-and-dns-domains);
-record formats in [Servers](custom-dns.md#servers). How the OS routes
+record formats in [Devices](custom-dns.md#devices). How the OS routes
 queries to `200::53` (split DNS per platform, strict mode with
 `dns_upstreams`) is in [DNS setup](dns-setup.md).
 

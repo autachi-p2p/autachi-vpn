@@ -31,7 +31,7 @@ android {
     defaultConfig {
         // Raise this for every upload to Google Play, even with a new version.
         // The version itself comes from Cargo.toml.
-        versionCode = 2
+        versionCode = 3
     }
 }
 

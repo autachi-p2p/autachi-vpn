@@ -15,15 +15,15 @@ import platform.UIKit.UIViewController
 import platform.UIKit.popoverPresentationController
 
 @Composable
-public actual fun rememberInviteSharer(): (InviteFile) -> Unit {
+public actual fun rememberProfileSharer(): (ProfileFile) -> Unit {
     val controller = LocalUIViewController.current
-    return remember(controller) { { invite -> share(controller, invite) } }
+    return remember(controller) { { profile -> share(controller, profile) } }
 }
 
-private fun share(controller: UIViewController, invite: InviteFile) {
-    val file = NSURL.fileURLWithPath(NSTemporaryDirectory() + invite.name)
-    if (!invite.text.toNSData().writeToURL(file, atomically = true)) {
-        throw VpnNetworkException("can't write ${invite.name}")
+private fun share(controller: UIViewController, profile: ProfileFile) {
+    val file = NSURL.fileURLWithPath(NSTemporaryDirectory() + profile.name)
+    if (!profile.text.toNSData().writeToURL(file, atomically = true)) {
+        throw VpnNetworkException("can't write ${profile.name}")
     }
     val sheet = UIActivityViewController(listOf(file), applicationActivities = null)
     sheet.completionWithItemsHandler = { _, _, _, _ ->

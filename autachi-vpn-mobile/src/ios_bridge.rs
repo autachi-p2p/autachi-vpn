@@ -110,7 +110,7 @@ pub extern "C" fn vpn_bridge_dns_list(config_dir: *const c_char) -> *mut c_char 
     )
 }
 
-/// Imports a one- or two-line invite while the tunnel is stopped.  Returns
+/// Imports a one- or two-line network profile while the tunnel is stopped.  Returns
 /// `{"ok":true,"zone":{...}}` or an error envelope.  The caller owns the
 /// returned string.
 #[unsafe(no_mangle)]
@@ -119,7 +119,7 @@ pub extern "C" fn vpn_bridge_dns_import(
     bundle: *const c_char,
 ) -> *mut c_char {
     let (Some(dir), Some(bundle)) = (cstr_to_string(config_dir), cstr_to_string(bundle)) else {
-        return json_response(Err("missing config dir or invite".into()));
+        return json_response(Err("missing config dir or network profile".into()));
     };
     json_response(
         node_for(&dir)
@@ -129,31 +129,31 @@ pub extern "C" fn vpn_bridge_dns_import(
     )
 }
 
-/// Verifies an invite without importing it.  Returns
-/// `{"ok":true,"invite":{...}}` or an error envelope.  Works while the tunnel
+/// Verifies a network profile without importing it.  Returns
+/// `{"ok":true,"profile":{...}}` or an error envelope.  Works while the tunnel
 /// runs too, because it only reads the trusted networks.  The caller owns the
 /// returned string.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpn_bridge_dns_inspect_invite(
+pub extern "C" fn vpn_bridge_dns_inspect_profile(
     config_dir: *const c_char,
     bundle: *const c_char,
 ) -> *mut c_char {
     let (Some(dir), Some(bundle)) = (cstr_to_string(config_dir), cstr_to_string(bundle)) else {
-        return json_response(Err("missing config dir or invite".into()));
+        return json_response(Err("missing config dir or network profile".into()));
     };
     json_response(
         node_for(&dir)
-            .and_then(|node| node.dns_inspect_invite(bundle))
-            .map(|invite| json!({"ok": true, "invite": invite}))
+            .and_then(|node| node.dns_inspect_profile(bundle))
+            .map(|profile| json!({"ok": true, "profile": profile}))
             .map_err(|error| error.to_string()),
     )
 }
 
-/// The client invite as `{"ok":true,"exported":"..."}` or an error envelope.
+/// The client profile as `{"ok":true,"exported":"..."}` or an error envelope.
 /// Works while the tunnel runs too, because it only reads the trusted
 /// networks.  The caller owns the returned string.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpn_bridge_dns_export_invite(
+pub extern "C" fn vpn_bridge_dns_export_profile(
     config_dir: *const c_char,
     root: *const c_char,
 ) -> *mut c_char {
@@ -162,8 +162,8 @@ pub extern "C" fn vpn_bridge_dns_export_invite(
     };
     json_response(
         node_for(&dir)
-            .and_then(|node| node.dns_export_invite(root, None))
-            .map(|invite| json!({"ok": true, "exported": invite}))
+            .and_then(|node| node.dns_export_profile(root, None))
+            .map(|profile| json!({"ok": true, "exported": profile}))
             .map_err(|error| error.to_string()),
     )
 }

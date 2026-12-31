@@ -9,18 +9,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 
 @Composable
-public actual fun rememberInviteSharer(): (InviteFile) -> Unit {
+public actual fun rememberProfileSharer(): (ProfileFile) -> Unit {
     val context = LocalContext.current
-    return remember(context) { { invite -> share(context, invite) } }
+    return remember(context) { { profile -> share(context, profile) } }
 }
 
-private fun share(context: Context, invite: InviteFile) {
-    val dir = context.cacheDir.resolve("invites")
-    // The apps that got an earlier invite are done with it.
+private fun share(context: Context, profile: ProfileFile) {
+    val dir = context.cacheDir.resolve("profiles")
+    // The apps that got an earlier profile are done with it.
     dir.deleteRecursively()
     dir.mkdirs()
-    val file = dir.resolve(invite.name)
-    file.writeText(invite.text)
+    val file = dir.resolve(profile.name)
+    file.writeText(profile.text)
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
     val intent = Intent(Intent.ACTION_SEND)
         .setType("application/octet-stream")

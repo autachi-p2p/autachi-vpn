@@ -1,4 +1,4 @@
-//! Opening invite files and the app itself from Finder. macOS doesn't pass
+//! Opening network profiles and the app itself from Finder. macOS doesn't pass
 //! them as arguments but sends Apple Events to the running app. An
 //! `NSApplicationDelegate` would be simpler, but winit only works with its own.
 

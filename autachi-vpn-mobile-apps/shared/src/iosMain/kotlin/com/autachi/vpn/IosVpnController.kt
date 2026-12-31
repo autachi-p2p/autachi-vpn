@@ -157,20 +157,20 @@ internal object IosVpnController : VpnController {
     }
 
     // Only reads the trusted networks, so the bridge works while the tunnel runs.
-    override suspend fun inspectInvite(invite: String): InviteInfo =
-        bridgeRequest { dir -> vpnBridge.vpn_bridge_dns_inspect_invite(dir, invite) }
-            .inviteInfo()
+    override suspend fun inspectProfile(profile: String): NetworkProfileInfo =
+        bridgeRequest { dir -> vpnBridge.vpn_bridge_dns_inspect_profile(dir, profile) }
+            .profileInfo()
 
     // Only reads, too.
-    override suspend fun exportInvite(root: String): String =
-        bridgeRequest { dir -> vpnBridge.vpn_bridge_dns_export_invite(dir, root) }
-            .exportedInvite()
+    override suspend fun exportProfile(root: String): String =
+        bridgeRequest { dir -> vpnBridge.vpn_bridge_dns_export_profile(dir, root) }
+            .exportedProfile()
 
-    override suspend fun importInvite(invite: String): NetworkInfo {
+    override suspend fun importProfile(profile: String): NetworkInfo {
         val response = if (isTunnelConnected()) {
-            providerRequest(networkRequest("import", invite = invite))
+            providerRequest(networkRequest("import", profile = profile))
         } else {
-            bridgeRequest { dir -> vpnBridge.vpn_bridge_dns_import(dir, invite) }
+            bridgeRequest { dir -> vpnBridge.vpn_bridge_dns_import(dir, profile) }
         }
         return response.network()
     }

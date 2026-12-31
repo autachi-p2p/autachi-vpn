@@ -143,10 +143,10 @@ struct RunningNode {
     networks: Arc<autachi_vpn::networks::Networks>,
 }
 
-/// What an invite would join, shown before the user agrees to trust it.
+/// What a network profile would join, shown before the user agrees to trust it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InviteInfo {
+pub struct NetworkProfileInfo {
     /// The root fingerprint (hex).
     pub root: String,
     /// The full network name, e.g. `mymesh.vpn@10-dev`.
@@ -592,7 +592,7 @@ impl Node {
         Ok(infos.map(|info| DnsZoneInfo::new(info, &closed)).collect())
     }
 
-    /// Import a one-line client invite or a two-line full invite (servers JWS,
+    /// Import a one-line client profile or a two-line full network profile (servers JWS,
     /// then devices JWS). Works before, during and after `start`.
     pub fn dns_import_bundle(
         &self,
@@ -607,20 +607,20 @@ impl Node {
             .map(autachi_vpn::networks::Fingerprint::from_hex)
             .transpose()
             .bad_config()?;
-        let invite = autachi_vpn::networks::Invite::parse(&bundle).bad_config()?;
+        let profile = autachi_vpn::networks::NetworkProfile::parse(&bundle).bad_config()?;
         let local_id = iroh::EndpointId::from_z32(&self.cached_node_id()).ok();
-        let info = dns.import_invite(invite, replace, local_id).network()?;
+        let info = dns.import_profile(profile, replace, local_id).network()?;
         Ok(DnsZoneInfo::new(info, &self.servers_without_ports(&dns)))
     }
 
-    /// Verifies an invite without importing it and tells what it would join,
+    /// Verifies a network profile without importing it and tells what it would join,
     /// so the app can ask before trusting a new root.
-    pub fn dns_inspect_invite(&self, bundle: String) -> Result<InviteInfo, VpnError> {
-        let invite = autachi_vpn::networks::Invite::parse(&bundle).bad_config()?;
-        let root = invite.root();
+    pub fn dns_inspect_profile(&self, bundle: String) -> Result<NetworkProfileInfo, VpnError> {
+        let profile = autachi_vpn::networks::NetworkProfile::parse(&bundle).bad_config()?;
+        let root = profile.root();
         let fingerprint = root.kid.to_hex();
         let trusted = self.dns_list()?.iter().any(|zone| zone.root == fingerprint);
-        Ok(InviteInfo {
+        Ok(NetworkProfileInfo {
             root: fingerprint,
             name: root.scope.name.clone(),
             domain: root.scope.domain.clone(),
@@ -635,10 +635,10 @@ impl Node {
         dns.export_bundle(root).network()
     }
 
-    /// Export a signed invite. Without `target` it is the client invite; for a
+    /// Export a signed network profile. Without `target` it is the client profile; for a
     /// target that is a seed or server it is the full two-line
-    /// invite (servers and devices), for clients the client invite.
-    pub fn dns_export_invite(
+    /// network profile (servers and devices), for clients the client profile.
+    pub fn dns_export_profile(
         &self,
         root: String,
         target: Option<String>,
@@ -649,7 +649,7 @@ impl Node {
             .map(|target| iroh::EndpointId::from_z32(&target))
             .transpose()
             .bad_config()?;
-        dns.export_invite(root, target).network()
+        dns.export_profile(root, target).network()
     }
 
     /// Remove a trusted root and its cache.
@@ -868,7 +868,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let node = node_in(&dir);
         let is_closed = |node: &Node| node.dns_list().unwrap()[0].server_without_ports;
-        node.dns_import_bundle(invite(""), None).unwrap();
+        node.dns_import_bundle(profile(""), None).unwrap();
         assert!(!is_closed(&node), "not a server");
 
         let dir = TempDir::new().unwrap();
@@ -877,7 +877,7 @@ mod tests {
             "- endpoint: {}\n  description: phone\n  dns: phone.example.vpn\n",
             node.node_id()
         );
-        let imported = node.dns_import_bundle(invite(&server), None).unwrap();
+        let imported = node.dns_import_bundle(profile(&server), None).unwrap();
         assert!(imported.server_without_ports && is_closed(&node));
         node.import_settings(Documents {
             firewall: "firewall:\n- ports: 22\n  networks: all\n".into(),
@@ -887,9 +887,9 @@ mod tests {
         assert!(!is_closed(&node), "open port");
     }
 
-    /// An invite for a network with a relay that nothing listens on. `devices`
+    /// A network profile for a network with a relay that nothing listens on. `devices`
     /// is the part of the network YAML with further devices.
-    fn invite(devices: &str) -> String {
+    fn profile(devices: &str) -> String {
         use autachi_vpn::networks::{GrantSecretKey, NetworkConfig, RootGrant, SigningGrant};
         let seed = iroh::SecretKey::generate().public().to_z32();
         let yaml = format!(
@@ -916,7 +916,7 @@ mod tests {
         let (tun, _app) = std::os::unix::net::UnixDatagram::pair().unwrap();
         tun.set_nonblocking(true).unwrap();
         node.start(tun.into_raw_fd()).unwrap();
-        let zone = node.dns_import_bundle(invite(""), None).unwrap();
+        let zone = node.dns_import_bundle(profile(""), None).unwrap();
         assert!(node.is_running());
         node.dns_remove(zone.root).unwrap();
         assert!(node.dns_list().unwrap().is_empty());

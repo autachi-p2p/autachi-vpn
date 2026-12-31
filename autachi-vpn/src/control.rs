@@ -55,10 +55,10 @@ pub enum ControlRequest {
         /// Root key ID (hex) or network name.
         network: String,
     },
-    ExportInvite {
+    ExportNetworkProfile {
         /// Root key ID (hex) or network name.
         network: String,
-        /// EndpointID (z32) for a full invite; `None` exports the client invite.
+        /// EndpointID (z32) for a full network profile; `None` exports the client profile.
         target: Option<String>,
     },
     List,
@@ -1063,16 +1063,16 @@ async fn dispatch_to_node(
                 Some(serde_json::Value::String(yaml)),
             ))
         }
-        ControlRequest::ExportInvite { network, target } => {
+        ControlRequest::ExportNetworkProfile { network, target } => {
             let (root, _) = resolve_network(&node.networks, &network)?;
             let target = target
                 .map(|target| EndpointId::from_z32(&target))
                 .transpose()
                 .map_err(|e| anyhow::anyhow!("invalid target endpoint id: {e}"))?;
-            let invite = node.networks.export_invite(root, target)?;
+            let profile = node.networks.export_profile(root, target)?;
             Ok(ControlResponse::ok(
-                "exported invite",
-                Some(serde_json::Value::String(invite)),
+                "exported network profile",
+                Some(serde_json::Value::String(profile)),
             ))
         }
         ControlRequest::List => Ok(ControlResponse::ok(

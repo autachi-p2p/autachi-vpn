@@ -25,9 +25,9 @@ public data class NetworkInfo(
     public val serverWithoutPorts: Boolean,
 )
 
-/** What an invite would join, shown before the user agrees to trust it. */
+/** What a network profile would join, shown before the user agrees to trust it. */
 @Serializable
-public data class InviteInfo(
+public data class NetworkProfileInfo(
     /** The root fingerprint (hex). */
     public val root: String,
     /** The full network name, e.g. `mymesh.vpn@10-dev`. */
@@ -57,7 +57,7 @@ internal data class NetworkResponse(
     val zones: List<NetworkInfo> = emptyList(),
     val zone: NetworkInfo? = null,
     val sync: NetworkRefreshResult? = null,
-    val invite: InviteInfo? = null,
+    val profile: NetworkProfileInfo? = null,
     val exported: String? = null,
     val stats: ConnectionStats? = null,
 )
@@ -65,7 +65,7 @@ internal data class NetworkResponse(
 @Serializable
 private data class NetworkRequest(
     val op: String,
-    val invite: String? = null,
+    val profile: String? = null,
     val root: String? = null,
 )
 
@@ -73,9 +73,9 @@ private val networkJson = Json { ignoreUnknownKeys = true }
 
 internal fun networkRequest(
     op: String,
-    invite: String? = null,
+    profile: String? = null,
     root: String? = null,
-): String = networkJson.encodeToString(NetworkRequest(op, invite, root))
+): String = networkJson.encodeToString(NetworkRequest(op, profile, root))
 
 internal fun parseNetworkResponse(text: String): NetworkResponse =
     networkJson.decodeFromString(text)
@@ -85,11 +85,11 @@ internal fun NetworkResponse.networkList(): List<NetworkInfo> = requireOk().zone
 internal fun NetworkResponse.network(): NetworkInfo =
     requireOk().zone ?: throw VpnNetworkException("network response is missing the zone")
 
-internal fun NetworkResponse.inviteInfo(): InviteInfo =
-    requireOk().invite ?: throw VpnNetworkException("network response is missing the invite")
+internal fun NetworkResponse.profileInfo(): NetworkProfileInfo =
+    requireOk().profile ?: throw VpnNetworkException("network response is missing the network profile")
 
-internal fun NetworkResponse.exportedInvite(): String =
-    requireOk().exported ?: throw VpnNetworkException("network response is missing the invite")
+internal fun NetworkResponse.exportedProfile(): String =
+    requireOk().exported ?: throw VpnNetworkException("network response is missing the network profile")
 
 internal fun NetworkResponse.networkSync(): NetworkRefreshResult =
     requireOk().sync

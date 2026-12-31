@@ -14,12 +14,12 @@ import platform.UniformTypeIdentifiers.UTTypePlainText
 import platform.darwin.NSObject
 
 @Composable
-public actual fun rememberInviteFilePicker(
+public actual fun rememberProfileFilePicker(
     onError: (Throwable) -> Unit,
     onPicked: (String) -> Unit,
 ): () -> Unit {
     val controller = LocalUIViewController.current
-    val delegate = remember { InviteDocumentPickerDelegate() }
+    val delegate = remember { ProfileDocumentPickerDelegate() }
     SideEffect {
         delegate.onError = onError
         delegate.onPicked = onPicked
@@ -34,7 +34,7 @@ public actual fun rememberInviteFilePicker(
     }
 }
 
-private class InviteDocumentPickerDelegate : NSObject(), UIDocumentPickerDelegateProtocol {
+private class ProfileDocumentPickerDelegate : NSObject(), UIDocumentPickerDelegateProtocol {
     var onError: (Throwable) -> Unit = {}
     var onPicked: (String) -> Unit = {}
 

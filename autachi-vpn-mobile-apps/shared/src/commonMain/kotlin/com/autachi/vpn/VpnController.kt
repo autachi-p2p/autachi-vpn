@@ -62,14 +62,14 @@ public interface VpnController : SettingsCore {
     /** All joined networks. */
     public suspend fun listNetworks(): List<NetworkInfo>
 
-    /** Verify an invite without importing it and tell what it would join. */
-    public suspend fun inspectInvite(invite: String): InviteInfo
+    /** Verify a network profile without importing it and tell what it would join. */
+    public suspend fun inspectProfile(profile: String): NetworkProfileInfo
 
-    /** Import a one- or two-line invite and return the joined network. */
-    public suspend fun importInvite(invite: String): NetworkInfo
+    /** Import a one- or two-line network profile and return the joined network. */
+    public suspend fun importProfile(profile: String): NetworkInfo
 
-    /** The invite that all new devices of a network can use. */
-    public suspend fun exportInvite(root: String): String
+    /** The network profile that all new devices of a network can use. */
+    public suspend fun exportProfile(root: String): String
 
     /**
      * Refresh a network from its seeds/servers.  Requires a running tunnel

@@ -1,4 +1,4 @@
-//! Managing one network: devices, invites, policy, DNS records and keys.
+//! Managing one network: devices, network profiles, policy, DNS records and keys.
 
 use super::device::{self, DeviceDialog, DialogResult};
 use super::password::{NewPassword, PasswordAction, PasswordDialog, Passwords, edit_password};
@@ -127,7 +127,7 @@ impl NetworkPage {
             if theme::back(ui, texts::networks()) {
                 app.open(Screen::Networks);
             }
-            theme::title(ui, &self.zone.domain);
+            self.title(ui);
             self.main(ui, app);
             return;
         }
@@ -147,7 +147,7 @@ impl NetworkPage {
             ui.add_enabled_ui(self.has_changes(), |ui| {
                 if theme::primary_button(ui, texts::save()) {
                     match self.edited() {
-                        Ok(config) => save_config(app, config, None),
+                        Ok(config) => save_config(app, config, texts::network_saved(), None),
                         Err(e) => app.show_error(format!("{e:#}")),
                     }
                 }
@@ -156,6 +156,23 @@ impl NetworkPage {
                 self.view = View::Main;
             }
         });
+    }
+
+    fn title(&self, ui: &mut Ui) {
+        let title = &self.zone.domain;
+        if self.zone.open || !self.signing_key.is_usable() {
+            return theme::title(ui, title);
+        }
+        let help = [
+            texts::add_device_help(),
+            texts::add_device_help_1(),
+            texts::add_device_help_2(),
+            texts::add_device_help_3(),
+        ];
+        theme::with_help(ui, &help, |ui| {
+            ui.heading(title);
+        });
+        ui.add_space(4.0);
     }
 
     fn main(&mut self, ui: &mut Ui, app: &mut App) {
@@ -175,7 +192,7 @@ impl NetworkPage {
                 }
             });
         }
-        theme::section(ui, texts::invite(), |ui| self.invite(ui, app));
+        theme::section(ui, texts::network_profile(), |ui| self.profile(ui, app));
         theme::section(ui, texts::network_settings(), |ui| self.settings(ui));
         ui.add_space(8.0);
         if theme::danger_button(ui, texts::leave_network()) {
@@ -188,41 +205,48 @@ impl NetworkPage {
                 DialogResult::Open => {}
                 DialogResult::Closed => self.device = None,
                 // The dialog stays open until the change is published.
-                DialogResult::Save(config) => save_config(app, config, None),
+                DialogResult::Save(config) => {
+                    let message = if dialog.is_new() {
+                        texts::device_added()
+                    } else {
+                        texts::network_saved()
+                    };
+                    save_config(app, config, message, None);
+                }
             }
         }
     }
 
-    fn invite(&self, ui: &mut Ui, app: &mut App) {
+    fn profile(&self, ui: &mut Ui, app: &mut App) {
         theme::hint(
             ui,
             if self.zone.open {
                 texts::open_network()
             } else if self.signing_key.is_usable() {
-                texts::invite_hint()
+                texts::profile_hint()
             } else {
-                texts::invite_guest_hint()
+                texts::profile_guest_hint()
             },
         );
         let mut deliver: Option<fn(&mut App, String, &str)> = None;
         ui.horizontal_wrapped(|ui| {
-            if ui.button(texts::save_invite()).clicked() {
-                deliver = Some(save_invite);
+            if ui.button(texts::save_profile()).clicked() {
+                deliver = Some(save_profile);
             }
             if ui.button(texts::copy_as_text()).clicked() {
-                deliver = Some(copy_invite);
+                deliver = Some(copy_profile);
             }
         });
         if let Some(deliver) = deliver {
-            let request = ControlRequest::ExportInvite {
+            let request = ControlRequest::ExportNetworkProfile {
                 network: self.zone.root.clone(),
                 target: None,
             };
             let dir = app.config_dir.clone();
             let name = self.zone.domain.clone();
             let task = async move { request_data(&dir, request).await };
-            app.run(texts::creating_invite(), task, move |app, invite| {
-                deliver(app, invite, &name);
+            app.run(texts::creating_profile(), task, move |app, profile| {
+                deliver(app, profile, &name);
             });
         }
     }
@@ -622,21 +646,21 @@ fn show_device(ui: &mut Ui, device: &Device, is_this_device: bool) {
     });
 }
 
-fn save_invite(app: &mut App, invite: String, network: &str) {
+fn save_profile(app: &mut App, profile: String, network: &str) {
     let files = rfd::AsyncFileDialog::new()
-        .add_filter(texts::invite_file_type(), &["autachi-vpn"])
+        .add_filter(texts::profile_file_type(), &["autachi-vpn"])
         .set_file_name(format!("{}.autachi-vpn", network.replace(['@', '.'], "-")));
     app.choose_file(files.save_file(), |app, path| {
-        match std::fs::write(&path, invite) {
+        match std::fs::write(&path, profile) {
             Ok(()) => app.show_message(texts::saved_file(path.display())),
             Err(e) => app.show_error(format!("{}: {e}", texts::cant_write(path.display()))),
         }
     });
 }
 
-fn copy_invite(app: &mut App, invite: String, _network: &str) {
-    app.ctx.copy_text(invite);
-    app.show_message(texts::copied_invite());
+fn copy_profile(app: &mut App, profile: String, _network: &str) {
+    app.ctx.copy_text(profile);
+    app.show_message(texts::copied_profile());
 }
 
 fn import_key(app: &mut App, zone: &ZoneInfo, path: PathBuf) {
@@ -749,9 +773,14 @@ fn ask_to_delete_key(app: &mut App, network: String, kind: &'static str) {
     });
 }
 
-/// Publishes a changed network. Asks for the password of the root key if that is
-/// needed and still missing.
-fn save_config(app: &mut App, config: NetworkConfig, password: Option<String>) {
+/// Publishes a changed network and then shows `message`. Asks for the password of
+/// the root key if that is needed and still missing.
+fn save_config(
+    app: &mut App,
+    config: NetworkConfig,
+    message: &'static str,
+    password: Option<String>,
+) {
     let dir = app.config_dir.clone();
     let task = async move {
         let update = manage::update_network(&dir, &config, password.as_deref()).await?;
@@ -761,7 +790,7 @@ fn save_config(app: &mut App, config: NetworkConfig, password: Option<String>) {
         let page = NetworkPage::load(&dir, config.domain.clone()).await?;
         Ok((config, Some(page)))
     };
-    app.run(texts::saving(), task, |app, (config, page)| {
+    app.run(texts::saving(), task, move |app, (config, page)| {
         let Some(page) = page else {
             app.password = Some(PasswordDialog {
                 title: texts::enter_root_password().into(),
@@ -769,13 +798,15 @@ fn save_config(app: &mut App, config: NetworkConfig, password: Option<String>) {
                 button: texts::save(),
                 current: Some(String::new()),
                 new: None,
-                action: Box::new(|app, passwords| save_config(app, config, passwords.current)),
+                action: Box::new(move |app, passwords| {
+                    save_config(app, config, message, passwords.current);
+                }),
                 error: None,
             });
             return;
         };
         app.open(Screen::Network(Box::new(page)));
-        app.show_message(texts::network_saved());
+        app.show_message(message);
         app.reload();
     });
 }

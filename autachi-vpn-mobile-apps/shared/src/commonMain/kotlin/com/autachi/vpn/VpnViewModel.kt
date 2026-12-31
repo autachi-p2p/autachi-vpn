@@ -4,7 +4,7 @@ import com.autachi.vpn.resources.Res
 import com.autachi.vpn.resources.enter_dns_server
 import com.autachi.vpn.resources.joined
 import com.autachi.vpn.resources.left_network
-import com.autachi.vpn.resources.not_an_invite
+import com.autachi.vpn.resources.not_a_profile
 import com.autachi.vpn.resources.refreshed
 import com.autachi.vpn.resources.settings_copied
 import com.autachi.vpn.resources.settings_pasted
@@ -75,7 +75,7 @@ public class VpnViewModel(
     /** Root fingerprints with a network operation in progress. */
     public val busyNetworks: MutableStateFlow<Set<String>> = MutableStateFlow(emptySet())
 
-    /** Whether an invite import is in progress. */
+    /** Whether a network profile import is in progress. */
     public val importing: MutableStateFlow<Boolean> = MutableStateFlow(false)
 
     private val _message = MutableStateFlow<String?>(null)
@@ -179,51 +179,51 @@ public class VpnViewModel(
         }
     }
 
-    private val _inviteToConfirm = MutableStateFlow<PendingInvite?>(null)
+    private val _profileToConfirm = MutableStateFlow<PendingProfile?>(null)
 
-    /** An invite for a network this device doesn't trust yet, waiting for the user's OK. */
-    public val inviteToConfirm: StateFlow<PendingInvite?> = _inviteToConfirm
+    /** A network profile for a network this device doesn't trust yet, waiting for the user's OK. */
+    public val profileToConfirm: StateFlow<PendingProfile?> = _profileToConfirm
 
     /**
-     * Checks an invite from the clipboard, a picked file or an opened
+     * Checks a network profile from the clipboard, a picked file or an opened
      * `.autachi-vpn` attachment.  A network this device already trusts is updated
-     * right away; a new one waits in [inviteToConfirm], because trusting it
+     * right away; a new one waits in [profileToConfirm], because trusting it
      * hands it a whole DNS domain.
      */
-    public fun reviewInvite(invite: String) {
+    public fun reviewProfile(profile: String) {
         launch {
-            // Any file can end up here; every invite is a JWS, i.e. starts like this.
-            if (!invite.trimStart().startsWith("eyJ")) {
-                throw VpnNetworkException(getString(Res.string.not_an_invite))
+            // Any file can end up here; every network profile is a JWS, i.e. starts like this.
+            if (!profile.trimStart().startsWith("eyJ")) {
+                throw VpnNetworkException(getString(Res.string.not_a_profile))
             }
-            val info = service.inspectInvite(invite)
+            val info = service.inspectProfile(profile)
             if (info.trusted) {
-                importInvite(invite)
+                importProfile(profile)
             } else {
-                _inviteToConfirm.value = PendingInvite(invite, info)
+                _profileToConfirm.value = PendingProfile(profile, info)
             }
         }
     }
 
-    /** The user trusts the network in [inviteToConfirm]: import it. */
-    public fun confirmInvite() {
-        val pending = _inviteToConfirm.value ?: return
-        _inviteToConfirm.value = null
-        importInvite(pending.invite)
+    /** The user trusts the network in [profileToConfirm]: import it. */
+    public fun confirmProfile() {
+        val pending = _profileToConfirm.value ?: return
+        _profileToConfirm.value = null
+        importProfile(pending.profile)
     }
 
-    /** The user declined the network in [inviteToConfirm]. */
-    public fun dismissInvite() {
-        _inviteToConfirm.value = null
+    /** The user declined the network in [profileToConfirm]. */
+    public fun dismissProfile() {
+        _profileToConfirm.value = null
     }
 
-    /** Import a one- or two-line invite and refresh the network list. */
-    private fun importInvite(invite: String) {
+    /** Import a one- or two-line network profile and refresh the network list. */
+    private fun importProfile(profile: String) {
         launch {
             if (importing.value) return@launch
             importing.value = true
             try {
-                val network = service.importInvite(invite)
+                val network = service.importProfile(profile)
                 reloadNetworks()
                 _message.value = getString(Res.string.joined, network.domain)
             } finally {
@@ -232,11 +232,11 @@ public class VpnViewModel(
         }
     }
 
-    /** Hands the invite that all new devices of [network] can use to [share]. */
-    public fun shareInvite(network: NetworkInfo, share: (InviteFile) -> Unit) {
+    /** Hands the network profile that all new devices of [network] can use to [share]. */
+    public fun shareProfile(network: NetworkInfo, share: (ProfileFile) -> Unit) {
         launch {
             val name = network.domain.replace('@', '-').replace('.', '-')
-            share(InviteFile("$name.$INVITE_FILE_EXTENSION", service.exportInvite(network.root)))
+            share(ProfileFile("$name.$PROFILE_FILE_EXTENSION", service.exportProfile(network.root)))
         }
     }
 
@@ -283,5 +283,5 @@ public class VpnViewModel(
     }
 }
 
-/** An invite waiting for the user to trust its network. */
-public data class PendingInvite(val invite: String, val info: InviteInfo)
+/** A network profile waiting for the user to trust its network. */
+public data class PendingProfile(val profile: String, val info: NetworkProfileInfo)

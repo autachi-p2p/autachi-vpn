@@ -272,10 +272,10 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
                     "zones": zones.map(Self.zoneJson),
                 ])
             case "import":
-                guard let invite = request["invite"] as? String else {
-                    return Self.errorResponse("missing invite")
+                guard let profile = request["profile"] as? String else {
+                    return Self.errorResponse("missing network profile")
                 }
-                let zone = try node.dnsImportBundle(bundle: invite, replace: nil)
+                let zone = try node.dnsImportBundle(bundle: profile, replace: nil)
                 refreshDnsSettings()
                 return Self.jsonResponse(["ok": true, "zone": Self.zoneJson(zone)])
             case "remove":

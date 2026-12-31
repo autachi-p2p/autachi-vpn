@@ -89,7 +89,7 @@ each with its port.
 They must not be names within your Autachi VPN network, because the relay is needed
 to reach the network in the first place.
 
-A relay is reachable for new members without any other relay: their invite
+A relay is reachable for new members without any other relay: their network profile
 contains the relay's address and key.
 
 ## How it works

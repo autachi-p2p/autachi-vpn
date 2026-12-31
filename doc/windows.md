@@ -8,7 +8,7 @@ needs podman or Docker.
 
 - Installs `autachi-vpn.exe`, `wintun.dll` and the [desktop app](desktop.md) into `%ProgramFiles%\Autachi VPN` and adds
   the folder to the system `PATH`.
-- Adds Autachi VPN to the Start menu and opens `.autachi-vpn` invites with it.
+- Adds Autachi VPN to the Start menu and opens `.autachi-vpn` network profiles with it.
 - Registers and starts the `autachi-vpn` service, which runs `autachi-vpn service` as
   SYSTEM.
 - Gives the installing user operator access on the first start, unless someone

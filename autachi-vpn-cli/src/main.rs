@@ -195,8 +195,8 @@ enum NetworkCommand {
         command: NetworkKeyCommand,
     },
 
-    /// Export a signed invite: the client invite, or with --to a target's invite
-    Invite {
+    /// Export a signed network profile: the one for clients, or with --to a target's
+    Profile {
         /// Root key ID (hex) or network name
         #[arg(value_name = "ROOT_OR_NETWORK_NAME")]
         selector: String,
@@ -219,11 +219,11 @@ enum NetworkCommand {
         out: PathBuf,
     },
 
-    /// Import a network YAML or a signed invite
+    /// Import a network YAML or a signed network profile
     Import {
-        /// The invite itself (it starts with `eyJ`), `-` to read the invite or
-        /// YAML from stdin, or a file (network.yaml or an invite file)
-        #[arg(value_name = "INVITE|-|FILE")]
+        /// The network profile itself (it starts with `eyJ`), `-` to read the
+        /// profile or YAML from stdin, or a file (network.yaml or a profile)
+        #[arg(value_name = "PROFILE|-|FILE")]
         input: String,
         /// Combined signing key file (defaults to the state file for the YAML network name)
         #[arg(long)]
@@ -472,8 +472,8 @@ async fn run_network(command: NetworkCommand, config_dir: &Path) -> Result<()> {
                     signing,
                 },
         } => network::key_delete(config_dir, selector, root, signing).await,
-        NetworkCommand::Invite { selector, to, out } => {
-            network::invite(config_dir, selector, to, out).await
+        NetworkCommand::Profile { selector, to, out } => {
+            network::profile(config_dir, selector, to, out).await
         }
         NetworkCommand::Export { selector, out } => {
             network::export(config_dir, selector, out).await

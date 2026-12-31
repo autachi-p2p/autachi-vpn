@@ -89,27 +89,27 @@ class VpnRunnerImpl(configDir: String, storageKey: ByteArray) : VpnRunner {
         }
     }
 
-    override suspend fun inspectInvite(invite: String): InviteInfo = withContext(dispatchers.io) {
+    override suspend fun inspectProfile(profile: String): NetworkProfileInfo = withContext(dispatchers.io) {
         try {
-            node.dnsInspectInvite(invite).let {
-                InviteInfo(root = it.root, name = it.name, domain = it.domain, trusted = it.trusted)
+            node.dnsInspectProfile(profile).let {
+                NetworkProfileInfo(root = it.root, name = it.name, domain = it.domain, trusted = it.trusted)
             }
         } catch (e: VpnException) {
             throw e.toNetworkException()
         }
     }
 
-    override suspend fun importInvite(invite: String): NetworkInfo = withContext(dispatchers.io) {
+    override suspend fun importProfile(profile: String): NetworkInfo = withContext(dispatchers.io) {
         try {
-            node.dnsImportBundle(invite, null).toCommon()
+            node.dnsImportBundle(profile, null).toCommon()
         } catch (e: VpnException) {
             throw e.toNetworkException()
         }
     }
 
-    override suspend fun exportInvite(root: String): String = withContext(dispatchers.io) {
+    override suspend fun exportProfile(root: String): String = withContext(dispatchers.io) {
         try {
-            node.dnsExportInvite(root, null)
+            node.dnsExportProfile(root, null)
         } catch (e: VpnException) {
             throw e.toNetworkException()
         }

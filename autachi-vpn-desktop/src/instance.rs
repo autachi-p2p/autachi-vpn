@@ -1,5 +1,5 @@
 //! Makes sure that only one tray icon runs per user: starting the app again
-//! or opening an invite file asks the running one to open its window.
+//! or opening a network profile asks the running one to open its window.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ const MAX_MESSAGE_BYTES: u64 = 64 * 1024;
 /// The message to the running instance, also sent from the tray to its window.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct OpenWindow {
-    /// The invite to join with.
+    /// The network profile to join with.
     pub file: Option<PathBuf>,
 }
 

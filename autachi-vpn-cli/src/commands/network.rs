@@ -7,8 +7,8 @@ use autachi_vpn::manage::{
     store_root_key, store_signing_key, stored_root_key,
 };
 use autachi_vpn::networks::{
-    Fingerprint, GrantPolicy, Invite, NetworkConfig, RootGrant, SigningGrant, SigningKeyFile,
-    StoredRootKey, SyncOutcome, ZoneInfo, format_time,
+    Fingerprint, GrantPolicy, NetworkConfig, NetworkProfile, RootGrant, SigningGrant,
+    SigningKeyFile, StoredRootKey, SyncOutcome, ZoneInfo, format_time,
 };
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -429,15 +429,15 @@ async fn confirm_new_root(config_dir: &Path, root: &RootGrant, prompt: Prompt) -
 
 /// Where `network import` reads its input from.
 enum ImportSource {
-    /// The invite given on the command line.
+    /// The network profile given on the command line.
     Argument,
     Stdin,
     File,
 }
 
 impl ImportSource {
-    /// `-` is stdin, invite text (it starts with `eyJ`) is used as is, and
-    /// anything else is a file.
+    /// `-` is stdin, the text of a network profile (it starts with `eyJ`) is used
+    /// as is, and anything else is a file.
     fn read(input: &str) -> Result<(Self, String)> {
         if input == "-" {
             let mut text = String::new();
@@ -445,7 +445,7 @@ impl ImportSource {
                 .read_to_string(&mut text)
                 .context("failed to read stdin")?;
             Ok((Self::Stdin, text))
-        } else if Invite::split(input).is_some() {
+        } else if NetworkProfile::split(input).is_some() {
             Ok((Self::Argument, input.to_string()))
         } else {
             Ok((Self::File, read(Path::new(input))?))
@@ -464,12 +464,12 @@ pub async fn import(
         assume_yes,
         stdin_taken: matches!(source, ImportSource::Stdin),
     };
-    if let Some((servers, devices)) = Invite::split(&text) {
+    if let Some((servers, devices)) = NetworkProfile::split(&text) {
         if signing.is_some() {
             bail!("--signing is only used when importing network.yaml");
         }
-        let invite = Invite::from_parts(servers, devices)?;
-        return import_invite(config_dir, invite, prompt).await;
+        let profile = NetworkProfile::from_parts(servers, devices)?;
+        return import_profile(config_dir, profile, prompt).await;
     }
     import_network_yaml(config_dir, &text, signing, prompt).await
 }
@@ -509,14 +509,14 @@ fn open_terminal() -> io::Result<std::fs::File> {
 }
 
 /// Confirms a new root with the user, then lets the daemon import the
-/// invite.
-async fn import_invite(config_dir: &Path, invite: Invite, prompt: Prompt) -> Result<()> {
-    confirm_new_root(config_dir, invite.root(), prompt).await?;
+/// network profile.
+async fn import_profile(config_dir: &Path, profile: NetworkProfile, prompt: Prompt) -> Result<()> {
+    confirm_new_root(config_dir, profile.root(), prompt).await?;
     let response = super::request(
         config_dir,
         ControlRequest::ImportBundle {
-            servers: invite.servers.jws,
-            devices: invite.devices.map(|devices| devices.jws),
+            servers: profile.servers.jws,
+            devices: profile.devices.map(|devices| devices.jws),
             replace: None,
         },
     )
@@ -576,7 +576,7 @@ async fn import_network_yaml(
     print_response(response)
 }
 
-pub async fn invite(
+pub async fn profile(
     config_dir: &Path,
     selector: String,
     to: Option<String>,
@@ -586,9 +586,9 @@ pub async fn invite(
         .map(|to| iroh::EndpointId::from_z32(&to))
         .transpose()
         .map_err(|e| anyhow::anyhow!("invalid target endpoint id: {e}"))?;
-    let invite: String = super::request_data(
+    let profile: String = super::request_data(
         config_dir,
-        ControlRequest::ExportInvite {
+        ControlRequest::ExportNetworkProfile {
             network: selector,
             target: target.map(|target| target.to_z32()),
         },
@@ -596,10 +596,10 @@ pub async fn invite(
     .await?;
     match out {
         Some(path) => {
-            write_public(&path, &invite)?;
+            write_public(&path, &profile)?;
             println!("Wrote {}", path.display());
         }
-        None => print!("{invite}"),
+        None => print!("{profile}"),
     }
     Ok(())
 }

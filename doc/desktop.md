@@ -1,7 +1,7 @@
 # Desktop app
 
 `autachi-vpn-desktop` manages the running service on macOS, Windows and Linux: pause
-and resume, join networks, create and edit networks, invites, keys, firewall,
+and resume, join networks, create and edit networks, network profiles, keys, firewall,
 routes and node settings. It does the same as the `autachi-vpn` command, through the
 same control channel, and needs no administrator rights when your user is the
 [operator](../README.md#1-install-the-daemon-and-get-the-node-identity).
@@ -41,7 +41,7 @@ device can use the network right away. You can change that later under *Devices*
 
 - **Public n0 relays** — on by default. Without them, the network needs its own
   relays.
-- **Open network** — everyone with an invite can join.
+- **Open network** — everyone with a network profile can join.
 - **Save the root key to a file** — safer when you store the file somewhere else:
   whoever breaks into this device can't take over the network. To change seeds,
   relays or the open setting, add the file under *Keys*, save, and delete the key
@@ -68,9 +68,10 @@ Click a network under *Networks* to see its devices:
   name, too. The name `@` stands for the network's domain itself.
   *Seed* is under *Advanced options*, where a seed can also be *Only a seed*: then
   it's neither a client nor a server.
-- All new devices can use the same invite. Add a device first, then send it the
-  invite. An invite for a certain seed or server, which can't reach the others yet,
-  needs the command [`autachi-vpn network invite --to`](custom-dns.md).
+- After adding a device, send its user the current *Network profile* (*Save profile* or
+  *Copy as text*). All new devices can use the same one. A profile for a certain seed or
+  server, which can't reach the others yet, needs the command
+  [`autachi-vpn network profile --to`](custom-dns.md).
 - *Who can join* and *Relays* need the root key.
 - *Other DNS records* are the ones that don't belong to a device, e.g. `CNAME`,
   `MX` and `TXT`. Their names are entered without the network's domain; an empty
@@ -79,7 +80,7 @@ Click a network under *Networks* to see its devices:
   to copy many entries at once.
 
 Without the network's signing key on this device, the page only shows the servers,
-the invite and the keys.
+the network profile and the keys.
 
 ## Settings
 
@@ -109,7 +110,7 @@ for another device.
 Two networks can have the same name but different root keys, e.g. when someone
 created the network twice. The app then says that the stored key belongs to
 another network. Either delete it and add the key file of the network you joined, or
-leave that network and create it again; then all members need a new invite.
+leave that network and create it again; then all members need a new network profile.
 
 ## Packages
 

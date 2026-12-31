@@ -53,19 +53,19 @@ object AndroidVpnController : VpnController {
         return VpnRunnerHolder.get(context).listNetworks()
     }
 
-    override suspend fun inspectInvite(invite: String): InviteInfo {
+    override suspend fun inspectProfile(profile: String): NetworkProfileInfo {
         val context = appContext ?: throw VpnNetworkException("app context unavailable")
-        return VpnRunnerHolder.get(context).inspectInvite(invite)
+        return VpnRunnerHolder.get(context).inspectProfile(profile)
     }
 
-    override suspend fun importInvite(invite: String): NetworkInfo {
+    override suspend fun importProfile(profile: String): NetworkInfo {
         val context = appContext ?: throw VpnNetworkException("app context unavailable")
-        return VpnRunnerHolder.get(context).importInvite(invite)
+        return VpnRunnerHolder.get(context).importProfile(profile)
     }
 
-    override suspend fun exportInvite(root: String): String {
+    override suspend fun exportProfile(root: String): String {
         val context = appContext ?: throw VpnNetworkException("app context unavailable")
-        return VpnRunnerHolder.get(context).exportInvite(root)
+        return VpnRunnerHolder.get(context).exportProfile(root)
     }
 
     override suspend fun refreshNetwork(root: String): NetworkRefreshResult {

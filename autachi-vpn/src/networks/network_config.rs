@@ -179,7 +179,7 @@ impl NetworkConfig {
 mod tests {
     use super::*;
     use crate::networks::grant::{JwsHeader, sign_jws};
-    use crate::networks::{Invite, PublicJwk, RootGrant, Zone, grant_key};
+    use crate::networks::{NetworkProfile, PublicJwk, RootGrant, Zone, grant_key};
     use iroh::SecretKey;
     use serde_json::json;
     use std::time::SystemTime;
@@ -335,14 +335,14 @@ dns_records:
         });
         let servers = keys.sign_json(servers, &keys.signing_key);
         let devices = keys.sign_json(devices, &keys.signing_key);
-        let invite = Invite::from_parts(&servers, Some(&devices)).unwrap();
+        let profile = NetworkProfile::from_parts(&servers, Some(&devices)).unwrap();
         // Older peers and the state file get it unchanged.
         assert_eq!(
-            (&invite.servers.jws, &invite.devices.as_ref().unwrap().jws),
+            (&profile.servers.jws, &profile.devices.as_ref().unwrap().jws),
             (&servers, &devices)
         );
 
-        let state = state(invite.servers, invite.devices);
+        let state = state(profile.servers, profile.devices);
         let mut expected = config.clone();
         // It had no description.
         expected.devices[4].description = "web.example.vpn".into();

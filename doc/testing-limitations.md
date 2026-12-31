@@ -9,7 +9,7 @@ The following works with one node:
 - Trusted root import, servers snapshot loading and DNS answers for names in
   trusted roots.
 - Firewall parsing and loopback proxy binding.
-- `autachi-vpn network list` / `show`, invite generation and `network export`.
+- `autachi-vpn network list` / `show`, `profile` and `network export`.
 
 ```bash
 sudo autachi-vpn serve
@@ -40,7 +40,7 @@ dial the node itself. To test local services, use loopback or a second node.
 ## Two-node testing
 
 1. Create a root and signing grant, publish a devices/servers snapshot, and
-   import the full invite on both nodes (or import a client invite on a
+   import the full network profile on both nodes (or import a client profile on a
    client).
 2. Start the service on both machines.
 3. List each node under `servers`, or use the derived
@@ -82,7 +82,7 @@ containers, not on macOS or Windows)
 - `cargo test -p autachi-vpn --test integration` — registry, TUN packet path and key
   persistence.
 - `cargo test --workspace` — includes mobile FFI tests (config validation,
-  invite import/export).
+  network profile import/export).
 
 DNS problems (NXDOMAIN, SERVFAIL, names that do not resolve) are covered in
 [DNS troubleshooting](dns-setup.md#troubleshooting).

@@ -1,19 +1,19 @@
-//! Network invites: a servers snapshot (the client invite) plus, in an
-//! invite for a seed or server, the devices snapshot.
+//! Network profiles: a servers snapshot (the client profile) plus, in a
+//! profile for a seed or server, the devices snapshot.
 
 use super::{DevicesJws, RootGrant, ServersJws};
 use anyhow::{Context, Result, bail};
 
-/// A verified invite.
+/// A verified network profile.
 #[derive(Debug, Clone)]
-pub struct Invite {
+pub struct NetworkProfile {
     pub servers: ServersJws,
     pub devices: Option<DevicesJws>,
 }
 
-impl Invite {
-    /// Splits invite text into its servers line and optional devices line, or
-    /// `None` when the text is not shaped like an invite (one or two JWS
+impl NetworkProfile {
+    /// Splits a profile's text into its servers line and optional devices line, or
+    /// `None` when the text is not shaped like a network profile (one or two JWS
     /// lines).
     pub fn split(text: &str) -> Option<(&str, Option<&str>)> {
         let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
@@ -24,10 +24,10 @@ impl Invite {
             .then_some((servers, devices))
     }
 
-    /// Parses invite text (see [`Self::split`]).
+    /// Parses a profile's text (see [`Self::split`]).
     pub fn parse(text: &str) -> Result<Self> {
         let (servers, devices) = Self::split(text)
-            .context("invite must contain a servers JWS and optionally a devices JWS")?;
+            .context("network profile must contain a servers JWS and optionally a devices JWS")?;
         Self::from_parts(servers, devices)
     }
 
@@ -53,8 +53,8 @@ impl Invite {
         &self.servers.signing.root
     }
 
-    /// Whether this is a client invite, i.e. without the devices list.
-    pub fn is_client_invite(&self) -> bool {
+    /// Whether this is a client profile, i.e. without the devices list.
+    pub fn is_client_profile(&self) -> bool {
         self.devices.is_none()
     }
 }
@@ -74,7 +74,7 @@ mod tests {
             ("", None),
         ];
         for (text, expected) in tests {
-            assert_eq!(Invite::split(text), expected, "splitting {text:?}");
+            assert_eq!(NetworkProfile::split(text), expected, "splitting {text:?}");
         }
     }
 }

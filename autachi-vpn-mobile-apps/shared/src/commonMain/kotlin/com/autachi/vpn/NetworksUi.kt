@@ -29,11 +29,9 @@ import com.autachi.vpn.resources.Res
 import com.autachi.vpn.resources.cancel
 import com.autachi.vpn.resources.cant_read_file
 import com.autachi.vpn.resources.choose_file
-import com.autachi.vpn.resources.choose_invite
+import com.autachi.vpn.resources.choose_profile
 import com.autachi.vpn.resources.clipboard_empty
 import com.autachi.vpn.resources.copy_my_endpoint_id
-import com.autachi.vpn.resources.invite
-import com.autachi.vpn.resources.invite_guest_hint
 import com.autachi.vpn.resources.join
 import com.autachi.vpn.resources.join_hint
 import com.autachi.vpn.resources.join_network
@@ -44,17 +42,19 @@ import com.autachi.vpn.resources.leave_and_delete
 import com.autachi.vpn.resources.leave_network
 import com.autachi.vpn.resources.leave_text
 import com.autachi.vpn.resources.leave_title
+import com.autachi.vpn.resources.network_profile
 import com.autachi.vpn.resources.no_networks
 import com.autachi.vpn.resources.open_network
 import com.autachi.vpn.resources.open_to_everyone
 import com.autachi.vpn.resources.paste
+import com.autachi.vpn.resources.profile_guest_hint
 import com.autachi.vpn.resources.refresh
 import com.autachi.vpn.resources.root_id
 import com.autachi.vpn.resources.root_key_expired
 import com.autachi.vpn.resources.server_without_ports
 import com.autachi.vpn.resources.servers
 import com.autachi.vpn.resources.servers_hint
-import com.autachi.vpn.resources.share_invite
+import com.autachi.vpn.resources.share_profile
 import com.autachi.vpn.resources.signing_key_valid_until
 import org.jetbrains.compose.resources.stringResource
 
@@ -119,7 +119,7 @@ private fun ExpiredWarning(network: NetworkInfo) {
 internal fun NetworkPage(viewModel: VpnViewModel, network: NetworkInfo, onLeave: () -> Unit) {
     val busyNetworks by viewModel.busyNetworks.collectAsStateWithLifecycle()
     val busy = network.root in busyNetworks
-    val shareInvite = rememberInviteSharer()
+    val shareProfile = rememberProfileSharer()
     var showLeaveDialog by remember { mutableStateOf(false) }
 
     ExpiredWarning(network)
@@ -130,11 +130,11 @@ internal fun NetworkPage(viewModel: VpnViewModel, network: NetworkInfo, onLeave:
             Text(server)
         }
     }
-    Section(stringResource(Res.string.invite)) {
-        val hint = if (network.open) Res.string.open_network else Res.string.invite_guest_hint
+    Section(stringResource(Res.string.network_profile)) {
+        val hint = if (network.open) Res.string.open_network else Res.string.profile_guest_hint
         Hint(stringResource(hint))
-        OutlinedButton(onClick = { viewModel.shareInvite(network, shareInvite) }) {
-            Text(stringResource(Res.string.share_invite))
+        OutlinedButton(onClick = { viewModel.shareProfile(network, shareProfile) }) {
+            Text(stringResource(Res.string.share_profile))
         }
     }
     AdvancedOptions {
@@ -175,9 +175,9 @@ private fun JoinDialog(viewModel: VpnViewModel, isOpen: Boolean, onClose: () -> 
     val clipboardEmpty = stringResource(Res.string.clipboard_empty)
     val cantReadFile = stringResource(Res.string.cant_read_file)
     // The picker is still open after the dialog is closed.
-    val pickInviteFile = rememberInviteFilePicker(
+    val pickProfileFile = rememberProfileFilePicker(
         onError = { errorDisplay.showError("$cantReadFile: ${ErrorManager.mapError(it)}") },
-        onPicked = { viewModel.reviewInvite(it) },
+        onPicked = { viewModel.reviewProfile(it) },
     )
     if (!isOpen) return
     AlertDialog(
@@ -185,16 +185,21 @@ private fun JoinDialog(viewModel: VpnViewModel, isOpen: Boolean, onClose: () -> 
         title = { Text(stringResource(Res.string.join_network)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(Res.string.choose_invite))
+                Text(stringResource(Res.string.join_hint))
+                OutlinedButton(onClick = { clipboard.write(viewModel.nodeId) }) {
+                    Text(stringResource(Res.string.copy_my_endpoint_id))
+                }
+                HorizontalDivider()
+                Text(stringResource(Res.string.choose_profile))
                 ButtonRow {
                     OutlinedButton(
                         onClick = {
                             onClose()
-                            val invite = clipboard.read()
-                            if (invite.isNullOrBlank()) {
+                            val profile = clipboard.read()
+                            if (profile.isNullOrBlank()) {
                                 errorDisplay.showError(clipboardEmpty)
                             } else {
-                                viewModel.reviewInvite(invite)
+                                viewModel.reviewProfile(profile)
                             }
                         },
                     ) {
@@ -203,16 +208,11 @@ private fun JoinDialog(viewModel: VpnViewModel, isOpen: Boolean, onClose: () -> 
                     OutlinedButton(
                         onClick = {
                             onClose()
-                            pickInviteFile()
+                            pickProfileFile()
                         },
                     ) {
                         Text(stringResource(Res.string.choose_file))
                     }
-                }
-                HorizontalDivider()
-                Text(stringResource(Res.string.join_hint))
-                OutlinedButton(onClick = { clipboard.write(viewModel.nodeId) }) {
-                    Text(stringResource(Res.string.copy_my_endpoint_id))
                 }
             }
         },
@@ -224,19 +224,19 @@ private fun JoinDialog(viewModel: VpnViewModel, isOpen: Boolean, onClose: () -> 
 
 /** Asks before joining a network that this device doesn't trust yet. */
 @Composable
-internal fun InviteDialog(viewModel: VpnViewModel) {
-    val inviteToConfirm by viewModel.inviteToConfirm.collectAsStateWithLifecycle()
-    val openedInvite by IncomingInvites.pending.collectAsStateWithLifecycle()
-    LaunchedEffect(openedInvite) {
-        IncomingInvites.take()?.let { viewModel.reviewInvite(it) }
+internal fun ProfileDialog(viewModel: VpnViewModel) {
+    val profileToConfirm by viewModel.profileToConfirm.collectAsStateWithLifecycle()
+    val openedProfile by IncomingProfiles.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(openedProfile) {
+        IncomingProfiles.take()?.let { viewModel.reviewProfile(it) }
     }
-    inviteToConfirm?.let { pending ->
+    profileToConfirm?.let { pending ->
         ConfirmDialog(
             title = stringResource(Res.string.join_title, pending.info.name),
             text = stringResource(Res.string.join_text, pending.info.domain),
             confirm = stringResource(Res.string.join),
-            onConfirm = viewModel::confirmInvite,
-            onDismiss = viewModel::dismissInvite,
+            onConfirm = viewModel::confirmProfile,
+            onDismiss = viewModel::dismissProfile,
         )
     }
 }

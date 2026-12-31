@@ -347,14 +347,14 @@ of using `autachi-vpn config load`, restart the service:
 - macOS: `sudo launchctl kickstart -k system/com.autachi.vpn`
 - Windows: `sc stop autachi-vpn && sc start autachi-vpn` (elevated prompt)
 
-### 6. Import an invite
+### 6. Import a network profile
 
-Any node of the network exports the client invite (the signed servers
+Any node of the network exports the client profile (the signed servers
 snapshot) with
-`autachi-vpn network invite <network> --out network.autachi-vpn`; the new node's
+`autachi-vpn network profile <network> --out network.autachi-vpn`; the new node's
 EndpointID must already be listed in the network. A seed or server can also get
-a full invite (servers and devices) with `--to <endpoint-id>`, see
-[Invites](doc/custom-dns.md#invites).
+a full network profile (servers and devices) with `--to <endpoint-id>`, see
+[Network profiles](doc/custom-dns.md#network-profiles).
 
 ```bash
 autachi-vpn network import ./server.autachi-vpn
@@ -366,11 +366,11 @@ flag and validity, and asks for confirmation. `-y` skips the prompt but still
 prints the warning.
 
 On a phone, tap the `.autachi-vpn` file, e.g. in an email or a WhatsApp or Signal
-chat, and open it with Autachi VPN; on Android, sharing the file or the invite's
+chat, and open it with Autachi VPN; on Android, sharing the file or the profile's
 text to Autachi VPN works too. **Join network** in the **Networks** section takes it
 from the clipboard or a file. The app shows the network's name and DNS domain
 and asks before it trusts a new network. Tap a joined network to see its servers,
-share its invite or leave it. The overview shows the phone's own EndpointID with a
+share its network profile or leave it. The overview shows the phone's own EndpointID with a
 **Copy** button for adding it to the network.
 
 A seed or server can also export and re-sign editable state; see
@@ -418,7 +418,7 @@ trusted-network list as `autachi-vpn network list`.
 - [Networking details](doc/networking.md) — overlay addressing, firewall,
   router role (subnet routing), loopback proxy and connection management.
 - [Root-signed networks](doc/custom-dns.md) — trust chain, network names,
-  `network.yaml`, the `autachi-vpn network` commands and invites.
+  `network.yaml`, the `autachi-vpn network` commands and network profiles.
 - [Network sync](doc/sync.md) — how servers and devices snapshots reach every
   node.
 - [DNS setup and troubleshooting](doc/dns-setup.md) — split DNS per platform,

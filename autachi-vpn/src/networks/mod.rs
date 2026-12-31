@@ -15,8 +15,8 @@ mod devices_snapshot;
 mod dns_answer;
 mod grant;
 pub(crate) mod grant_key;
-mod invite;
 mod network_config;
+mod network_profile;
 mod relays;
 mod root_key;
 mod servers;
@@ -34,8 +34,8 @@ pub use grant::{
     normalize_network_name, normalize_root_domain, parse_time, validate_dns_name,
 };
 pub use grant_key::{GrantPublicKey, GrantSecretKey};
-pub use invite::Invite;
 pub use network_config::NetworkConfig;
+pub use network_profile::NetworkProfile;
 pub use relays::{NetworkHiddenRelay, NetworkRelay, NetworkRelaySet, NetworkRelays};
 pub use root_key::{EncryptedRootKey, StoredRootKey};
 pub use servers::{DnsRecord, Lookup, RecordType, Server, ServersJws, ServersPayload};
@@ -448,26 +448,26 @@ impl Networks {
         replace: Option<Fingerprint>,
         local_id: Option<EndpointId>,
     ) -> Result<ZoneInfo> {
-        let invite = Invite::from_parts(servers_jws, devices_jws)?;
-        self.import_invite(invite, replace, local_id)
+        let profile = NetworkProfile::from_parts(servers_jws, devices_jws)?;
+        self.import_profile(profile, replace, local_id)
     }
 
-    /// Imports a verified invite. `replace` names a network this one
-    /// supersedes; `local_id` refuses full invites meant for another node.
-    pub fn import_invite(
+    /// Imports a verified network profile. `replace` names a network this one
+    /// supersedes; `local_id` refuses full network profiles meant for another node.
+    pub fn import_profile(
         self: &Arc<Self>,
-        invite: Invite,
+        profile: NetworkProfile,
         replace: Option<Fingerprint>,
         local_id: Option<EndpointId>,
     ) -> Result<ZoneInfo> {
         let _store_guard = self.store_lock.lock().expect("store lock poisoned");
-        let Invite { servers, devices } = invite;
+        let NetworkProfile { servers, devices } = profile;
         let root = servers.signing.root.clone();
         if devices.is_some()
             && let Some(local_id) = local_id
             && !servers.is_sync_capable(local_id)
         {
-            bail!("full invite is for a seed or server; use a client invite");
+            bail!("full network profile is for a seed or server; use a client profile");
         }
         let now = SystemTime::now();
         let zone = match self.zone(root.kid) {
@@ -502,12 +502,12 @@ impl Networks {
         NetworkConfig::from_zone_state(&zone.snapshot())?.to_yaml()
     }
 
-    /// Exports an invite. Without `target` it is the client invite: one line
+    /// Exports a network profile. Without `target` it is the client profile: one line
     /// with the signed servers snapshot, which carries everything needed to
-    /// join. Any node can export it. With `target` it is the invite for that
-    /// peer: seeds and servers get a full invite, which adds the devices
+    /// join. Any node can export it. With `target` it is the network profile for that
+    /// peer: seeds and servers get a full network profile, which adds the devices
     /// snapshot as a second line, e.g. to bring an offline server up to date.
-    pub fn export_invite(
+    pub fn export_profile(
         &self,
         fingerprint: Fingerprint,
         target: Option<EndpointId>,
@@ -518,7 +518,7 @@ impl Networks {
             return Ok(format!("{}\n", state.servers.jws));
         };
         if !state.is_full_state() {
-            bail!("invite export requires a full-state seed/server");
+            bail!("network profile export requires a full-state seed/server");
         }
         if !state.is_open() && !state.is_seed(target) && !state.member_ids().contains(&target) {
             bail!("target {target} is neither a member nor a seed");
@@ -1467,16 +1467,16 @@ dns_records:
         assert_eq!(info.member_count, 2);
         assert_eq!(info.devices_version, Some(format_time(now).unwrap()));
 
-        let invites = [
+        let profiles = [
             (Some(seed), 2),
             (Some(member), 2),
             (Some(other), 1),
             (None, 1),
         ];
-        for (target, lines) in invites {
-            let invite = custom.export_invite(root.kid, target).unwrap();
-            assert_eq!(invite.lines().count(), lines, "invite for {target:?}");
-            assert!(invite.ends_with('\n'));
+        for (target, lines) in profiles {
+            let profile = custom.export_profile(root.kid, target).unwrap();
+            assert_eq!(profile.lines().count(), lines, "profile for {target:?}");
+            assert!(profile.ends_with('\n'));
         }
     }
 
@@ -1516,7 +1516,7 @@ dns_records:
             .unwrap();
         assert_eq!(info.member_count, 1);
         assert!(custom.is_authorized_peer(server));
-        let invite = custom.export_invite(root.kid, Some(server)).unwrap();
-        assert_eq!(invite.lines().count(), 2, "a server gets a full invite");
+        let profile = custom.export_profile(root.kid, Some(server)).unwrap();
+        assert_eq!(profile.lines().count(), 2, "a server gets a full profile");
     }
 }

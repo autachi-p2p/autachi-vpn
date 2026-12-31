@@ -7,7 +7,7 @@ import androidx.compose.runtime.Composable
  * selected file's UTF-8 text.  Cancelling the picker is not an error.
  */
 @Composable
-public expect fun rememberInviteFilePicker(
+public expect fun rememberProfileFilePicker(
     onError: (Throwable) -> Unit,
     onPicked: (String) -> Unit,
 ): () -> Unit

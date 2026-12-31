@@ -31,7 +31,7 @@
         <category android:name="android.intent.category.DEFAULT" />
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
-      <!-- Invite files (`.autachi-vpn`) opened from a file manager or browser
+      <!-- Network profiles (`.autachi-vpn`) opened from a file manager or browser
            download, where the name is part of the URI. -->
       <intent-filter>
         <action android:name="android.intent.action.VIEW" />
@@ -50,14 +50,14 @@
            attachments through content URIs without the file name, typed by
            extension; Android doesn't know `.autachi-vpn`, so they arrive as
            generic binary data. The app checks the content and rejects
-           anything that isn't an invite. -->
+           anything that isn't a network profile. -->
       <intent-filter>
         <action android:name="android.intent.action.VIEW" />
         <category android:name="android.intent.category.DEFAULT" />
         <data android:scheme="content" />
         <data android:mimeType="application/octet-stream" />
       </intent-filter>
-      <!-- "Share" an invite file or the invite text from a chat to Autachi VPN. -->
+      <!-- "Share" a network profile file or its text from a chat to Autachi VPN. -->
       <intent-filter>
         <action android:name="android.intent.action.SEND" />
         <category android:name="android.intent.category.DEFAULT" />
@@ -79,7 +79,7 @@
       </intent-filter>
     </service>
 
-    <!-- Lets other apps read the invites that the user shares with them. -->
+    <!-- Lets other apps read the network profiles that the user shares with them. -->
     <provider
       android:name="androidx.core.content.FileProvider"
       android:authorities="${applicationId}.files"

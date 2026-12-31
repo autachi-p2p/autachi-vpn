@@ -63,20 +63,20 @@ class MainActivity : AppCompatActivity() {
             MainUi()
         }
         if (savedInstanceState == null) {
-            handleInvite(intent)
+            handleProfile(intent)
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleInvite(intent)
+        handleProfile(intent)
     }
 
     /**
-     * Hands an opened or shared invite (a `.autachi-vpn` file or its text) to the
+     * Hands an opened or shared network profile (a `.autachi-vpn` file or its text) to the
      * UI, which asks before importing it.
      */
-    private fun handleInvite(intent: Intent) {
+    private fun handleProfile(intent: Intent) {
         val text = intent.getStringExtra(Intent.EXTRA_TEXT)
         val uri = when (intent.action) {
             Intent.ACTION_VIEW -> intent.data
@@ -84,15 +84,15 @@ class MainActivity : AppCompatActivity() {
             else -> null
         }
         when {
-            uri != null -> thread(name = "read-invite") {
+            uri != null -> thread(name = "read-profile") {
                 try {
-                    IncomingInvites.open(readInvite(uri))
+                    IncomingProfiles.open(readProfile(uri))
                 } catch (e: Exception) {
                     val cantRead = runBlocking { getString(Res.string.cant_read_file) }
                     AndroidVpnController.reportError("$cantRead: ${e.message}")
                 }
             }
-            intent.action == Intent.ACTION_SEND && !text.isNullOrBlank() -> IncomingInvites.open(text)
+            intent.action == Intent.ACTION_SEND && !text.isNullOrBlank() -> IncomingProfiles.open(text)
         }
     }
 
@@ -104,12 +104,12 @@ class MainActivity : AppCompatActivity() {
             getParcelableExtra(Intent.EXTRA_STREAM)
         }
 
-    /** Reads the invite, refusing files far larger than any invite. */
-    private fun readInvite(uri: Uri): String {
+    /** Reads the network profile, refusing files far larger than any profile. */
+    private fun readProfile(uri: Uri): String {
         val bytes = contentResolver.openInputStream(uri)?.use { input ->
-            input.readNBytesCompat(MAX_INVITE_BYTES + 1)
+            input.readNBytesCompat(MAX_PROFILE_BYTES + 1)
         } ?: error("no access")
-        if (bytes.size > MAX_INVITE_BYTES) error("too large for an invite")
+        if (bytes.size > MAX_PROFILE_BYTES) error("too large for a network profile")
         return bytes.decodeToString()
     }
 
@@ -143,5 +143,5 @@ class MainActivity : AppCompatActivity() {
     }
 }
 
-/** A full invite with many members and relays stays well below this. */
-private const val MAX_INVITE_BYTES = 1024 * 1024
+/** A full network profile with many members and relays stays well below this. */
+private const val MAX_PROFILE_BYTES = 1024 * 1024

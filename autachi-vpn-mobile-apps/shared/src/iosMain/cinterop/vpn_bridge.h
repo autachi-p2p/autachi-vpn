@@ -16,16 +16,16 @@ const char *vpn_bridge_node_id(const char *config_dir);
 // All joined networks as JSON, or an error envelope.
 const char *vpn_bridge_dns_list(const char *config_dir);
 
-// Imports a one- or two-line invite and returns the network as JSON, or an
+// Imports a one- or two-line network profile and returns the network as JSON, or an
 // error envelope.
 const char *vpn_bridge_dns_import(const char *config_dir, const char *bundle);
 
-// Verifies an invite without importing it and returns what it would join as
+// Verifies a network profile without importing it and returns what it would join as
 // JSON, or an error envelope.
-const char *vpn_bridge_dns_inspect_invite(const char *config_dir, const char *bundle);
+const char *vpn_bridge_dns_inspect_profile(const char *config_dir, const char *bundle);
 
-// The invite for all new devices of a network as JSON, or an error envelope.
-const char *vpn_bridge_dns_export_invite(const char *config_dir, const char *root);
+// The network profile for all new devices of a network as JSON, or an error envelope.
+const char *vpn_bridge_dns_export_profile(const char *config_dir, const char *root);
 
 // Removes a joined network by root fingerprint and returns a JSON result, or
 // an error envelope.

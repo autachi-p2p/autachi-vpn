@@ -50,7 +50,7 @@ draft-ietf-jose-pq-composite-sigs (Composite ML-DSA of RFC 10073,
   `{"alg":…,"kty":"AKP","pub":…}`.
 - Because every snapshot embeds its signing grant and the root grant, the
   keys and signatures add up: a root grant is about 11 KB, a signing grant
-  about 27 KB and each snapshot about 42 KB, so a two-line invite is about
+  about 27 KB and each snapshot about 42 KB, so a two-line network profile is about
   85 KB.
 
 ## Network names and DNS domains
@@ -243,7 +243,7 @@ Without a password, the file has the private key in plain text (`"format": 1`).
 With one (`"format": 2`), the private key is encrypted with XChaCha20-Poly1305 and
 a key that Argon2id derives from the password (256 MiB of memory, 3 iterations).
 The parameters are in the file. The root grant stays readable; it's public anyway,
-because every invite contains it.
+because every network profile contains it.
 
 ### Deleting keys
 
@@ -334,58 +334,58 @@ The devices are sorted by description, so related entries stay together. Edit th
 autachi-vpn network import ./network.yaml --signing mymesh.signing
 ```
 
-### Invites
+### Network profiles
 
-Invites are the only way to join a network. The usual invite is the
-client invite: the signed servers snapshot, which carries everything a new node needs
+Network profiles are the only way to join a network. The usual one is the
+client profile: the signed servers snapshot, which carries everything a new node needs
 (domain, seeds and servers to sync from). Any node that trusts the network can
 export it:
 
 ```bash
-autachi-vpn network invite <root-key-id-or-network-name> --out network.autachi-vpn
+autachi-vpn network profile <root-key-id-or-network-name> --out network.autachi-vpn
 ```
 
 The new node's EndpointID must already be listed as a client or server (or the
 network must be open); it then syncs the rest from the seeds and servers.
 
 When the target is offline from the seeds or needs a full state re-sync, a
-node with full state can export an invite for one target endpoint instead:
+node with full state can export a network profile for one target endpoint instead:
 
 ```bash
-autachi-vpn network invite <root-key-id-or-network-name> --to <endpoint-id> --out server.autachi-vpn
+autachi-vpn network profile <root-key-id-or-network-name> --to <endpoint-id> --out server.autachi-vpn
 ```
 
-- A seed or server gets a full two-line invite: servers JWS, then
+- A seed or server gets a full two-line profile: servers JWS, then
   devices JWS.
-- A client gets the one-line client invite.
+- A client gets the one-line client profile.
 - A target that is neither a member nor a seed is rejected.
 - Export always writes a trailing newline. Import accepts an optional final
   newline and rejects more than two non-empty lines.
 
-Import a client or full invite:
+Import a client or full profile:
 
 ```bash
 autachi-vpn network import client.autachi-vpn
 autachi-vpn network import server.autachi-vpn
 ```
 
-Instead of a file, the invite can be passed directly or through stdin, e.g.
+Instead of a file, the profile can be passed directly or through stdin, e.g.
 when it was sent as text:
 
 ```bash
 autachi-vpn network import 'eyJhbGciOi...'
-ssh seed 'autachi-vpn network invite mymesh.vpn' | autachi-vpn network import -
+ssh seed 'autachi-vpn network profile mymesh.vpn' | autachi-vpn network import -
 ```
 
-An argument that starts with `eyJ` is the invite itself, `-` reads the invite
+An argument that starts with `eyJ` is the profile itself, `-` reads the profile
 (or a network YAML) from stdin, and anything else is a file. A one-line
-invite works directly; a two-line full invite needs quoting with its line
+profile works directly; a two-line full profile needs quoting with its line
 break, so a file or stdin is easier there.
 
 The first trust of a new root prints the full-takeover warning and prompts.
 `-y` / `--yes` skips the prompt but still prints the warning. With the input
 on stdin, the prompt reads the answer from the terminal; without one (e.g.
-in a script), pass `--yes`. A full invite is
+in a script), pass `--yes`. A full profile is
 rejected for ordinary clients even if the file leaks. A full network name can
 belong to only one trusted root; importing a second root with the same name is
 rejected. Different names may share a DNS domain.

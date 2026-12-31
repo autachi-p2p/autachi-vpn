@@ -3,7 +3,7 @@
 //! Format 1 ([`RootKeyFile`]) has the private key in plain text. Format 2
 //! ([`EncryptedRootKey`]) encrypts it with a password. The root grant is
 //! readable in both, so everyone can see which network a file is for; it's
-//! public, because every invite contains it.
+//! public, because every network profile contains it.
 
 use super::grant::{b64_decode, b64_encode};
 use super::grant_key::fill_random;

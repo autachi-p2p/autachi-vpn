@@ -145,7 +145,7 @@ public fun MainUi() {
                         }
                     }
                 }
-                InviteDialog(viewModel)
+                ProfileDialog(viewModel)
                 PeerLanImportDialog()
             }
         }

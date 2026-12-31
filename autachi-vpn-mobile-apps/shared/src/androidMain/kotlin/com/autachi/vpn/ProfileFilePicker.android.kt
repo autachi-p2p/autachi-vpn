@@ -10,7 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-public actual fun rememberInviteFilePicker(
+public actual fun rememberProfileFilePicker(
     onError: (Throwable) -> Unit,
     onPicked: (String) -> Unit,
 ): () -> Unit {

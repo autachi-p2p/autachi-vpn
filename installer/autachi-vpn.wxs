@@ -43,14 +43,14 @@
             <File Id="DesktopExe" Name="autachi-vpn-desktop.exe" Source="autachi-vpn-desktop.exe"
                   KeyPath="yes" />
             <File Id="Icon" Name="autachi-vpn.ico" Source="autachi-vpn.ico" />
-            <!-- Opens invites. -->
+            <!-- Opens network profiles. -->
             <RegistryValue Root="HKLM" Key="Software\Classes\.autachi-vpn" Type="string"
-                           Value="Autachi.VPN.Invite" />
-            <RegistryValue Root="HKLM" Key="Software\Classes\Autachi.VPN.Invite" Type="string"
-                           Value="Autachi VPN Invite" />
-            <RegistryValue Root="HKLM" Key="Software\Classes\Autachi.VPN.Invite\DefaultIcon"
+                           Value="Autachi.VPN.NetworkProfile" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\Autachi.VPN.NetworkProfile" Type="string"
+                           Value="Autachi VPN Network Profile" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\Autachi.VPN.NetworkProfile\DefaultIcon"
                            Type="string" Value="[INSTALLDIR]autachi-vpn.ico" />
-            <RegistryValue Root="HKLM" Key="Software\Classes\Autachi.VPN.Invite\shell\open\command"
+            <RegistryValue Root="HKLM" Key="Software\Classes\Autachi.VPN.NetworkProfile\shell\open\command"
                            Type="string"
                            Value="&quot;[INSTALLDIR]autachi-vpn-desktop.exe&quot; &quot;%1&quot;" />
           </Component>

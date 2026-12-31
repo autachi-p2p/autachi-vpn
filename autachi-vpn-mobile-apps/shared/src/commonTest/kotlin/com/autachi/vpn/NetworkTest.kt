@@ -43,8 +43,8 @@ class NetworkTest {
     @Test
     fun errorEnvelopeThrowsItsMessage() {
         val error = assertFailsWith<VpnNetworkException> {
-            parseNetworkResponse("""{"ok":false,"error":"invalid invite"}""").networkList()
+            parseNetworkResponse("""{"ok":false,"error":"invalid profile"}""").networkList()
         }
-        assertEquals("invalid invite", error.message)
+        assertEquals("invalid profile", error.message)
     }
 }

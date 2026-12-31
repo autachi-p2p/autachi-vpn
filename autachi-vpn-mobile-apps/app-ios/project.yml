@@ -46,19 +46,19 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         CADisableMinimumFrameDurationOnPhone: true
-        # Invites are `.autachi-vpn` files: tapping one in Mail, Files, WhatsApp,
+        # Network profiles are `.autachi-vpn` files: tapping one in Mail, Files, WhatsApp,
         # Signal, ... opens the app (see VpnApp.swift).
         UTExportedTypeDeclarations:
-          - UTTypeIdentifier: com.autachi.vpn.invite
-            UTTypeDescription: Autachi VPN Invite
+          - UTTypeIdentifier: com.autachi.vpn.network-profile
+            UTTypeDescription: Autachi VPN Network Profile
             UTTypeConformsTo: [public.data]
             UTTypeTagSpecification:
               public.filename-extension: [autachi-vpn]
         CFBundleDocumentTypes:
-          - CFBundleTypeName: Autachi VPN Invite
+          - CFBundleTypeName: Autachi VPN Network Profile
             CFBundleTypeRole: Viewer
             LSHandlerRank: Owner
-            LSItemContentTypes: [com.autachi.vpn.invite]
+            LSItemContentTypes: [com.autachi.vpn.network-profile]
           # Signal appends `.bin` to the file name, which iOS takes for a
           # MacBinary archive. The app checks the content.
           - CFBundleTypeName: Binary File

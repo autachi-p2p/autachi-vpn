@@ -128,7 +128,7 @@ phone, because that can use the key like the app does.
 - Files of older versions are encrypted at the first start. The flash memory can
   still contain remains of the plain files.
 - Not encrypted: whether the VPN should run after a reboot (Android) and
-  whether the data of PeerLAN was imported (iOS). An invite that you share is a
+  whether the data of PeerLAN was imported (iOS). A network profile that you share is a
   plain file in the app's cache (Android) or temporary folder (iOS), but it
   contains no secret keys.
 
@@ -166,7 +166,7 @@ described in [Root-signed networks](custom-dns.md). Security-relevant rules:
   its cached devices snapshot.
 - Root and signing keys are stored in daemon state by default; `--offline` /
   `--out` keep the root outside state. Private keys are never included in
-  invites. Over IPC, only root and the operator can export them.
+  network profiles. Over IPC, only root and the operator can export them.
 - A root key can be [encrypted with a password](custom-dns.md#root-key-password).
   A copied file, disk or backup is then useless without guessing the password,
   so choose a strong one. It doesn't help against malware on the device where you
@@ -325,7 +325,7 @@ Keep Autachi VPN updated and watch iroh's security advisories.
 
 - Protect and back up `state/secret.key` and network root keys; use full-disk
   encryption.
-- Exchange EndpointIDs and invites over a channel you trust.
+- Exchange EndpointIDs and network profiles over a channel you trust.
 - Expose only the ports each network needs; prefer `/localhost_v4` and
   `/localhost_v6` to binding services to all interfaces.
 - Keep the root key offline for networks where a stolen signing key must be

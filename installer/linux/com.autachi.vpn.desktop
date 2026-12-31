@@ -45,4 +45,4 @@ Comment[zh_TW]=管理 Autachi 點對點 VPN
 Exec=autachi-vpn-desktop %f
 Icon=com.autachi.vpn
 Categories=Network;
-MimeType=application/vnd.autachi.vpn-invite;
+MimeType=application/vnd.autachi.vpn-network-profile;

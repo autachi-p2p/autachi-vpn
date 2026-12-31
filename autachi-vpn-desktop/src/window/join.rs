@@ -1,21 +1,21 @@
-//! Joining a network with an invite: a file, pasted text or a dropped file.
+//! Joining a network with a network profile: a file, pasted text or a dropped file.
 
 use super::{App, Question, Screen, theme};
 use crate::texts;
 use anyhow::{Context, Result, ensure};
 use autachi_vpn::control::{ControlRequest, request_ok};
-use autachi_vpn::networks::Invite;
+use autachi_vpn::networks::NetworkProfile;
 use eframe::egui::{self, Event, ViewportCommand};
 use std::path::Path;
 
-/// Larger files can't be invites.
+/// Larger files can't be network profiles.
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 impl App {
-    /// Opens an invite file from outside of the window.
+    /// Opens a network profile from outside of the window.
     pub(super) fn open_file(&mut self, path: &Path) {
-        match read_invite(path) {
-            Ok(text) => self.review_invite(&text),
+        match read_profile(path) {
+            Ok(text) => self.review_profile(&text),
             Err(e) => self.show_error(format!("{e:#}")),
         }
     }
@@ -27,7 +27,16 @@ impl App {
         let mut choose_file = false;
         let mut cancelled = false;
         let modal = theme::dialog(ctx, texts::join_network(), |ui| {
-            ui.label(texts::choose_invite());
+            if let Some(id) = self.service.endpoint_id() {
+                ui.label(texts::join_hint());
+                if ui.button(texts::copy_my_endpoint_id()).clicked() {
+                    ctx.copy_text(id);
+                }
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(8.0);
+            }
+            ui.label(texts::choose_profile());
             ui.horizontal_wrapped(|ui| {
                 choose_file = theme::primary_button(ui, texts::choose_file());
                 if ui.button(texts::paste()).clicked() {
@@ -35,13 +44,6 @@ impl App {
                     ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
                 }
             });
-            ui.add_space(8.0);
-            theme::hint(ui, texts::join_hint());
-            if let Some(id) = self.service.endpoint_id()
-                && ui.button(texts::copy_my_endpoint_id()).clicked()
-            {
-                ctx.copy_text(id);
-            }
             theme::dialog_buttons(ui, |ui| {
                 cancelled = theme::text_button(ui, texts::cancel());
             });
@@ -54,27 +56,27 @@ impl App {
         });
         self.is_joining = false;
         if let Some(text) = pasted {
-            self.review_invite(&text);
+            self.review_profile(&text);
         } else if choose_file {
-            let files =
-                rfd::AsyncFileDialog::new().add_filter(texts::invite_file_type(), &["autachi-vpn"]);
+            let files = rfd::AsyncFileDialog::new()
+                .add_filter(texts::profile_file_type(), &["autachi-vpn"]);
             self.choose_file(files.pick_file(), |app, path| app.open_file(&path));
         } else if !cancelled && !modal.should_close() {
             self.is_joining = true;
         }
     }
 
-    /// Imports an invite, after asking if its network is new: a network takes
+    /// Imports a network profile, after asking if its network is new: a network takes
     /// over a DNS domain.
-    fn review_invite(&mut self, text: &str) {
-        let invite = match parse_invite(text) {
-            Ok(invite) => invite,
+    fn review_profile(&mut self, text: &str) {
+        let profile = match parse_profile(text) {
+            Ok(profile) => profile,
             Err(e) => return self.show_error(format!("{e:#}")),
         };
-        let root = invite.root();
+        let root = profile.root();
         let id = root.kid.to_hex();
         if self.networks.iter().any(|zone| zone.root == id) {
-            return self.import(invite);
+            return self.import(profile);
         }
         self.question = Some(Question {
             title: texts::join_title(&root.scope.name),
@@ -84,16 +86,16 @@ impl App {
                 texts::root_id(id)
             ),
             button: texts::join(),
-            action: Box::new(|app| app.import(invite)),
+            action: Box::new(|app| app.import(profile)),
         });
     }
 
-    fn import(&mut self, invite: Invite) {
-        let name = invite.root().scope.name.clone();
+    fn import(&mut self, profile: NetworkProfile) {
+        let name = profile.root().scope.name.clone();
         let dir = self.config_dir.clone();
         let request = ControlRequest::ImportBundle {
-            servers: invite.servers.jws,
-            devices: invite.devices.map(|devices| devices.jws),
+            servers: profile.servers.jws,
+            devices: profile.devices.map(|devices| devices.jws),
             replace: None,
         };
         let task = async move { request_ok(&dir, request).await };
@@ -105,15 +107,19 @@ impl App {
     }
 }
 
-fn read_invite(path: &Path) -> Result<String> {
+fn read_profile(path: &Path) -> Result<String> {
     let failed = || texts::cant_read(path.display());
     let size = std::fs::metadata(path).with_context(failed)?.len();
-    ensure!(size <= MAX_FILE_BYTES, "{}", texts::not_an_invite());
+    ensure!(size <= MAX_FILE_BYTES, "{}", texts::not_a_profile());
     let bytes = std::fs::read(path).with_context(failed)?;
-    String::from_utf8(bytes).context(texts::not_an_invite())
+    String::from_utf8(bytes).context(texts::not_a_profile())
 }
 
-fn parse_invite(text: &str) -> Result<Invite> {
-    ensure!(Invite::split(text).is_some(), "{}", texts::not_an_invite());
-    Invite::parse(text)
+fn parse_profile(text: &str) -> Result<NetworkProfile> {
+    ensure!(
+        NetworkProfile::split(text).is_some(),
+        "{}",
+        texts::not_a_profile()
+    );
+    NetworkProfile::parse(text)
 }

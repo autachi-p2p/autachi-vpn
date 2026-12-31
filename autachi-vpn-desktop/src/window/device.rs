@@ -191,6 +191,10 @@ impl DeviceDialog {
         }
     }
 
+    pub fn is_new(&self) -> bool {
+        self.is_new
+    }
+
     pub fn show(
         &mut self,
         ctx: &Context,
@@ -264,6 +268,7 @@ impl DeviceDialog {
                 "",
                 texts::new_endpoint_id_hint(),
             );
+            ui.add_space(8.0);
         }
         let example = texts::client_example();
         let hint = texts::label_hint();
@@ -283,6 +288,11 @@ impl DeviceDialog {
             theme::hint(ui, texts::dns_name_hint());
         }
         theme::advanced(ui, input.seed != Seed::No, |ui| {
+            if !self.is_new {
+                ui.label(texts::endpoint_id());
+                theme::code(ui, &input.id);
+                ui.add_space(8.0);
+            }
             let help = [texts::seed_help(), texts::seed_help_safety()];
             theme::with_help(ui, &help, |ui| {
                 theme::subtitle(ui, texts::seed());

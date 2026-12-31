@@ -71,9 +71,9 @@
   <array>
     <dict>
       <key>UTTypeIdentifier</key>
-      <string>com.autachi.vpn.invite</string>
+      <string>com.autachi.vpn.network-profile</string>
       <key>UTTypeDescription</key>
-      <string>Autachi VPN Invite</string>
+      <string>Autachi VPN Network Profile</string>
       <key>UTTypeConformsTo</key>
       <array>
         <string>public.data</string>
@@ -91,14 +91,14 @@
   <array>
     <dict>
       <key>CFBundleTypeName</key>
-      <string>Autachi VPN Invite</string>
+      <string>Autachi VPN Network Profile</string>
       <key>CFBundleTypeRole</key>
       <string>Viewer</string>
       <key>LSHandlerRank</key>
       <string>Owner</string>
       <key>LSItemContentTypes</key>
       <array>
-        <string>com.autachi.vpn.invite</string>
+        <string>com.autachi.vpn.network-profile</string>
       </array>
     </dict>
   </array>

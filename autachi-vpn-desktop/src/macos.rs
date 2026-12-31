@@ -1,6 +1,7 @@
-//! Opening network profiles and the app itself from Finder. macOS doesn't pass
-//! them as arguments but sends Apple Events to the running app. An
-//! `NSApplicationDelegate` would be simpler, but winit only works with its own.
+//! The name in the app menu, and opening network profiles and the app itself
+//! from Finder. macOS doesn't pass them as arguments but sends Apple Events to
+//! the running app. An `NSApplicationDelegate` would be simpler, but winit only
+//! works with its own.
 
 use crate::instance::OpenWindow;
 use objc2::rc::Retained;
@@ -8,6 +9,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::NSApplicationWillFinishLaunchingNotification;
 use objc2_foundation::{
     NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter, NSObject,
+    NSProcessInfo, ns_string,
 };
 
 /// `kCoreEventClass`, `kAEOpenDocuments`, `kAEReopenApplication` and
@@ -70,6 +72,13 @@ impl Delegate {
             }
         }
     }
+}
+
+/// Makes the app menu say e.g. "About Autachi VPN". winit creates the menu when
+/// the event loop starts and uses the process name, which is the file name of
+/// the program by default.
+pub fn set_menu_name() {
+    NSProcessInfo::processInfo().setProcessName(ns_string!("Autachi VPN"));
 }
 
 /// Calls `on_open` for every opened file and when the user starts the app

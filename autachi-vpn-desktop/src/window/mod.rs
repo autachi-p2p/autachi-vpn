@@ -58,6 +58,8 @@ impl WindowProcess {
 
 /// Shows the window until it's closed. `file` is a network profile to join with.
 pub fn run(config_dir: PathBuf, file: Option<PathBuf>, has_tray: bool) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    crate::macos::set_menu_name();
     // An empty icon keeps the one of the app bundle, which has the shape that
     // macOS apps use.
     #[cfg(target_os = "macos")]

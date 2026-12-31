@@ -1,4 +1,4 @@
-//! Signed clients snapshots for root-signed networks.
+//! Signed devices snapshots for root-signed networks.
 
 use super::GrantSecretKey;
 use super::devices::{Device, Seed, normalize_devices};
@@ -11,10 +11,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use time::OffsetDateTime;
 
-/// The clients list. It describes all devices, but only seeds and servers get it.
+/// The devices list. It describes all devices, but only seeds and servers get it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ClientsPayload {
+pub struct DevicesPayload {
     pub format: u32,
     pub version: String,
     pub signing: String,
@@ -25,7 +25,7 @@ pub struct ClientsPayload {
 /// The payload before seeds and servers were in it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OldClientsPayload {
+struct OldDevicesPayload {
     #[serde(rename = "format")]
     _format: u32,
     version: String,
@@ -35,20 +35,20 @@ struct OldClientsPayload {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ClientsInput {
+struct DevicesInput {
     devices: Vec<Device>,
 }
 
-/// A signed clients snapshot with its verified signing chain.
-pub type ClientsJws = SignedSnapshot<ClientsPayload>;
+/// A signed devices snapshot with its verified signing chain.
+pub type DevicesJws = SignedSnapshot<DevicesPayload>;
 
-impl SnapshotPayload for ClientsPayload {
+impl SnapshotPayload for DevicesPayload {
     const FORMAT: u32 = 2;
     const OLD_FORMAT: u32 = 1;
-    const NAME: &'static str = "clients";
+    const NAME: &'static str = "devices";
 
     fn from_old(payload: &[u8], signing: &SigningGrant) -> Result<Self> {
-        let old: OldClientsPayload = serde_json::from_slice(payload)?;
+        let old: OldDevicesPayload = serde_json::from_slice(payload)?;
         let devices = old.members.into_iter().map(|member| Device {
             description: member.description,
             endpoint: member.endpoint,
@@ -70,7 +70,7 @@ impl SnapshotPayload for ClientsPayload {
     fn normalize(self, _signing: &SigningGrant) -> Result<Self> {
         if let Some(server) = self.devices.iter().find(|device| device.is_server()) {
             bail!(
-                "the clients snapshot can't have DNS names (at {})",
+                "the devices snapshot can't have DNS names (at {})",
                 server.description
             );
         }
@@ -79,7 +79,7 @@ impl SnapshotPayload for ClientsPayload {
     }
 }
 
-impl ClientsJws {
+impl DevicesJws {
     /// Signs YAML with the `devices`.
     pub fn sign(
         yaml: &str,
@@ -87,8 +87,8 @@ impl ClientsJws {
         signing: &SigningGrant,
         signing_key: &GrantSecretKey,
     ) -> Result<Self> {
-        let input: ClientsInput =
-            yaml_serde::from_str(yaml).context("failed to parse clients YAML")?;
+        let input: DevicesInput =
+            yaml_serde::from_str(yaml).context("failed to parse devices YAML")?;
         Self::sign_devices(input.devices, version, signing, signing_key)
     }
 
@@ -98,8 +98,8 @@ impl ClientsJws {
         signing: &SigningGrant,
         signing_key: &GrantSecretKey,
     ) -> Result<Self> {
-        let payload = ClientsPayload {
-            format: ClientsPayload::FORMAT,
+        let payload = DevicesPayload {
+            format: DevicesPayload::FORMAT,
             version: format_time(version)?,
             signing: signing.jws.clone(),
             devices,

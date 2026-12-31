@@ -7,7 +7,7 @@
 //! the network with an optional `@`-separated identifiers so overlapping
 //! networks stay distinguishable. The root signs a signing grant, which
 //! inherits the name and DNS domain and carries the seed list and open/closed
-//! policy and relays (see [`GrantPolicy`]). The signing key signs clients and
+//! policy and relays (see [`GrantPolicy`]). The signing key signs devices and
 //! servers snapshots. This keeps the root key offline and makes the policy
 //! root-controlled.
 
@@ -616,7 +616,7 @@ impl RootKeyFile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrantPolicy {
     pub seeds: BTreeSet<EndpointId>,
-    /// Whether the network is open (the clients list is ignored for access).
+    /// Whether the network is open (the devices list is ignored for access).
     pub open: bool,
     pub relays: NetworkRelays,
 }
@@ -648,7 +648,7 @@ pub struct SigningGrant {
     /// The root grant embedded in this signing grant.
     pub root: RootGrant,
     pub policy: GrantPolicy,
-    /// Only grants in the old format describe their seeds. Now the clients list
+    /// Only grants in the old format describe their seeds. Now the devices list
     /// does.
     pub seed_descriptions: BTreeMap<EndpointId, String>,
     pub created_at: OffsetDateTime,

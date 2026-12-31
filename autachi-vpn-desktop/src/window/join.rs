@@ -93,7 +93,7 @@ impl App {
         let dir = self.config_dir.clone();
         let request = ControlRequest::ImportBundle {
             servers: invite.servers.jws,
-            clients: invite.clients.map(|clients| clients.jws),
+            devices: invite.devices.map(|devices| devices.jws),
             replace: None,
         };
         let task = async move { request_ok(&dir, request).await };

@@ -162,7 +162,7 @@ impl AccessControl {
     }
 
     /// Warns about rules that cannot match clients because the local node
-    /// lacks the clients list.
+    /// lacks the devices list.
     pub fn warn_unusable_networks(&self, dns: &Networks) {
         let policy = self.policy.read().expect("access policy lock poisoned");
         let rules = policy
@@ -257,7 +257,7 @@ pub fn collect_localhost_ports(rules: &[FirewallRule]) -> Result<LocalhostPorts,
 mod tests {
     use super::*;
     use crate::networks::{
-        ClientsJws, Fingerprint, GrantPolicy, GrantSecretKey, NetworkRelays, PublicJwk, RootGrant,
+        DevicesJws, Fingerprint, GrantPolicy, GrantSecretKey, NetworkRelays, PublicJwk, RootGrant,
         ServersJws, SigningGrant,
     };
     use crate::ports::{PortProtocol, PortRange};
@@ -322,7 +322,7 @@ mod tests {
             format!("servers:\n{records}")
         };
         let entries = ServersJws::sign(&records, now, &signing, signing_key).unwrap();
-        let clients = if full_state {
+        let devices = if full_state {
             let clients: String = clients
                 .iter()
                 .map(|endpoint| {
@@ -333,7 +333,7 @@ mod tests {
                 })
                 .collect();
             Some(
-                ClientsJws::sign(&format!("devices:\n{clients}"), now, &signing, signing_key)
+                DevicesJws::sign(&format!("devices:\n{clients}"), now, &signing, signing_key)
                     .unwrap(),
             )
         } else {
@@ -341,7 +341,7 @@ mod tests {
         };
         dns.import_bundle(
             &entries.jws,
-            clients.as_ref().map(|clients| clients.jws.as_str()),
+            devices.as_ref().map(|devices| devices.jws.as_str()),
             None,
             None,
         )
@@ -631,8 +631,8 @@ mod tests {
             ("only a seed", &[], &[], true, false),
             ("also a client", &[seed], &[], true, true),
             ("also a server", &[], &[seed], true, true),
-            ("only a seed, no clients list", &[], &[], false, false),
-            ("also a server, no clients list", &[], &[seed], false, true),
+            ("only a seed, no devices list", &[], &[], false, false),
+            ("also a server, no devices list", &[], &[seed], false, true),
         ];
         for (case, clients, servers, full_state, expected) in cases {
             let dir = tempfile::TempDir::new().unwrap();

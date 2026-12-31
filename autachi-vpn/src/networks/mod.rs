@@ -1,7 +1,7 @@
-//! Root-signed networks: trust anchors, clients and servers snapshots.
+//! Root-signed networks: trust anchors, devices and servers snapshots.
 //!
 //! A self-signed root grant scopes the DNS domain and names the network,
-//! and authorizes a signing key. The signing key signs the clients and
+//! and authorizes a signing key. The signing key signs the devices and
 //! servers snapshots. The root also authorizes the seed list and open/closed
 //! policy, so a compromised signing key cannot redirect clients to different
 //! seeds or open a closed network.
@@ -10,8 +10,8 @@
 //! Overlapping networks are looked up in lexical name order; the identifiers
 //! are never part of a DNS name.
 
-mod clients;
 mod devices;
+mod devices_snapshot;
 mod dns_answer;
 mod grant;
 pub(crate) mod grant_key;
@@ -25,8 +25,8 @@ mod store;
 mod sync;
 
 pub use crate::one_or_many::OneOrMany;
-pub use clients::{ClientsJws, ClientsPayload};
 pub use devices::{Device, Seed};
+pub use devices_snapshot::{DevicesJws, DevicesPayload};
 pub use dns_answer::CustomAnswer;
 pub use grant::{
     DomainScope, EndpointEntry, Fingerprint, GrantPolicy, NetworkSelector, PrivateJwk, PublicJwk,
@@ -82,7 +82,7 @@ pub struct Networks {
     self_id: OnceLock<EndpointId>,
     registry: OnceLock<Arc<Registry>>,
     domains_tx: watch::Sender<Vec<String>>,
-    /// Notifies access-control users (the protocol) that the clients list or trust
+    /// Notifies access-control users (the protocol) that the devices list or trust
     /// changed and cached peer permissions must be recomputed.
     network_tx: watch::Sender<()>,
     /// Whether mobile has any established application-data Iroh connections.
@@ -152,32 +152,32 @@ impl Networks {
         let _ = self.self_id.set(self_id);
         alpns.attach(endpoint);
         let _ = self.alpns.set(alpns);
-        let mut dropped_clients = false;
+        let mut dropped_devices = false;
         for zone in self.zones() {
-            match self.drop_clients_list(&zone) {
-                Ok(true) => dropped_clients = true,
+            match self.drop_devices_list(&zone) {
+                Ok(true) => dropped_devices = true,
                 Ok(false) => {}
                 Err(e) => warn!(
-                    "Failed to drop clients list from {}: {e:#}",
+                    "Failed to drop devices list from {}: {e:#}",
                     zone.fingerprint
                 ),
             }
         }
         self.refresh_alpns();
-        if dropped_clients {
+        if dropped_devices {
             self.notify_network_change();
         }
     }
 
-    /// Drops a cached clients snapshot when this node is client-only for the zone.
-    pub(crate) fn drop_clients_list(&self, zone: &Arc<Zone>) -> Result<bool> {
+    /// Drops a cached devices snapshot when this node is client-only for the zone.
+    pub(crate) fn drop_devices_list(&self, zone: &Arc<Zone>) -> Result<bool> {
         let Some(self_id) = self.self_id() else {
             return Ok(false);
         };
-        let dropped = zone.drop_clients_if_client_only(self_id)?;
+        let dropped = zone.drop_devices_if_client_only(self_id)?;
         if dropped {
             info!(
-                "Dropped clients snapshot for {}: this node is client-only",
+                "Dropped devices snapshot for {}: this node is client-only",
                 zone.fingerprint
             );
         }
@@ -390,9 +390,9 @@ impl Networks {
             .collect()
     }
 
-    /// Whether this node has the clients list of at least one selected
+    /// Whether this node has the devices list of at least one selected
     /// closed network, so [`Self::networks_listing`] can find someone.
-    pub fn has_clients_list(&self, selection: &NetworkSelection) -> bool {
+    pub fn has_devices_list(&self, selection: &NetworkSelection) -> bool {
         self.selected_zones(selection).iter().any(|zone| {
             zone.read(|state| state.is_usable() && !state.is_open() && state.is_full_state())
         })
@@ -430,7 +430,7 @@ impl Networks {
             .find_map(|zone| zone.resolve_endpoint(name))
     }
 
-    /// Notifies access-control listeners that the clients list or trust changed.
+    /// Notifies access-control listeners that the devices list or trust changed.
     pub fn notify_network_change(&self) {
         let _ = self.network_tx.send(());
     }
@@ -439,16 +439,16 @@ impl Networks {
         self.network_tx.subscribe()
     }
 
-    /// Imports a servers JWS with an optional clients JWS. A full
+    /// Imports a servers JWS with an optional devices JWS. A full
     /// import must carry the same signing grant in both snapshots.
     pub async fn import_bundle(
         self: &Arc<Self>,
         servers_jws: &str,
-        clients_jws: Option<&str>,
+        devices_jws: Option<&str>,
         replace: Option<Fingerprint>,
         local_id: Option<EndpointId>,
     ) -> Result<ZoneInfo> {
-        let invite = Invite::from_parts(servers_jws, clients_jws)?;
+        let invite = Invite::from_parts(servers_jws, devices_jws)?;
         self.import_invite(invite, replace, local_id)
     }
 
@@ -461,9 +461,9 @@ impl Networks {
         local_id: Option<EndpointId>,
     ) -> Result<ZoneInfo> {
         let _store_guard = self.store_lock.lock().expect("store lock poisoned");
-        let Invite { servers, clients } = invite;
+        let Invite { servers, devices } = invite;
         let root = servers.signing.root.clone();
-        if clients.is_some()
+        if devices.is_some()
             && let Some(local_id) = local_id
             && !servers.is_sync_capable(local_id)
         {
@@ -472,7 +472,7 @@ impl Networks {
         let now = SystemTime::now();
         let zone = match self.zone(root.kid) {
             Some(zone) => {
-                zone.apply(Some(servers), clients, now, true)?;
+                zone.apply(Some(servers), devices, now, true)?;
                 zone
             }
             None => {
@@ -484,7 +484,7 @@ impl Networks {
                     // The folder may already have the keys of the new network.
                     old.delete_state(same_name)?;
                 }
-                self.insert_zone(servers, clients, now)?
+                self.insert_zone(servers, devices, now)?
             }
         };
         self.zone_imported(&zone);
@@ -505,7 +505,7 @@ impl Networks {
     /// Exports an invite. Without `target` it is the client invite: one line
     /// with the signed servers snapshot, which carries everything needed to
     /// join. Any node can export it. With `target` it is the invite for that
-    /// peer: seeds and servers get a full invite, which adds the clients
+    /// peer: seeds and servers get a full invite, which adds the devices
     /// snapshot as a second line, e.g. to bring an offline server up to date.
     pub fn export_invite(
         &self,
@@ -524,9 +524,9 @@ impl Networks {
             bail!("target {target} is neither a member nor a seed");
         }
         let servers = &state.servers.jws;
-        match &state.clients {
-            Some(clients) if state.is_sync_capable(target) => {
-                Ok(format!("{servers}\n{}\n", clients.jws))
+        match &state.devices {
+            Some(devices) if state.is_sync_capable(target) => {
+                Ok(format!("{servers}\n{}\n", devices.jws))
             }
             _ => Ok(format!("{servers}\n")),
         }
@@ -590,12 +590,12 @@ impl Networks {
     fn insert_zone(
         &self,
         servers: ServersJws,
-        clients: Option<ClientsJws>,
+        devices: Option<DevicesJws>,
         now: SystemTime,
     ) -> Result<Arc<Zone>> {
         self.ensure_unique_name(&servers.signing.root)?;
         let path = self.zone_path(&servers.signing.root.scope.name);
-        let zone = Arc::new(Zone::new(servers, clients, now, path)?);
+        let zone = Arc::new(Zone::new(servers, devices, now, path)?);
         self.zones
             .write()
             .expect("dns zones lock poisoned")
@@ -606,9 +606,9 @@ impl Networks {
 
     /// Finishes a local import into `zone`.
     fn zone_imported(&self, zone: &Arc<Zone>) {
-        if let Err(e) = self.drop_clients_list(zone) {
+        if let Err(e) = self.drop_devices_list(zone) {
             warn!(
-                "Failed to drop clients list for {}: {e:#}",
+                "Failed to drop devices list for {}: {e:#}",
                 zone.fingerprint
             );
         }
@@ -649,10 +649,10 @@ fn zone_info(zone: &Arc<Zone>) -> ZoneInfo {
         servers_version: format_time(state.servers.version).ok(),
         open: state.is_open(),
         full_state: state.is_full_state(),
-        clients_version: state
-            .clients
+        devices_version: state
+            .devices
             .as_ref()
-            .and_then(|clients| format_time(clients.version).ok()),
+            .and_then(|devices| format_time(devices.version).ok()),
         member_count: state.member_ids().len(),
         servers: server_names(&state.servers.payload.servers),
         usable: state.is_usable(),
@@ -671,10 +671,10 @@ fn server_names(servers: &[Server]) -> Vec<String> {
     names
 }
 
-/// The description of a seed is empty if this node doesn't get the clients list.
+/// The description of a seed is empty if this node doesn't get the devices list.
 fn seeds(state: &ZoneState) -> Vec<EndpointEntry> {
-    let clients = state.clients.iter();
-    let devices = clients.flat_map(|clients| &clients.payload.devices);
+    let lists = state.devices.iter();
+    let devices = lists.flat_map(|list| &list.payload.devices);
     let mut descriptions = state.servers.signing.seed_descriptions.clone();
     descriptions.extend(devices.map(|device| (device.endpoint, device.description.clone())));
     let seeds = state.effective_seeds().iter();
@@ -710,7 +710,7 @@ pub struct ZoneInfo {
     pub servers_version: Option<String>,
     pub open: bool,
     pub full_state: bool,
-    pub clients_version: Option<String>,
+    pub devices_version: Option<String>,
     pub member_count: usize,
     /// The DNS names of each device that members can connect to.
     #[serde(default)]
@@ -1422,7 +1422,7 @@ dns_records:
     }
 
     #[tokio::test]
-    async fn clients_and_servers_snapshots_are_stored_together() {
+    async fn devices_and_servers_snapshots_are_stored_together() {
         let dir = tempfile::TempDir::new().unwrap();
         let custom = Networks::load(dir.path()).unwrap();
         let root_key = GrantSecretKey::generate();
@@ -1442,12 +1442,12 @@ dns_records:
             None,
         )
         .unwrap();
-        let clients_yaml = format!(
+        let devices_yaml = format!(
             "devices:\n  - endpoint: {}\n    description: Alice\n  - endpoint: {}\n    description: Bob\n",
             member.to_z32(),
             other.to_z32()
         );
-        let clients = ClientsJws::sign(&clients_yaml, now, &signing, &signing_key).unwrap();
+        let devices = DevicesJws::sign(&devices_yaml, now, &signing, &signing_key).unwrap();
         let servers_yaml = format!(
             "servers:\n  - endpoint: {}\n    dns: alice.example.com\n",
             member.to_z32()
@@ -1455,7 +1455,7 @@ dns_records:
         let servers = ServersJws::sign(&servers_yaml, now, &signing, &signing_key).unwrap();
 
         let outcome = custom
-            .import_bundle(&servers.jws, Some(&clients.jws), None, None)
+            .import_bundle(&servers.jws, Some(&devices.jws), None, None)
             .await
             .unwrap();
         assert!(outcome.full_state);
@@ -1465,7 +1465,7 @@ dns_records:
         let info = custom.zone_info(root.kid).unwrap();
         assert!(info.full_state);
         assert_eq!(info.member_count, 2);
-        assert_eq!(info.clients_version, Some(format_time(now).unwrap()));
+        assert_eq!(info.devices_version, Some(format_time(now).unwrap()));
 
         let invites = [
             (Some(seed), 2),
@@ -1503,7 +1503,7 @@ dns_records:
             None,
         )
         .unwrap();
-        let clients = ClientsJws::sign("devices: []\n", now, &signing, &signing_key).unwrap();
+        let devices = DevicesJws::sign("devices: []\n", now, &signing, &signing_key).unwrap();
         let servers_yaml = format!(
             "servers:\n  - endpoint: {}\n    dns: server.example.com\n",
             server.to_z32()
@@ -1511,7 +1511,7 @@ dns_records:
         let servers = ServersJws::sign(&servers_yaml, now, &signing, &signing_key).unwrap();
 
         let info = custom
-            .import_bundle(&servers.jws, Some(&clients.jws), None, None)
+            .import_bundle(&servers.jws, Some(&devices.jws), None, None)
             .await
             .unwrap();
         assert_eq!(info.member_count, 1);

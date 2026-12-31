@@ -59,7 +59,7 @@ firewall:
 - In a closed network, rules match its members, i.e. servers and clients. Seeds
   only distribute snapshots: a seed that is neither listed as a server nor as a
   client gets no access.
-- A node that lacks a closed network's clients snapshot only knows its
+- A node that lacks a closed network's devices snapshot only knows its
   servers. Those get access, clients don't, and a warning is logged.
 - A server that neither opens ports nor [routes](#router-role) for a network is
   useless there. The daemon logs a warning with the names of these networks at
@@ -230,7 +230,7 @@ Inbound access is checked when the connection is accepted:
   network, or any trusted open network exists. Being a seed is not enough.
 - A client-only node does not know the other clients of a closed network; it
   only accepts inbound app connections from servers.
-- When the clients list or trust changes, cached permissions are recomputed
+- When the devices list or trust changes, cached permissions are recomputed
   within the next protocol event. A peer that loses its last authorized network
   is disconnected.
 - The peer does not send a network list or membership proof. QUIC authenticates
@@ -255,7 +255,7 @@ connection over `autachi-vpn/network-sync/2` for all its networks. See
   packets are dropped, and only ICMPv6 bypasses the port check.
 - TUN MTUs are exchanged only over authenticated QUIC connections. Synthetic
   ICMPv6 Packet Too Big messages never advertise an MTU below 1280.
-- The clients snapshot is signed as a whole and versioned; equal versions
+- The devices snapshot is signed as a whole and versioned; equal versions
   with different bytes are rejected.
 - Removing a member takes effect with the next snapshot. Cached permissions
   are recomputed and connections to peers that lose their last authorized

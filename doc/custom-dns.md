@@ -12,7 +12,7 @@ is in [Networking details](networking.md); how the OS routes DNS queries is in
 ```text
 root grant (self-signed; network name + DNS domain; optionally offline)
     └── signing grant (root-signed; signing key, seeds, relays, open, validity)
-            ├── clients snapshot (signed by the signing key)
+            ├── devices snapshot (signed by the signing key)
             └── servers snapshot (signed by the signing key)
 ```
 
@@ -24,8 +24,8 @@ self-contained up to the trusted root.
 - The signing grant carries the signing key, seed list, relays (`n0` and
   `relay_sets`), open flag and validity. Changing seeds, relays or the open flag
   requires a new root-signed signing grant; a newer `created_at` wins over higher snapshot versions and may reset
-  the clients/servers version sequences.
-- Clients and servers versions are independent. Equal versions with different
+  the devices/servers version sequences.
+- Devices and servers versions are independent. Equal versions with different
   bytes are rejected.
 
 ### Signatures
@@ -311,12 +311,12 @@ The daemon state holds the reusable keys and signed snapshots:
       <network-name>/
         root.json      # root private key + self-signed root grant
         signing.json   # signing private key + root-signed signing grant
-        sync.json      # cached signed servers and clients snapshots
+        sync.json      # cached signed servers and devices snapshots
 ```
 
 With `--offline`/`--out`, the root file lives outside state instead. The root
 file must be backed up. The signing file may be copied to other nodes that need
-to publish clients or servers updates. `sync.json` is managed by Autachi VPN. All
+to publish devices or servers updates. `sync.json` is managed by Autachi VPN. All
 private files are mode `0600`.
 
 ### Exporting
@@ -356,7 +356,7 @@ autachi-vpn network invite <root-key-id-or-network-name> --to <endpoint-id> --ou
 ```
 
 - A seed or server gets a full two-line invite: servers JWS, then
-  clients JWS.
+  devices JWS.
 - A client gets the one-line client invite.
 - A target that is neither a member nor a seed is rejected.
 - Export always writes a trailing newline. Import accepts an optional final
@@ -438,13 +438,13 @@ The signed state splits the list:
 |------|---------|-------------|
 | Signing grant | EndpointIDs of the seeds | all nodes |
 | Servers snapshot | EndpointIDs and DNS names of the servers, `dns_records` | all nodes |
-| Clients snapshot | EndpointIDs, descriptions and `seed` of all devices | seeds and servers |
+| Devices snapshot | EndpointIDs, descriptions and `seed` of all devices | seeds and servers |
 
 - Only the root key can change which devices are seeds. Their descriptions and
   whether they are clients don't need it.
 - A node that stops being a seed or server for a network drops its
-  cached clients snapshot.
-- Open networks still store the clients snapshot but ignore it for access.
+  cached devices snapshot.
+- Open networks still store the devices snapshot but ignore it for access.
 
 ## Other DNS records
 
@@ -504,8 +504,8 @@ file, publish it with the old version, update and export the network again:
 
 - Sync keeps every node's snapshots current; see [Network sync](sync.md).
   Clients are offered the servers snapshot only; seeds and servers are also
-  offered the clients snapshot.
-- Because a client never receives the clients snapshot, it only knows the
+  offered the devices snapshot.
+- Because a client never receives the devices snapshot, it only knows the
   servers and seeds.
 - Inbound access, `firewall` and `routed_networks` selectors and router
   targets are described in [Networking details](networking.md).

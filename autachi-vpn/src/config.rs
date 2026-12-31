@@ -649,7 +649,7 @@ pub struct VpnConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub base_resolver: Vec<String>,
     /// Serves a hidden relay for the members of the networks this node has a
-    /// clients list of (see doc/hidden-relay.md).
+    /// devices list of (see doc/hidden-relay.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<RelayServerYaml>,
     /// Lets other apps on this device use the hidden relays of this node's

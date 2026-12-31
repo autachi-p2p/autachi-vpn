@@ -7,11 +7,11 @@ It creates a TUN interface for a private IPv6 overlay and a DNS resolver for
 root-signed network domains, so unmodified applications can reach peers
 without public DNS, CAs or inbound port forwards.
 
-A network is a self-signed root key plus signed clients and servers snapshots.
+A network is a self-signed root key plus signed devices and servers snapshots.
 The root key signs a signing grant (with the seeds and relays); the signing key
 signs both snapshots.
 Both keys live in daemon state by default; `--offline`/`--out` keep the root
-outside state for deployments that require that separation. The clients list is distributed only to seeds and servers.
+outside state for deployments that require that separation. The devices list is distributed only to seeds and servers.
 
 ## Components
 
@@ -19,7 +19,7 @@ outside state for deployments that require that separation. The clients list is 
    Autachi VPN. The registry maps overlay IPv6 addresses to EndpointIDs.
 2. **Root-signed trust store** — per-root JSON files under
    `state/network/<network-name>/sync.json`, holding the root grant, signing grant,
-   clients and servers snapshot.
+   devices and servers snapshot.
 3. **DNS handling** — queries under trusted root domains are answered from
    the signed servers snapshot in the TUN packet path at `200::53`. Queries
    outside all roots stay on the system resolver, unless strict mode is
@@ -28,7 +28,7 @@ outside state for deployments that require that separation. The clients list is 
    Application packets use QUIC datagrams. Packets larger than the current
    datagram limit are fragmented below IP and reassembled by the peer; whole
    IP packets are sent unchanged. There is no separate handshake: QUIC
-   authenticates the EndpointID, and the server checks its trusted clients and servers
+   authenticates the EndpointID, and the server checks its trusted devices and servers
    snapshots.
 5. **Firewall/routing** — daemon-owned firewall and routing documents map
    matching networks to allowed ports and select who may use this node as a

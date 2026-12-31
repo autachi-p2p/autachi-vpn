@@ -10,7 +10,7 @@ use autachi_vpn::access::{AccessControl, FirewallRule, NetworkSelection};
 use autachi_vpn::firewall::{ConnectionTracker, FiveTuple};
 use autachi_vpn::mapping::Registry;
 use autachi_vpn::networks::{
-    ClientsJws, Fingerprint, GrantPolicy, GrantSecretKey, NetworkRelays, NetworkSelector, Networks,
+    DevicesJws, Fingerprint, GrantPolicy, GrantSecretKey, NetworkRelays, NetworkSelector, Networks,
     RootGrant, ServersJws, SigningGrant,
 };
 use autachi_vpn::packet::{OutboundPacket, Packet};
@@ -47,7 +47,7 @@ pub const EXPOSED_PORT: u16 = 22;
 /// A signed test network shared by all nodes in one test.
 pub struct TestBundle {
     pub servers: String,
-    pub clients: String,
+    pub devices: String,
     pub root: Fingerprint,
     pub signing_key: GrantSecretKey,
 }
@@ -77,11 +77,11 @@ pub async fn make_bundle(open: bool, clients: &[EndpointId], seeds: &[EndpointId
             )
         })
         .collect();
-    let clients =
-        ClientsJws::sign(&format!("devices:\n{clients}"), now, &signing, &signing_key).unwrap();
+    let devices =
+        DevicesJws::sign(&format!("devices:\n{clients}"), now, &signing, &signing_key).unwrap();
     TestBundle {
         servers: servers.jws,
-        clients: clients.jws,
+        devices: devices.jws,
         root: root.kid,
         signing_key,
     }
@@ -414,7 +414,7 @@ pub async fn build_node_with_options(
     } = options;
     let dir = tempfile::TempDir::new().unwrap();
     let dns = Networks::load(dir.path()).unwrap();
-    dns.import_bundle(&bundle.servers, Some(&bundle.clients), None, None)
+    dns.import_bundle(&bundle.servers, Some(&bundle.devices), None, None)
         .await
         .unwrap();
 

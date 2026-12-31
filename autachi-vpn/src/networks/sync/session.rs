@@ -311,8 +311,8 @@ pub(super) fn fetch_response(
             FetchResponse::Network(FetchedNetwork {
                 servers: newer(served.servers.as_ref(), fetch.have.servers.as_ref())
                     .then(|| state.servers.jws.clone()),
-                clients: newer(served.clients.as_ref(), fetch.have.clients.as_ref())
-                    .then(|| state.clients.as_ref().map(|clients| clients.jws.clone()))
+                devices: newer(served.devices.as_ref(), fetch.have.devices.as_ref())
+                    .then(|| state.devices.as_ref().map(|devices| devices.jws.clone()))
                     .flatten(),
             })
         }
@@ -333,7 +333,7 @@ fn offer(networks: &Networks, zone: Fingerprint, remote: EndpointId) -> Offer {
 }
 
 /// The snapshots this node serves `remote`: servers to every authorized peer
-/// and seed, clients only to seeds and servers.
+/// and seed, the devices list only to seeds and servers.
 fn served_versions(
     networks: &Networks,
     state: &ZoneState,
@@ -348,13 +348,13 @@ fn served_versions(
     if !state.may_sync(remote) {
         return Err(SyncReject::NotAuthorized);
     }
-    let clients = state
-        .clients
+    let devices = state
+        .devices
         .as_ref()
-        .filter(|clients| state.is_sync_capable(remote) && clients.is_usable_now(&state.root));
+        .filter(|devices| state.is_sync_capable(remote) && devices.is_usable_now(&state.root));
     Ok(SnapshotVersions {
         servers: Some(state.servers.summary().clone()),
-        clients: clients.map(|clients| clients.summary().clone()),
+        devices: devices.map(|devices| devices.summary().clone()),
     })
 }
 

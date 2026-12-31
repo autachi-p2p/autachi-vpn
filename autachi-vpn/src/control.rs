@@ -48,7 +48,7 @@ pub enum ControlRequest {
     },
     ImportBundle {
         servers: String,
-        clients: Option<String>,
+        devices: Option<String>,
         replace: Option<String>,
     },
     ExportNetwork {
@@ -1037,7 +1037,7 @@ async fn dispatch_to_node(
         }
         ControlRequest::ImportBundle {
             servers,
-            clients,
+            devices,
             replace,
         } => {
             let replace = replace.as_deref().map(Fingerprint::from_hex).transpose()?;
@@ -1045,7 +1045,7 @@ async fn dispatch_to_node(
                 .networks
                 .import_bundle(
                     &servers,
-                    clients.as_deref(),
+                    devices.as_deref(),
                     replace,
                     node.networks.self_id(),
                 )
@@ -1220,11 +1220,11 @@ async fn import_network_yaml(
     let signing = SigningKey::require(config_dir, &config.domain)?;
     config.verify(&signing.grant)?;
     let now = time::OffsetDateTime::now_utc();
-    let (servers, clients) = config.sign(&signing.grant, &signing.file.secret_key()?, now)?;
+    let (servers, devices) = config.sign(&signing.grant, &signing.file.secret_key()?, now)?;
     node.networks
         .import_bundle(
             &servers.jws,
-            Some(&clients.jws),
+            Some(&devices.jws),
             None,
             node.networks.self_id(),
         )

@@ -1,61 +1,61 @@
 //! Network invites: a servers snapshot (the client invite) plus, in an
-//! invite for a seed or server, the clients snapshot.
+//! invite for a seed or server, the devices snapshot.
 
-use super::{ClientsJws, RootGrant, ServersJws};
+use super::{DevicesJws, RootGrant, ServersJws};
 use anyhow::{Context, Result, bail};
 
 /// A verified invite.
 #[derive(Debug, Clone)]
 pub struct Invite {
     pub servers: ServersJws,
-    pub clients: Option<ClientsJws>,
+    pub devices: Option<DevicesJws>,
 }
 
 impl Invite {
-    /// Splits invite text into its servers line and optional clients line, or
+    /// Splits invite text into its servers line and optional devices line, or
     /// `None` when the text is not shaped like an invite (one or two JWS
     /// lines).
     pub fn split(text: &str) -> Option<(&str, Option<&str>)> {
         let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
         let servers = lines.next()?;
-        let clients = lines.next();
+        let devices = lines.next();
         let is_jws = |line: &str| line.starts_with("eyJ");
-        (lines.next().is_none() && is_jws(servers) && clients.is_none_or(is_jws))
-            .then_some((servers, clients))
+        (lines.next().is_none() && is_jws(servers) && devices.is_none_or(is_jws))
+            .then_some((servers, devices))
     }
 
     /// Parses invite text (see [`Self::split`]).
     pub fn parse(text: &str) -> Result<Self> {
-        let (servers, clients) = Self::split(text)
-            .context("invite must contain a servers JWS and optionally a clients JWS")?;
-        Self::from_parts(servers, clients)
+        let (servers, devices) = Self::split(text)
+            .context("invite must contain a servers JWS and optionally a devices JWS")?;
+        Self::from_parts(servers, devices)
     }
 
     /// Verifies both snapshots against the root and each other.
-    pub fn from_parts(servers: &str, clients: Option<&str>) -> Result<Self> {
+    pub fn from_parts(servers: &str, devices: Option<&str>) -> Result<Self> {
         let servers = ServersJws::parse_embedded(servers)?;
         let root = &servers.signing.root;
         if !root.is_valid_now() {
             bail!("root grant is not currently valid");
         }
-        let clients = clients
-            .map(|jws| ClientsJws::parse_and_verify(jws, root))
+        let devices = devices
+            .map(|jws| DevicesJws::parse_and_verify(jws, root))
             .transpose()?;
-        if let Some(clients) = &clients
-            && !clients.signing.is_same(&servers.signing)
+        if let Some(devices) = &devices
+            && !devices.signing.is_same(&servers.signing)
         {
-            bail!("clients and servers snapshots do not share the same signing grant");
+            bail!("devices and servers snapshots do not share the same signing grant");
         }
-        Ok(Self { servers, clients })
+        Ok(Self { servers, devices })
     }
 
     pub fn root(&self) -> &RootGrant {
         &self.servers.signing.root
     }
 
-    /// Whether this is a client invite, i.e. without the clients list.
+    /// Whether this is a client invite, i.e. without the devices list.
     pub fn is_client_invite(&self) -> bool {
-        self.clients.is_none()
+        self.devices.is_none()
     }
 }
 

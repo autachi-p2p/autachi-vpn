@@ -1,6 +1,6 @@
 //! One-file-per-root persistence for root-signed networks.
 
-use super::clients::ClientsJws;
+use super::devices_snapshot::DevicesJws;
 use super::grant::{Fingerprint, RootGrant};
 use super::servers::ServersJws;
 use super::snapshot::SnapshotVersions;
@@ -23,8 +23,8 @@ pub struct ZoneState {
     pub root: RootGrant,
     /// The latest accepted self-contained servers JWS.
     pub servers: ServersJws,
-    /// The latest accepted clients JWS. Client-only nodes have none.
-    pub clients: Option<ClientsJws>,
+    /// The latest accepted devices JWS. Client-only nodes have none.
+    pub devices: Option<DevicesJws>,
     pub last_attempt: Option<SystemTime>,
     pub last_success: Option<SystemTime>,
 }
@@ -49,11 +49,11 @@ impl ZoneState {
     }
 
     pub fn is_full_state(&self) -> bool {
-        self.clients.is_some()
+        self.devices.is_some()
     }
 
     /// Whether this node can decide about every peer: open networks accept
-    /// everyone, closed ones need the clients list. Without it, only
+    /// everyone, closed ones need the devices list. Without it, only
     /// servers are authorized.
     pub fn can_authorize_peers(&self) -> bool {
         self.is_open() || self.is_full_state()
@@ -76,16 +76,16 @@ impl ZoneState {
     pub(crate) fn versions(&self) -> SnapshotVersions {
         SnapshotVersions {
             servers: Some(self.servers.summary().clone()),
-            clients: self
-                .clients
+            devices: self
+                .devices
                 .as_ref()
-                .map(|clients| clients.summary().clone()),
+                .map(|devices| devices.summary().clone()),
         }
     }
 
     /// Whether this network grants the peer inbound access. Open networks
     /// accept every peer, closed ones their members (clients and servers).
-    /// Being a seed grants no access. An expired clients snapshot is ignored.
+    /// Being a seed grants no access. An expired devices snapshot is ignored.
     pub fn is_authorized_peer(&self, endpoint: EndpointId) -> bool {
         if !self.is_usable() {
             return false;
@@ -116,18 +116,18 @@ impl ZoneState {
     /// listed as well.
     pub fn member_ids(&self) -> BTreeSet<EndpointId> {
         let mut members = self.servers.endpoint_ids();
-        if let Some(clients) = &self.clients {
-            members.extend(clients.client_ids());
+        if let Some(devices) = &self.devices {
+            members.extend(devices.client_ids());
         }
         members
     }
 
-    /// The listed clients, or none if the clients snapshot isn't valid.
+    /// The listed clients, or none if the devices snapshot isn't valid.
     fn valid_client_ids(&self) -> BTreeSet<EndpointId> {
-        self.clients
+        self.devices
             .as_ref()
-            .filter(|clients| clients.is_usable_now(&self.root))
-            .map(ClientsJws::client_ids)
+            .filter(|devices| devices.is_usable_now(&self.root))
+            .map(DevicesJws::client_ids)
             .unwrap_or_default()
     }
 
@@ -151,25 +151,25 @@ impl ZoneState {
         }
     }
 
-    /// Why `clients` may not replace the cached snapshot, if it may not.
-    fn clients_rejection(&self, clients: &ClientsJws) -> Option<&'static str> {
-        if !clients.signing.root.is_same(&self.root) {
-            return Some("clients snapshot belongs to a different root");
+    /// Why `devices` may not replace the cached snapshot, if it may not.
+    fn devices_rejection(&self, devices: &DevicesJws) -> Option<&'static str> {
+        if !devices.signing.root.is_same(&self.root) {
+            return Some("devices snapshot belongs to a different root");
         }
-        let Some(cached) = &self.clients else {
+        let Some(cached) = &self.devices else {
             return None;
         };
-        let newer = clients.signing.created_at > cached.signing.created_at
-            || (clients.signing.is_same(&cached.signing) && clients.version > cached.version);
-        (!newer).then_some("clients snapshot is not newer than the cached clients")
+        let newer = devices.signing.created_at > cached.signing.created_at
+            || (devices.signing.is_same(&cached.signing) && devices.version > cached.version);
+        (!newer).then_some("devices snapshot is not newer than the cached devices")
     }
 
-    /// Checks that a servers and clients snapshot can be stored together.
-    fn check_consistency(servers: &ServersJws, clients: &ClientsJws) -> Result<()> {
-        if !clients.signing.root.is_same(&servers.signing.root)
-            || !clients.signing.is_same(&servers.signing)
+    /// Checks that a servers and devices snapshot can be stored together.
+    fn check_consistency(servers: &ServersJws, devices: &DevicesJws) -> Result<()> {
+        if !devices.signing.root.is_same(&servers.signing.root)
+            || !devices.signing.is_same(&servers.signing)
         {
-            anyhow::bail!("clients and servers snapshots do not share the same signing grant");
+            anyhow::bail!("devices and servers snapshots do not share the same signing grant");
         }
         Ok(())
     }
@@ -210,13 +210,13 @@ pub struct Zone {
 impl Zone {
     pub fn new(
         servers: ServersJws,
-        clients: Option<ClientsJws>,
+        devices: Option<DevicesJws>,
         now: SystemTime,
         path: PathBuf,
     ) -> Result<Self> {
         let root = servers.signing.root.clone();
-        if let Some(clients) = &clients {
-            ZoneState::check_consistency(&servers, clients)?;
+        if let Some(devices) = &devices {
+            ZoneState::check_consistency(&servers, devices)?;
         }
         let last_success = servers.is_usable_now(&root).then_some(now);
         let zone = Self {
@@ -225,7 +225,7 @@ impl Zone {
             state: RwLock::new(ZoneState {
                 root,
                 servers,
-                clients,
+                devices,
                 last_attempt: None,
                 last_success,
             }),
@@ -261,12 +261,12 @@ impl Zone {
             }
         };
         let root = servers.signing.root.clone();
-        let mut clients = match file.clients {
-            Some(jws) => match ClientsJws::parse_and_verify(&jws, &root) {
-                Ok(clients) => Some(clients),
+        let mut devices = match file.devices {
+            Some(jws) => match DevicesJws::parse_and_verify(&jws, &root) {
+                Ok(devices) => Some(devices),
                 Err(e) => {
                     warn!(
-                        "Ignoring invalid cached clients in {}: {e:#}",
+                        "Ignoring invalid cached devices in {}: {e:#}",
                         path.display()
                     );
                     None
@@ -274,15 +274,15 @@ impl Zone {
             },
             None => None,
         };
-        // Stale clients must not hide the servers snapshot; sync fetches new ones.
-        if let Some(cached) = &clients
+        // A stale devices list must not hide the servers snapshot; sync fetches new ones.
+        if let Some(cached) = &devices
             && let Err(e) = ZoneState::check_consistency(&servers, cached)
         {
             warn!(
-                "Ignoring inconsistent cached clients in {}: {e:#}",
+                "Ignoring inconsistent cached devices in {}: {e:#}",
                 path.display()
             );
-            clients = None;
+            devices = None;
         }
         Ok(Self {
             fingerprint: root.kid,
@@ -290,7 +290,7 @@ impl Zone {
             state: RwLock::new(ZoneState {
                 root,
                 servers,
-                clients,
+                devices,
                 last_attempt: from_unix(file.last_attempt_unix),
                 last_success: from_unix(file.last_success_unix),
             }),
@@ -321,11 +321,11 @@ impl Zone {
         self.sync_streams.load(Ordering::SeqCst)
     }
 
-    /// Drops the clients snapshot when this node is no longer a seed or
+    /// Drops the devices snapshot when this node is no longer a seed or
     /// server for the network.
-    pub(crate) fn drop_clients_if_client_only(&self, self_id: EndpointId) -> Result<bool> {
+    pub(crate) fn drop_devices_if_client_only(&self, self_id: EndpointId) -> Result<bool> {
         let mut state = self.state.write().expect("zone lock poisoned");
-        if state.is_sync_capable(self_id) || state.clients.take().is_none() {
+        if state.is_sync_capable(self_id) || state.devices.take().is_none() {
             return Ok(false);
         }
         drop(state);
@@ -425,7 +425,7 @@ impl Zone {
         self.save()
     }
 
-    /// Applies verified servers and/or clients snapshots atomically. A snapshot
+    /// Applies verified servers and/or devices snapshots atomically. A snapshot
     /// that is not newer than the cached one is an error with
     /// `reject_stale`, otherwise it is ignored. Validity is the caller's
     /// decision. The zone is persisted only after the resulting state passes
@@ -433,18 +433,18 @@ impl Zone {
     pub fn apply(
         &self,
         servers: Option<ServersJws>,
-        clients: Option<ClientsJws>,
+        devices: Option<DevicesJws>,
         now: SystemTime,
         reject_stale: bool,
     ) -> Result<bool> {
         let mut state = self.state.write().expect("zone lock poisoned");
         let servers = accept(servers, |e| state.servers_rejection(e), reject_stale)?;
-        let clients = accept(clients, |m| state.clients_rejection(m), reject_stale)?;
-        if servers.is_none() && clients.is_none() {
+        let devices = accept(devices, |m| state.devices_rejection(m), reject_stale)?;
+        if servers.is_none() && devices.is_none() {
             return Ok(false);
         }
-        if let Some(clients) = clients.as_ref().or(state.clients.as_ref()) {
-            ZoneState::check_consistency(servers.as_ref().unwrap_or(&state.servers), clients)?;
+        if let Some(devices) = devices.as_ref().or(state.devices.as_ref()) {
+            ZoneState::check_consistency(servers.as_ref().unwrap_or(&state.servers), devices)?;
         }
         if let Some(servers) = servers {
             let root = servers.signing.root.clone();
@@ -452,8 +452,8 @@ impl Zone {
             state.root = root;
             state.servers = servers;
         }
-        if clients.is_some() {
-            state.clients = clients;
+        if devices.is_some() {
+            state.devices = devices;
         }
         drop(state);
         self.save()?;
@@ -476,14 +476,14 @@ impl Zone {
             #[serde(rename = "entries")]
             servers: &'a str,
             #[serde(rename = "members")]
-            clients: Option<&'a str>,
+            devices: Option<&'a str>,
             last_attempt_unix: Option<i64>,
             last_success_unix: Option<i64>,
         }
         let file = ZoneFileRef {
             format: ZONE_FORMAT,
             servers: &state.servers.jws,
-            clients: state.clients.as_ref().map(|clients| clients.jws.as_str()),
+            devices: state.devices.as_ref().map(|devices| devices.jws.as_str()),
             last_attempt_unix: to_unix(state.last_attempt),
             last_success_unix: to_unix(state.last_success),
         };
@@ -498,7 +498,7 @@ struct ZoneFile {
     #[serde(rename = "entries")]
     servers: String,
     #[serde(rename = "members", default)]
-    clients: Option<String>,
+    devices: Option<String>,
     #[serde(default)]
     last_attempt_unix: Option<i64>,
     #[serde(default)]

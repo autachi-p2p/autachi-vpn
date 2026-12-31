@@ -39,7 +39,7 @@ dial the node itself. To test local services, use loopback or a second node.
 
 ## Two-node testing
 
-1. Create a root and signing grant, publish a clients/servers snapshot, and
+1. Create a root and signing grant, publish a devices/servers snapshot, and
    import the full invite on both nodes (or import a client invite on a
    client).
 2. Start the service on both machines.

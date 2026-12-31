@@ -172,7 +172,7 @@ pub struct DnsZoneInfo {
     pub servers_version: Option<String>,
     pub open: bool,
     pub full_state: bool,
-    pub clients_version: Option<String>,
+    pub devices_version: Option<String>,
     pub member_count: u32,
     /// The DNS names of each device that members can connect to.
     pub servers: Vec<String>,
@@ -200,7 +200,7 @@ impl DnsZoneInfo {
             servers_version: info.servers_version,
             open: info.open,
             full_state: info.full_state,
-            clients_version: info.clients_version,
+            devices_version: info.devices_version,
             member_count: info.member_count as u32,
             servers: info.servers,
             seed_count: info.seeds.len() as u32,
@@ -593,7 +593,7 @@ impl Node {
     }
 
     /// Import a one-line client invite or a two-line full invite (servers JWS,
-    /// then clients JWS). Works before, during and after `start`.
+    /// then devices JWS). Works before, during and after `start`.
     pub fn dns_import_bundle(
         &self,
         bundle: String,
@@ -637,7 +637,7 @@ impl Node {
 
     /// Export a signed invite. Without `target` it is the client invite; for a
     /// target that is a seed or server it is the full two-line
-    /// invite (servers and clients), for clients the client invite.
+    /// invite (servers and devices), for clients the client invite.
     pub fn dns_export_invite(
         &self,
         root: String,

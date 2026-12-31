@@ -5,7 +5,7 @@ mod common;
 
 use autachi_vpn::access::NetworkSelection;
 use autachi_vpn::mapping::Route;
-use autachi_vpn::networks::{ClientsJws, NetworkSelector, ServersJws};
+use autachi_vpn::networks::{DevicesJws, NetworkSelector, ServersJws};
 use autachi_vpn::ports::Ipv6Range;
 use common::*;
 use iroh::address_lookup::EndpointData;
@@ -654,7 +654,7 @@ async fn removing_a_member_revokes_access_and_drops_the_connection() {
             &bundle.signing_key,
         )
         .unwrap();
-        let newer = ClientsJws::sign(
+        let newer = DevicesJws::sign(
             &format!(
                 "devices:\n  - endpoint: {}\n    description: client\n",
                 a_id.to_z32()

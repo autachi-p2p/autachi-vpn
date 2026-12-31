@@ -2,8 +2,8 @@
 //! other DNS records.
 
 use super::GrantSecretKey;
-use super::clients::ClientsJws;
 use super::devices::{Device, Seed, normalize_devices};
+use super::devices_snapshot::DevicesJws;
 use super::grant::{GrantPolicy, SigningGrant, normalize_network_name};
 use super::relays::{NetworkRelaySet, NetworkRelays};
 use super::servers::{DnsRecord, Server, ServersJws};
@@ -20,7 +20,7 @@ use time::OffsetDateTime;
 /// [`NetworkRelays`]).
 ///
 /// The devices are signed in three parts: the signing grant has the seeds, the
-/// servers snapshot the DNS names, and the clients list, which only seeds and
+/// servers snapshot the DNS names, and the devices list, which only seeds and
 /// servers get, the descriptions.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -71,11 +71,11 @@ impl NetworkConfig {
 
     /// The editable config for a full-state zone.
     pub fn from_zone_state(state: &ZoneState) -> Result<Self> {
-        let clients = state
-            .clients
+        let devices = state
+            .devices
             .as_ref()
-            .context("network export requires the clients list")?;
-        let listed = clients.payload.devices.iter().cloned();
+            .context("network export requires the devices list")?;
+        let listed = devices.payload.devices.iter().cloned();
         let mut devices: BTreeMap<EndpointId, Device> =
             listed.map(|device| (device.endpoint, device)).collect();
         let servers = &state.servers.payload;
@@ -147,15 +147,15 @@ impl NetworkConfig {
     }
 
     /// Verifies the editable config against the signing grant and signs the
-    /// servers and clients snapshots.
+    /// servers and devices snapshots.
     pub fn sign(
         &self,
         signing: &SigningGrant,
         signing_key: &GrantSecretKey,
         version: OffsetDateTime,
-    ) -> Result<(ServersJws, ClientsJws)> {
+    ) -> Result<(ServersJws, DevicesJws)> {
         self.verify(signing)?;
-        let (mut servers, mut clients) = (Vec::new(), Vec::new());
+        let (mut servers, mut devices) = (Vec::new(), Vec::new());
         for device in &self.devices {
             if device.is_server() {
                 servers.push(Server {
@@ -163,15 +163,15 @@ impl NetworkConfig {
                     dns: device.dns.clone(),
                 });
             }
-            clients.push(Device {
+            devices.push(Device {
                 dns: OneOrMany::default(),
                 ..device.clone()
             });
         }
         let records = self.dns_records.clone();
         let servers = ServersJws::sign_servers(servers, records, version, signing, signing_key)?;
-        let clients = ClientsJws::sign_devices(clients, version, signing, signing_key)?;
-        Ok((servers, clients))
+        let devices = DevicesJws::sign_devices(devices, version, signing, signing_key)?;
+        Ok((servers, devices))
     }
 }
 
@@ -262,10 +262,10 @@ dns_records:
 
     /// The state of a node after an import, which includes writing and reading
     /// its file.
-    fn state(servers: ServersJws, clients: Option<ClientsJws>) -> ZoneState {
+    fn state(servers: ServersJws, devices: Option<DevicesJws>) -> ZoneState {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("sync.json");
-        Zone::new(servers, clients, SystemTime::now(), path.clone()).unwrap();
+        Zone::new(servers, devices, SystemTime::now(), path.clone()).unwrap();
         Zone::load(path).unwrap().snapshot()
     }
 
@@ -277,12 +277,12 @@ dns_records:
         let keys = Keys::new(&config.domain);
         let signing = keys.grant(&config.policy());
         let now = OffsetDateTime::now_utc();
-        let (servers, clients) = config.sign(&signing, &keys.signing_key, now).unwrap();
+        let (servers, devices) = config.sign(&signing, &keys.signing_key, now).unwrap();
         // Clients get the servers snapshot, which describes no device.
         let public = serde_json::to_string(&servers.payload).unwrap();
         assert!(!public.contains("NAS") && signing.seed_descriptions.is_empty());
 
-        let state = state(servers, Some(clients));
+        let state = state(servers, Some(devices));
         assert_eq!(NetworkConfig::from_zone_state(&state).unwrap(), config);
         let members = [1, 2, 3, 4, 5].map(|byte| {
             let id = SecretKey::from_bytes(&[byte; 32]).public();
@@ -327,22 +327,22 @@ dns_records:
                 {"name": "both.example.vpn", "value": [id(5), id(2), "2001:db8::1"]},
             ],
         });
-        let clients = json!({
+        let devices = json!({
             "format": 1,
             "version": version,
             "signing": grant,
             "members": [old_seed(1, "Laptop"), old_seed(2, "NAS"), old_seed(3, "Phone")],
         });
         let servers = keys.sign_json(servers, &keys.signing_key);
-        let clients = keys.sign_json(clients, &keys.signing_key);
-        let invite = Invite::from_parts(&servers, Some(&clients)).unwrap();
+        let devices = keys.sign_json(devices, &keys.signing_key);
+        let invite = Invite::from_parts(&servers, Some(&devices)).unwrap();
         // Older peers and the state file get it unchanged.
         assert_eq!(
-            (&invite.servers.jws, &invite.clients.as_ref().unwrap().jws),
-            (&servers, &clients)
+            (&invite.servers.jws, &invite.devices.as_ref().unwrap().jws),
+            (&servers, &devices)
         );
 
-        let state = state(invite.servers, invite.clients);
+        let state = state(invite.servers, invite.devices);
         let mut expected = config.clone();
         // It had no description.
         expected.devices[4].description = "web.example.vpn".into();
@@ -375,8 +375,8 @@ dns_records:
         // Saving it uses the new format, even with the old signing key.
         let signing = &state.servers.signing;
         let now = OffsetDateTime::now_utc();
-        let (servers, clients) = exported.sign(signing, &keys.signing_key, now).unwrap();
-        for (jws, key) in [(&servers.jws, "dns_records"), (&clients.jws, "devices")] {
+        let (servers, devices) = exported.sign(signing, &keys.signing_key, now).unwrap();
+        for (jws, key) in [(&servers.jws, "dns_records"), (&devices.jws, "devices")] {
             let payload = jws.split('.').nth(1).unwrap();
             let payload = data_encoding::BASE64URL_NOPAD
                 .decode(payload.as_bytes())
@@ -384,7 +384,7 @@ dns_records:
             let payload: serde_json::Value = serde_json::from_slice(&payload).unwrap();
             assert!(payload[key].is_array(), "{payload}");
         }
-        let state = self::state(servers, Some(clients));
+        let state = self::state(servers, Some(devices));
         assert_eq!(NetworkConfig::from_zone_state(&state).unwrap(), exported);
     }
 

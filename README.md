@@ -30,7 +30,7 @@ virtual networks for access-rights management.
 - **DNS** — each network defines which domain belongs to it (e.g. mymesh.vpn).
   You manage all DNS records for that domain (e.g. phone.mymesh.vpn points to your phone) via the signing grant.
   The network name may carry `@`-separated identifiers (e.g. mymesh.vpn@10-dev) so overlapping networks can share a domain.
-  Clients don't get any information about the clients list. They only know the network's servers and seeds.
+  Clients don't get any information about the devices list. They only know the network's servers and seeds.
 - **Firewall rules** — expose no ports, all ports, or specific
   ports/ranges/protocols to members of selected networks. Outbound
   connections are tracked, so replies are allowed without exposing anything.
@@ -353,7 +353,7 @@ Any node of the network exports the client invite (the signed servers
 snapshot) with
 `autachi-vpn network invite <network> --out network.autachi-vpn`; the new node's
 EndpointID must already be listed in the network. A seed or server can also get
-a full invite (servers and clients) with `--to <endpoint-id>`, see
+a full invite (servers and devices) with `--to <endpoint-id>`, see
 [Invites](doc/custom-dns.md#invites).
 
 ```bash
@@ -419,7 +419,7 @@ trusted-network list as `autachi-vpn network list`.
   router role (subnet routing), loopback proxy and connection management.
 - [Root-signed networks](doc/custom-dns.md) — trust chain, network names,
   `network.yaml`, the `autachi-vpn network` commands and invites.
-- [Network sync](doc/sync.md) — how servers and clients snapshots reach every
+- [Network sync](doc/sync.md) — how servers and devices snapshots reach every
   node.
 - [DNS setup and troubleshooting](doc/dns-setup.md) — split DNS per platform,
   strict mode (`dns_upstreams`), manual Linux setup and cleanup.

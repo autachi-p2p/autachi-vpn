@@ -140,7 +140,7 @@ and has to join its networks again.
 
 ### Root-signed networks
 
-The data model (root grant → signing grant → clients and servers snapshots) is
+The data model (root grant → signing grant → devices and servers snapshots) is
 described in [Root-signed networks](custom-dns.md). Security-relevant rules:
 
 - Trusting a root takes over its full DNS domain and all subdomains. The
@@ -161,9 +161,9 @@ described in [Root-signed networks](custom-dns.md). Security-relevant rules:
   decision is the explicit `autachi-vpn network import`.
 - An expired signing grant is not used to serve state; importing an expired
   snapshot only uses its seeds to fetch a current chain.
-- Clients only receive the servers snapshot; the clients list is only
+- Clients only receive the servers snapshot; the devices list is only
   served to seeds and servers. A node that stops being one drops
-  its cached clients snapshot.
+  its cached devices snapshot.
 - Root and signing keys are stored in daemon state by default; `--offline` /
   `--out` keep the root outside state. Private keys are never included in
   invites. Over IPC, only root and the operator can export them.
@@ -310,12 +310,12 @@ Keep Autachi VPN updated and watch iroh's security advisories.
 ## Limitations
 
 - **Revocation is snapshot-based.** Removing a member takes effect when the
-  newer clients snapshot reaches a node; until then a removed member is still
+  newer devices snapshot reaches a node; until then a removed member is still
   accepted. Open networks have no revocation at all.
 - **Metadata is visible.** Packet sizes and timing are not padded. Discovery
   (n0 DNS/pkarr, mDNS on the LAN) publishes the EndpointID with its addresses,
   and relays see which EndpointIDs they connect.
-- **Client-only nodes don't know other clients.** Without the clients
+- **Client-only nodes don't know other clients.** Without the devices
   snapshot, a client-only node accepts inbound application connections only
   from the servers of a closed network.
 - **No security audit log.** Connections and rejections are only visible in

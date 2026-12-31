@@ -63,7 +63,7 @@ pub(super) struct Summary {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(crate) enum Offer {
-    /// The sender serves this network to the receiver. The clients
+    /// The sender serves this network to the receiver. The devices
     /// list is only offered when the receiver may fetch them.
     Available(SnapshotVersions),
     Rejected {
@@ -90,12 +90,12 @@ pub(super) enum FetchResponse {
     Rejected(SyncReject),
 }
 
-/// Signed clients and servers snapshots of one network, called `members` and
+/// Signed devices and servers snapshots of one network, called `members` and
 /// `dns` in the protocol.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FetchedNetwork {
     #[serde(rename = "members")]
-    pub clients: Option<String>,
+    pub devices: Option<String>,
     #[serde(rename = "dns")]
     pub servers: Option<String>,
 }

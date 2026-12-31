@@ -1,4 +1,4 @@
-//! The devices of a network, as the network YAML and the signed clients list
+//! The devices of a network, as the network YAML and the signed devices list
 //! describe them.
 
 use super::grant::normalize_description;

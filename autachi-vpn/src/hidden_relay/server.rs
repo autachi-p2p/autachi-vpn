@@ -92,9 +92,9 @@ pub fn start(
     key: RelaySecretKey,
     networks: Arc<Networks>,
 ) -> Result<AbortOnDropHandle<()>> {
-    if !networks.has_clients_list(&config.networks) {
+    if !networks.has_devices_list(&config.networks) {
         warn!(
-            "Hidden relay: this node doesn't have the clients list of any selected network yet, so \
+            "Hidden relay: this node doesn't have the devices list of any selected network yet, so \
              nobody can use the relay. It must be a seed or server of a closed network."
         );
     }

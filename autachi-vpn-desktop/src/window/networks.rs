@@ -48,7 +48,7 @@ fn network_entry(ui: &mut Ui, app: &mut App, zone: &ZoneInfo) {
 }
 
 fn summary(zone: &ZoneInfo) -> String {
-    // Without the list of clients, only the servers are known.
+    // Without the devices list, only the servers are known.
     let label = if zone.full_state {
         texts::devices()
     } else {

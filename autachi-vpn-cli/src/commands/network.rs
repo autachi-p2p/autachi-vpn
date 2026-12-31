@@ -464,11 +464,11 @@ pub async fn import(
         assume_yes,
         stdin_taken: matches!(source, ImportSource::Stdin),
     };
-    if let Some((servers, clients)) = Invite::split(&text) {
+    if let Some((servers, devices)) = Invite::split(&text) {
         if signing.is_some() {
             bail!("--signing is only used when importing network.yaml");
         }
-        let invite = Invite::from_parts(servers, clients)?;
+        let invite = Invite::from_parts(servers, devices)?;
         return import_invite(config_dir, invite, prompt).await;
     }
     import_network_yaml(config_dir, &text, signing, prompt).await
@@ -516,7 +516,7 @@ async fn import_invite(config_dir: &Path, invite: Invite, prompt: Prompt) -> Res
         config_dir,
         ControlRequest::ImportBundle {
             servers: invite.servers.jws,
-            clients: invite.clients.map(|clients| clients.jws),
+            devices: invite.devices.map(|devices| devices.jws),
             replace: None,
         },
     )
@@ -538,12 +538,12 @@ async fn import_network_yaml(
         config.verify(&signing)?;
         confirm_new_root(config_dir, &signing.root, prompt).await?;
         let now = OffsetDateTime::now_utc();
-        let (servers, clients) = config.sign(&signing, &signing_key, now)?;
+        let (servers, devices) = config.sign(&signing, &signing_key, now)?;
         let response = super::request(
             config_dir,
             ControlRequest::ImportBundle {
                 servers: servers.jws,
-                clients: Some(clients.jws),
+                devices: Some(devices.jws),
                 replace: None,
             },
         )
@@ -741,9 +741,9 @@ fn print_zone_details(zone: &ZoneInfo) {
         println!("Servers version: {version}");
     }
     if zone.full_state {
-        let version = zone.clients_version.as_deref().unwrap_or("unknown");
+        let version = zone.devices_version.as_deref().unwrap_or("unknown");
         println!(
-            "Members:         {} (clients version {version})",
+            "Members:         {} (devices version {version})",
             zone.member_count
         );
     } else {

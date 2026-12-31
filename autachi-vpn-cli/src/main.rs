@@ -201,7 +201,7 @@ enum NetworkCommand {
         #[arg(value_name = "ROOT_OR_NETWORK_NAME")]
         selector: String,
         /// Target EndpointID: seeds and servers also get the
-        /// clients snapshot (e.g. when they are offline or need a full
+        /// devices snapshot (e.g. when they are offline or need a full
         /// re-sync); requires full state
         #[arg(long)]
         to: Option<String>,

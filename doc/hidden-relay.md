@@ -32,10 +32,10 @@ Other iroh-based apps on your devices can use the same relays (see
 
 The relay must know who is a member (server or client; seeds count too, so that
 everybody can sync with them). So it has to run on a node which has
-access to the clients list, i.e. it's a seed or a server in the
+access to the devices list, i.e. it's a seed or a server in the
 network config.
 
-Note: Open networks ignore the clients list and can't use hidden relays.
+Note: Open networks ignore the devices list and can't use hidden relays.
 
 1. Enable the relay in the server's `config.yaml` (`autachi-vpn config dump`, edit,
    `autachi-vpn config load`):

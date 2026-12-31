@@ -748,7 +748,7 @@ impl VpnProtocol {
         }))
     }
 
-    /// Recomputes cached peer permissions when the clients list or trust
+    /// Recomputes cached peer permissions when the devices list or trust
     /// changes, and once per minute to enforce signing-grant expiry. A peer
     /// that loses its last authorized network is disconnected; connections
     /// this node dialed for a still-authorized peer remain usable for the

@@ -2,7 +2,7 @@ use super::protocol::{Fetch, FetchResponse, SyncReject};
 use super::session::fetch_response;
 use super::*;
 use crate::networks::{
-    ClientsJws, Device, GrantPolicy, GrantSecretKey, NetworkRelays, RootGrant, ServersJws,
+    Device, DevicesJws, GrantPolicy, GrantSecretKey, NetworkRelays, RootGrant, ServersJws,
     SigningGrant,
 };
 use iroh::address_lookup::EndpointData;
@@ -68,7 +68,7 @@ impl TestNetwork {
         ServersJws::sign(&yaml, version, &self.signing, &self.signing_key).unwrap()
     }
 
-    fn clients(&self, version: OffsetDateTime, clients: &[EndpointId]) -> ClientsJws {
+    fn devices(&self, version: OffsetDateTime, clients: &[EndpointId]) -> DevicesJws {
         let devices = clients
             .iter()
             .map(|client| Device {
@@ -78,7 +78,7 @@ impl TestNetwork {
                 dns: Default::default(),
             })
             .collect();
-        ClientsJws::sign_devices(devices, version, &self.signing, &self.signing_key).unwrap()
+        DevicesJws::sign_devices(devices, version, &self.signing, &self.signing_key).unwrap()
     }
 }
 
@@ -129,11 +129,11 @@ impl Node {
         }
     }
 
-    async fn import(&self, servers: &ServersJws, clients: Option<&ClientsJws>) -> Arc<Zone> {
+    async fn import(&self, servers: &ServersJws, devices: Option<&DevicesJws>) -> Arc<Zone> {
         self.networks
             .import_bundle(
                 &servers.jws,
-                clients.map(|clients| clients.jws.as_str()),
+                devices.map(|devices| devices.jws.as_str()),
                 None,
                 None,
             )
@@ -241,7 +241,7 @@ async fn fetch_returns_current_snapshots() {
     let network = TestNetwork::new("example.vpn", &[seed.id, app.id], now);
     seed.import(
         &network.servers(secs(now, 1), &[]),
-        Some(&network.clients(now, &[])),
+        Some(&network.devices(now, &[])),
     )
     .await;
     seed.start(false).await;
@@ -254,7 +254,7 @@ async fn fetch_returns_current_snapshots() {
         .await
         .unwrap();
     assert!(fetched.servers.is_some());
-    assert!(fetched.clients.is_some(), "a seed receives the clients");
+    assert!(fetched.devices.is_some(), "a seed receives the devices");
 
     let missing = app
         .networks
@@ -279,8 +279,8 @@ async fn fetch_response_only_carries_what_the_requester_lacks_and_may_see() {
     let stranger = SecretKey::generate().public();
     let network = TestNetwork::new("example.vpn", &[seed.id], now);
     let servers = network.servers(secs(now, 1), &[server]);
-    let clients = network.clients(secs(now, 1), &[server, client]);
-    let zone = seed.import(&servers, Some(&clients)).await;
+    let devices = network.devices(secs(now, 1), &[server, client]);
+    let zone = seed.import(&servers, Some(&devices)).await;
     seed.start(false).await;
 
     let fetch = |have: SnapshotVersions| Fetch {
@@ -288,7 +288,7 @@ async fn fetch_response_only_carries_what_the_requester_lacks_and_may_see() {
         have,
     };
     let full = zone.read(ZoneState::versions);
-    // (requester, have, servers sent, clients sent / rejection)
+    // (requester, have, servers sent, devices sent / rejection)
     let tests = [
         (server, SnapshotVersions::default(), Ok((true, true))),
         (client, SnapshotVersions::default(), Ok((true, false))),
@@ -297,7 +297,7 @@ async fn fetch_response_only_carries_what_the_requester_lacks_and_may_see() {
             server,
             SnapshotVersions {
                 servers: full.servers.clone(),
-                clients: None,
+                devices: None,
             },
             Ok((false, true)),
         ),
@@ -310,7 +310,7 @@ async fn fetch_response_only_carries_what_the_requester_lacks_and_may_see() {
     for (requester, have, expected) in tests {
         let response = fetch_response(&seed.networks, requester, &fetch(have.clone()));
         let actual = match response {
-            FetchResponse::Network(data) => Ok((data.servers.is_some(), data.clients.is_some())),
+            FetchResponse::Network(data) => Ok((data.servers.is_some(), data.devices.is_some())),
             FetchResponse::Rejected(reason) => Err(reason),
         };
         assert_eq!(actual, expected, "requester {requester}, have {have:?}");
@@ -324,9 +324,9 @@ async fn client_pulls_initial_and_later_updates() {
     let mut seed = Node::new();
     let mut client = Node::new();
     let network = TestNetwork::new("example.vpn", &[seed.id], now);
-    let clients = network.clients(now, &[client.id]);
+    let devices = network.devices(now, &[client.id]);
     let seed_zone = seed
-        .import(&network.servers(secs(now, 2), &[]), Some(&clients))
+        .import(&network.servers(secs(now, 2), &[]), Some(&devices))
         .await;
     let client_zone = client
         .import(&network.servers(secs(now, 1), &[]), None)
@@ -371,7 +371,7 @@ async fn networks_share_one_connection_per_peer() {
     for network in [&network_a, &network_b] {
         seed.import(
             &network.servers(secs(now, 2), &[]),
-            Some(&network.clients(now, &[app.id])),
+            Some(&network.devices(now, &[app.id])),
         )
         .await;
     }
@@ -423,12 +423,12 @@ async fn server_pair_keeps_one_connection_and_syncs_both_ways() {
     let mut a = Node::new();
     let mut b = Node::new();
     let network = TestNetwork::new("example.vpn", &[a.id, b.id], now);
-    let clients = network.clients(now, &[]);
+    let devices = network.devices(now, &[]);
     let a_zone = a
-        .import(&network.servers(secs(now, 1), &[]), Some(&clients))
+        .import(&network.servers(secs(now, 1), &[]), Some(&devices))
         .await;
     let b_zone = b
-        .import(&network.servers(secs(now, 1), &[]), Some(&clients))
+        .import(&network.servers(secs(now, 1), &[]), Some(&devices))
         .await;
     a.start(false).await;
     b.start(false).await;
@@ -474,7 +474,7 @@ async fn server_pair_keeps_one_connection_and_syncs_both_ways() {
 }
 
 #[tokio::test]
-async fn promoted_client_receives_clients_with_the_new_servers() {
+async fn promoted_client_receives_devices_with_the_new_servers() {
     let now = OffsetDateTime::now_utc();
     let mut seed = Node::new();
     let mut client = Node::new();
@@ -487,7 +487,7 @@ async fn promoted_client_receives_clients_with_the_new_servers() {
     let seed_zone = seed
         .import(
             &network.servers(secs(now, 2), &[client.id]),
-            Some(&network.clients(secs(now, 2), &[client.id])),
+            Some(&network.devices(secs(now, 2), &[client.id])),
         )
         .await;
     seed.start(false).await;
@@ -510,13 +510,13 @@ async fn newer_signing_grant_wins_over_a_higher_version() {
     let mut seed = Node::new();
     let mut client = Node::new();
     let mut network = TestNetwork::new("example.vpn", &[seed.id], now);
-    let clients = |network: &TestNetwork| network.clients(now, &[client.id]);
+    let devices = |network: &TestNetwork| network.devices(now, &[client.id]);
     let client_zone = client
         .import(&network.servers(secs(now, 10), &[]), None)
         .await;
     network.regrant(&[seed.id], secs(now, 1));
     let rotated = network.servers(secs(now, 5), &[]);
-    seed.import(&rotated, Some(&clients(&network))).await;
+    seed.import(&rotated, Some(&devices(&network))).await;
     seed.start(false).await;
     client.start(true).await;
     client.knows(&seed);
@@ -538,7 +538,7 @@ fn mobile_refresh_is_four_hourly_with_failure_backoff() {
     let network = TestNetwork::new("example.vpn", &[node.id], OffsetDateTime::now_utc());
     let zone = runtime.block_on(node.import(
         &network.servers(OffsetDateTime::now_utc(), &[]),
-        Some(&network.clients(OffsetDateTime::now_utc(), &[])),
+        Some(&network.devices(OffsetDateTime::now_utc(), &[])),
     ));
     let now = SystemTime::now();
     let mut state = zone.snapshot();
@@ -558,19 +558,19 @@ fn mobile_refresh_is_four_hourly_with_failure_backoff() {
 }
 
 #[test]
-fn client_only_role_drops_the_clients_list() {
+fn client_only_role_drops_the_devices_list() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let node = Node::new();
     let peer = SecretKey::generate().public();
     let network = TestNetwork::new("example.vpn", &[peer], OffsetDateTime::now_utc());
     let zone = runtime.block_on(node.import(
         &network.servers(OffsetDateTime::now_utc(), &[]),
-        Some(&network.clients(OffsetDateTime::now_utc(), &[])),
+        Some(&network.devices(OffsetDateTime::now_utc(), &[])),
     ));
     assert!(zone.snapshot().is_full_state());
-    assert!(zone.drop_clients_if_client_only(node.id).unwrap());
+    assert!(zone.drop_devices_if_client_only(node.id).unwrap());
     assert!(!zone.snapshot().is_full_state());
-    assert!(!zone.drop_clients_if_client_only(node.id).unwrap());
+    assert!(!zone.drop_devices_if_client_only(node.id).unwrap());
 }
 
 #[test]
@@ -582,7 +582,7 @@ fn candidates_are_seeds_and_servers_without_self() {
     let network = TestNetwork::new("example.vpn", &[node.id, seed], OffsetDateTime::now_utc());
     let zone = runtime.block_on(node.import(
         &network.servers(OffsetDateTime::now_utc(), &[server]),
-        Some(&network.clients(OffsetDateTime::now_utc(), &[server])),
+        Some(&network.devices(OffsetDateTime::now_utc(), &[server])),
     ));
     let candidates = zone.read(|state| sync_candidates(state, node.id));
     assert_eq!(candidates, BTreeSet::from([seed, server]));
@@ -595,8 +595,8 @@ async fn stored_and_sent_names_are_stable() {
     let now = OffsetDateTime::now_utc();
     let node = Node::new();
     let network = TestNetwork::new("a.example", &[node.id], now);
-    let (servers, clients) = (network.servers(now, &[]), network.clients(now, &[node.id]));
-    let zone = node.import(&servers, Some(&clients)).await;
+    let (servers, devices) = (network.servers(now, &[]), network.devices(now, &[node.id]));
+    let zone = node.import(&servers, Some(&devices)).await;
 
     let decode = |part: &str| {
         data_encoding::BASE64URL_NOPAD
@@ -607,18 +607,18 @@ async fn stored_and_sent_names_are_stable() {
     let versions = zone.read(|state| state.versions());
     let fetched = FetchedNetwork {
         servers: Some(servers.jws.clone()),
-        clients: Some(clients.jws.clone()),
+        devices: Some(devices.jws.clone()),
     };
     let cases = [
         ("servers payload", payload(&servers.jws), "servers"),
-        ("clients payload", payload(&clients.jws), "devices"),
+        ("devices payload", payload(&devices.jws), "devices"),
         (
             "stored servers",
             std::fs::read(zone.path()).unwrap(),
             "entries",
         ),
         (
-            "stored clients",
+            "stored devices",
             std::fs::read(zone.path()).unwrap(),
             "members",
         ),
@@ -628,7 +628,7 @@ async fn stored_and_sent_names_are_stable() {
             "dns",
         ),
         (
-            "clients summary",
+            "devices summary",
             serde_json::to_vec(&versions).unwrap(),
             "members",
         ),
@@ -638,7 +638,7 @@ async fn stored_and_sent_names_are_stable() {
             "dns",
         ),
         (
-            "fetched clients",
+            "fetched devices",
             serde_json::to_vec(&fetched).unwrap(),
             "members",
         ),
@@ -655,19 +655,19 @@ async fn signed_documents_cannot_pass_as_another_kind() {
     let now = OffsetDateTime::now_utc();
     let node = Node::new();
     let network = TestNetwork::new("a.example", &[node.id], now);
-    let (servers, clients) = (network.servers(now, &[]), network.clients(now, &[node.id]));
+    let (servers, devices) = (network.servers(now, &[]), network.devices(now, &[node.id]));
     let documents = [
         ("root grant", &servers.signing.root.jws),
         ("signing grant", &servers.signing.jws),
         ("servers", &servers.jws),
-        ("clients", &clients.jws),
+        ("devices", &devices.jws),
     ];
     for (kind, jws) in documents {
         let parsed = [
             ("root grant", RootGrant::parse_and_verify(jws).err()),
             ("signing grant", SigningGrant::parse_embedded(jws).err()),
             ("servers", ServersJws::parse_embedded(jws).err()),
-            ("clients", ClientsJws::parse_embedded(jws).err()),
+            ("devices", DevicesJws::parse_embedded(jws).err()),
         ];
         for (parsed_as, error) in parsed {
             // Rejected because of the payload, not e.g. because of its key.

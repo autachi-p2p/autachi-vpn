@@ -1,4 +1,4 @@
-//! Signed clients and servers snapshot sync over iroh: summaries are pushed,
+//! Signed devices and servers snapshot sync over iroh: summaries are pushed,
 //! snapshots are pulled.
 //!
 //! There are two node types with different sync behavior:
@@ -28,7 +28,7 @@ pub use protocol::FetchedNetwork;
 
 use super::snapshot::SnapshotVersions;
 use super::{
-    ClientsJws, IS_MOBILE, MOBILE_REFRESH_AGE, MOBILE_REFRESH_RETRY, Networks, ServersJws,
+    DevicesJws, IS_MOBILE, MOBILE_REFRESH_AGE, MOBILE_REFRESH_RETRY, Networks, ServersJws,
     SyncOutcome, Zone, ZoneState,
 };
 use anyhow::{Context, Result, bail};
@@ -186,8 +186,8 @@ impl Networks {
     }
 
     /// Applies snapshots received from a peer. Each snapshot is checked on
-    /// its own, so an expired clients snapshot cannot block a servers update and
-    /// clients are accepted when the new servers snapshot makes this node a server.
+    /// its own, so an expired devices snapshot cannot block a servers update and
+    /// a devices list is accepted when the new servers snapshot makes this node a server.
     /// Returns whether anything changed.
     pub(super) fn apply_snapshots(
         self: &Arc<Self>,
@@ -202,45 +202,45 @@ impl Networks {
             .map(|jws| ServersJws::parse_and_verify(jws, &root))
             .transpose()?
             .filter(|servers| servers.is_usable_now(&root));
-        let clients = data
-            .clients
+        let devices = data
+            .devices
             .as_deref()
-            .map(|jws| ClientsJws::parse_and_verify(jws, &root))
+            .map(|jws| DevicesJws::parse_and_verify(jws, &root))
             .transpose()?
-            .filter(|clients| clients.is_usable_now(&root));
-        // The role follows the newest servers, which may arrive with the clients.
+            .filter(|devices| devices.is_usable_now(&root));
+        // The role follows the newest servers, which may arrive with the devices list.
         let full_state = zone.read(|state| match &servers {
             Some(servers) if servers.summary().is_newer_than(state.servers.summary()) => {
                 servers.is_sync_capable(self_id)
             }
             _ => state.is_sync_capable(self_id),
         });
-        if clients.is_some() && !full_state {
+        if devices.is_some() && !full_state {
             debug!(
-                "Ignoring clients snapshot for client-only network {}",
+                "Ignoring devices snapshot for client-only network {}",
                 zone.fingerprint
             );
         }
-        let clients = clients.filter(|_| full_state);
+        let devices = devices.filter(|_| full_state);
 
         let now = SystemTime::now();
-        let applied = zone.apply(servers, clients, now, false)?;
-        let clients_dropped = self.drop_clients_list(zone)?;
-        if applied || clients_dropped {
+        let applied = zone.apply(servers, devices, now, false)?;
+        let devices_dropped = self.drop_devices_list(zone)?;
+        if applied || devices_dropped {
             self.zones_changed();
-            let (servers, clients) = zone.read(|state| {
+            let (servers, devices) = zone.read(|state| {
                 (
                     state.servers.payload.version.clone(),
                     state
-                        .clients
+                        .devices
                         .as_ref()
-                        .map(|clients| clients.payload.version.clone()),
+                        .map(|devices| devices.payload.version.clone()),
                 )
             });
             info!(
-                "Updated network {} to servers {servers} / clients {}",
+                "Updated network {} to servers {servers} / devices {}",
                 zone.fingerprint,
-                clients.as_deref().unwrap_or("none")
+                devices.as_deref().unwrap_or("none")
             );
         }
         if applied && let Some(events) = self.sync_events.get() {

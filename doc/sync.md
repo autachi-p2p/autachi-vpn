@@ -1,6 +1,6 @@
 # Network sync
 
-Signed clients and servers snapshots spread between the nodes of a network.
+Signed devices and servers snapshots spread between the nodes of a network.
 Snapshot summaries are pushed; snapshots are pulled. Code:
 `autachi-vpn/src/networks/sync/`.
 
@@ -14,7 +14,7 @@ Snapshot summaries are pushed; snapshots are pulled. Code:
   further failure of the slot; the failed peer is not used for that network
   for at least 3 seconds.
 - Clients are offered the servers snapshot only; seeds and servers are also
-  offered the clients snapshot. Both servers of a pair pull from each other over the
+  offered the devices snapshot. Both servers of a pair pull from each other over the
   shared connection. Clients only pull and never serve.
 
 ## Connections
@@ -37,7 +37,7 @@ length).
   summaries, or a rejection reason such as `not_authorized`) and `keep_open`
   (whether the sender still selects the receiver). The other side answers only
   for the networks the initiator named, so it never reveals other networks.
-- On the wire and in `sync.json`, the clients snapshot is still called `members`,
+- On the wire and in `sync.json`, the devices snapshot is still called `members`,
   and the servers snapshot `dns` or `entries`. Renaming them would break the sync
   with older versions.
 - Nodes still accept and pass on snapshots in the previous signed format, but
@@ -57,7 +57,7 @@ length).
   than `have`, or a rejection reason. The same offer is not pulled twice.
   Responses are limited to 16 at a time per node. Joining and manual or
   mobile refreshes send the same fetch on a fresh connection.
-- A node whose new servers snapshot makes it a server accepts the clients
+- A node whose new servers snapshot makes it a server accepts the devices
   snapshot that arrives with it. Expired snapshots are ignored individually.
 
 ## Mobile

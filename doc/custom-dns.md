@@ -112,7 +112,8 @@ relay_sets:
         key: <output of `autachi-vpn relay-key` on the relay>
     data_over_relay: true
 servers:
-  - name: server.mymesh.vpn
+  - description: Home server
+    name: server.mymesh.vpn
     value: <endpoint-id-z32>
 clients:
   - endpoint: <endpoint-id-z32>
@@ -159,7 +160,8 @@ clients:
   direct path exists; otherwise they only help with hole punching. n0 relays
   never carry tunneled traffic.
 - `servers` entries default to `type: AAAA` and `ttl: 60`, so most only need
-  `name` and `value`.
+  `name` and `value`. The optional `description` says which device it is, see
+  [Servers](#servers).
 
 ## Commands
 
@@ -449,6 +451,11 @@ servers:
 - `name` and `value` each take one string or a list. Every listed name gets
   every listed value, so one entry can map many names to many addresses.
   Duplicates are removed and lists are sorted, except for TXT.
+- `description` is optional and only allowed if the value is exactly one
+  EndpointID. It's signed as an entry of the clients list, which only seeds and
+  servers get, so clients can't see it. A device has one description: an export
+  shows it at the first record that only belongs to this device, and not under
+  `clients` anymore.
 - For `TXT`, the `value` list holds the character-strings (up to 255 bytes
   each) of a single record; use separate entries for separate TXT records.
 - A `CNAME` takes exactly one value, and no other record may share any of its
@@ -481,7 +488,8 @@ Every client needs a non-empty description.
   seed grants no access: the firewall and routers only accept members.
 - A node that stops being a seed or server for a network drops its
   cached clients snapshot.
-- Servers don't need a `clients` entry. Check their EndpointIDs carefully: every
+- Servers don't need a `clients` entry. One with the same description as the
+  server's record is allowed, a different one is an error. Check their EndpointIDs carefully: every
   EndpointID in an `AAAA` record is a member and gets access.
 - Open networks still store the clients list but ignore it for access.
 

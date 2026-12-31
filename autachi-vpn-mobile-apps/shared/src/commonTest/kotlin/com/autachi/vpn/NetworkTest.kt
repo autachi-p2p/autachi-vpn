@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class NetworkTest {
     @Test
@@ -20,6 +21,7 @@ class NetworkTest {
                   "validUntil": "2027-01-01T00:00:00Z",
                   "open": false,
                   "servers": ["nas.mymesh.vpn"],
+                  "serverWithoutPorts": true,
                   "memberCount": 3
                 }
               ]
@@ -33,6 +35,7 @@ class NetworkTest {
             assertEquals("mymesh.vpn", domain)
             assertEquals("2027-01-01T00:00:00Z", validUntil)
             assertEquals(listOf("nas.mymesh.vpn"), servers)
+            assertTrue(serverWithoutPorts)
             assertNull(signingValidUntil)
         }
     }

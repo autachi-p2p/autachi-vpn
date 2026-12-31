@@ -215,6 +215,7 @@
   <string name="firewall_help">อุปกรณ์อื่นเข้าถึงได้เฉพาะพอร์ตที่คุณเปิดที่นี่ อุปกรณ์นี้ต้องมีชื่อ DNS ในเครือข่ายด้วย เพื่อให้อุปกรณ์อื่นค้นหาพบ</string>
   <string name="firewall_closed">ปิดอยู่: อุปกรณ์อื่นเข้าถึงสิ่งใดในอุปกรณ์นี้ไม่ได้</string>
   <string name="edit_firewall">แก้ไขไฟร์วอลล์</string>
+  <string name="server_without_ports">อุปกรณ์นี้เป็นเซิร์ฟเวอร์ที่ไม่มีพอร์ตเปิดอยู่</string>
   <string name="rule_number">กฎ %1$s</string>
   <string name="open_for">เปิดสำหรับ</string>
   <string name="ports_hint">คั่นหลายรายการด้วยจุลภาค เช่น 443, 8000-9000, 53/udp</string>

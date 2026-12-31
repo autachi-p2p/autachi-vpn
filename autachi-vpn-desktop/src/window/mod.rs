@@ -25,6 +25,7 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 
 /// Starts the program as a window that belongs to a tray icon.
@@ -150,7 +151,19 @@ enum Screen {
 
 struct Notice {
     text: String,
-    is_error: bool,
+    kind: NoticeKind,
+}
+
+enum NoticeKind {
+    /// Stays until the user dismisses it.
+    Error,
+    /// Disappears by itself.
+    Message { until: Instant },
+}
+
+/// Long enough to notice and read a message.
+fn reading_time(text: &str) -> Duration {
+    Duration::from_secs(4) + Duration::from_millis(60) * text.chars().count() as u32
 }
 
 /// Asks before something that can't be undone or needs trust.
@@ -335,14 +348,16 @@ impl App {
         let first = chars.next().map(|first| first.to_uppercase());
         self.notice = Some(Notice {
             text: first.into_iter().flatten().chain(chars).collect(),
-            is_error: true,
+            kind: NoticeKind::Error,
         });
     }
 
     fn show_message(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        let until = Instant::now() + reading_time(&text);
         self.notice = Some(Notice {
-            text: text.into(),
-            is_error: false,
+            text,
+            kind: NoticeKind::Message { until },
         });
     }
 
@@ -375,13 +390,34 @@ impl App {
         if theme::nav_item(ui, texts::settings(), is_settings) && !is_general {
             go = Some(|app| settings::open(app, Part::General));
         }
-        let Some(go) = go else { return };
-        let has_changes = match &self.screen {
+        if let Some(go) = go {
+            self.leave(self.has_changes(), go);
+        }
+    }
+
+    /// Whether the current page has changes that aren't saved.
+    fn has_changes(&self) -> bool {
+        match &self.screen {
             Screen::Network(page) => page.has_changes(),
             Screen::Settings(page) => page.has_changes(),
             Screen::Home | Screen::Networks | Screen::Create(_) => false,
-        };
-        self.leave(has_changes, go);
+        }
+    }
+
+    /// Warns about the `networks` where this device is a server without open
+    /// ports.
+    fn ports_warning(&mut self, ui: &mut Ui, networks: &[String]) {
+        let text = format!("{}: {}", texts::server_without_ports(), networks.join(", "));
+        let is_firewall =
+            matches!(&self.screen, Screen::Settings(page) if page.part == Part::Firewall);
+        // The settings are missing if the user may not change them.
+        let can_edit = self.documents.is_some() && self.task.is_none() && !is_firewall;
+        let button = can_edit.then(texts::edit_firewall);
+        if theme::warning_bar(ui, &text, button) {
+            self.leave(self.has_changes(), |app| {
+                settings::open(app, Part::Firewall);
+            });
+        }
     }
 
     fn notices(&mut self, ui: &mut Ui) {
@@ -393,7 +429,7 @@ impl App {
         }
         let mut dismissed = false;
         if let Some(notice) = &self.notice {
-            dismissed = theme::snackbar(ui, &notice.text, notice.is_error);
+            dismissed = theme::snackbar(ui, &notice.text, matches!(notice.kind, NoticeKind::Error));
         }
         if dismissed {
             self.notice = None;
@@ -445,9 +481,27 @@ impl App {
         }
     }
 
+    /// Hides a message once its time is over.
+    fn expire_notice(&mut self) {
+        let Some(Notice {
+            kind: NoticeKind::Message { until },
+            ..
+        }) = &self.notice
+        else {
+            return;
+        };
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            self.notice = None;
+        } else {
+            self.ctx.request_repaint_after(remaining);
+        }
+    }
+
     fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.dropped_files(&ctx);
+        self.expire_notice();
         if let Some(screen) = self.next_screen.take() {
             self.screen = screen;
         }
@@ -455,6 +509,13 @@ impl App {
             ui.disable();
         }
 
+        let closed_servers = self.service.servers_without_ports().to_vec();
+        if !closed_servers.is_empty() {
+            egui::Panel::top("warning")
+                .frame(egui::Frame::NONE)
+                .show_separator_line(false)
+                .show(ui, |ui| self.ports_warning(ui, &closed_servers));
+        }
         egui::Panel::left("navigation")
             .resizable(false)
             .show_separator_line(false)

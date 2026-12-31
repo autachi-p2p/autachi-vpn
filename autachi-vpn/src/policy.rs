@@ -142,6 +142,16 @@ impl PolicyRuntime {
         })
     }
 
+    /// See [`AccessControl::servers_without_ports`]. Changes are announced by
+    /// [`Networks::network_changes`].
+    pub fn servers_without_ports(&self) -> Vec<String> {
+        let networks = &self.targets.networks;
+        let Some(endpoint) = networks.self_id() else {
+            return Vec::new();
+        };
+        self.access.servers_without_ports(endpoint, networks)
+    }
+
     pub fn firewall_document(&self) -> String {
         self.documents
             .read()

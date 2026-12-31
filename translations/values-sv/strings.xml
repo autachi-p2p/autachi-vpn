@@ -215,6 +215,7 @@
   <string name="firewall_help">Andra enheter kan bara nå de portar som du öppnar här. Den här enheten behöver också ett DNS-namn i nätverket så att de andra kan hitta den.</string>
   <string name="firewall_closed">Stängd: andra enheter kan inte nå något på den här enheten.</string>
   <string name="edit_firewall">Redigera brandvägg</string>
+  <string name="server_without_ports">Den här enheten är en server utan öppna portar</string>
   <string name="rule_number">Regel %1$s</string>
   <string name="open_for">Öppen för</string>
   <string name="ports_hint">Skilj flera åt med kommatecken, t.ex. 443, 8000-9000, 53/udp</string>

@@ -215,6 +215,7 @@
   <string name="firewall_help">Οι άλλες συσκευές έχουν πρόσβαση μόνο στις θύρες που ανοίγετε εδώ. Αυτή η συσκευή χρειάζεται και ένα όνομα DNS στο δίκτυο, ώστε να τη βρίσκουν οι άλλες.</string>
   <string name="firewall_closed">Κλειστό: οι άλλες συσκευές δεν έχουν πρόσβαση σε τίποτα σε αυτή τη συσκευή.</string>
   <string name="edit_firewall">Επεξεργασία τείχους προστασίας</string>
+  <string name="server_without_ports">Αυτή η συσκευή είναι διακομιστής χωρίς ανοιχτές θύρες</string>
   <string name="rule_number">Κανόνας %1$s</string>
   <string name="open_for">Ανοιχτό για</string>
   <string name="ports_hint">Χωρίστε πολλές με κόμματα, π.χ. 443, 8000-9000, 53/udp</string>

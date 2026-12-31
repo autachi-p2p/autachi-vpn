@@ -97,10 +97,6 @@ public class VpnViewModel(
             }
 
             launch {
-                networks.value = service.listNetworks()
-            }
-
-            launch {
                 try {
                     loadSettings()
                 } catch (e: CancellationException) {
@@ -110,6 +106,11 @@ public class VpnViewModel(
                 }
             }
         }
+    }
+
+    /** Loads the networks, which can change while nobody looks at the app. */
+    public fun loadNetworks() {
+        launch { reloadNetworks() }
     }
 
     /** Bring the tunnel up. */
@@ -147,6 +148,8 @@ public class VpnViewModel(
                 throw SettingsException(getString(Res.string.enter_dns_server))
             }
             service.saveSettings(settings)
+            // The firewall may have changed.
+            reloadNetworks()
             service.restart()
             loadSettings()
             _message.value = getString(Res.string.settings_saved)

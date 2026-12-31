@@ -215,6 +215,7 @@
   <string name="firewall_help">Andere apparaten kunnen alleen de poorten bereiken die je hier opent. Dit apparaat heeft ook een DNS-naam in het netwerk nodig, zodat de andere het kunnen vinden.</string>
   <string name="firewall_closed">Gesloten: andere apparaten kunnen niets op dit apparaat bereiken.</string>
   <string name="edit_firewall">Firewall bewerken</string>
+  <string name="server_without_ports">Dit apparaat is een server zonder open poorten</string>
   <string name="rule_number">Regel %1$s</string>
   <string name="open_for">Open voor</string>
   <string name="ports_hint">Scheid meerdere met komma's, bijv. 443, 8000-9000, 53/udp</string>

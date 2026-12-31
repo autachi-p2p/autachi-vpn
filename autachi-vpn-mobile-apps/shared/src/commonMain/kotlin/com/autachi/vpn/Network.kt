@@ -21,6 +21,8 @@ public data class NetworkInfo(
     public val open: Boolean,
     /** The DNS names of each device that members can connect to. */
     public val servers: List<String>,
+    /** Whether this device is a server in the network but opens no ports. */
+    public val serverWithoutPorts: Boolean,
 )
 
 /** What an invite would join, shown before the user agrees to trust it. */

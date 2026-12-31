@@ -32,10 +32,14 @@ pub fn show(ui: &mut Ui, app: &mut App) {
 }
 
 fn network_entry(ui: &mut Ui, app: &mut App, zone: &ZoneInfo) {
+    let has_no_ports = app.service.servers_without_ports().contains(&zone.domain);
     let clicked = theme::list_entry(ui, &zone.domain, |ui| {
         theme::hint(ui, &summary(zone));
         if !zone.valid_now {
             theme::error(ui, texts::root_key_expired());
+        }
+        if has_no_ports {
+            theme::error(ui, texts::server_without_ports());
         }
     });
     if clicked {

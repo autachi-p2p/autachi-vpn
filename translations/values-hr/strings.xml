@@ -215,6 +215,7 @@
   <string name="firewall_help">Drugi uređaji mogu pristupiti samo priključcima koje ovdje otvorite. Ovaj uređaj u mreži treba i DNS naziv kako bi ga drugi pronašli.</string>
   <string name="firewall_closed">Zatvoreno: drugi uređaji ne mogu pristupiti ničemu na ovom uređaju.</string>
   <string name="edit_firewall">Uredi vatrozid</string>
+  <string name="server_without_ports">Ovaj uređaj je poslužitelj bez otvorenih priključaka</string>
   <string name="rule_number">Pravilo %1$s</string>
   <string name="open_for">Otvoreno za</string>
   <string name="ports_hint">Više njih odvojite zarezima, npr. 443, 8000-9000, 53/udp</string>

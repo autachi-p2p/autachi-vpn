@@ -215,6 +215,7 @@
   <string name="firewall_help">మీరు ఇక్కడ తెరిచే పోర్ట్‌లను మాత్రమే ఇతర పరికరాలు చేరుకోగలవు. ఇతర పరికరాలు దీన్ని కనుగొనడానికి, నెట్‌వర్క్‌లో ఈ పరికరానికి DNS పేరు కూడా అవసరం.</string>
   <string name="firewall_closed">మూసి ఉంది: ఇతర పరికరాలు ఈ పరికరంలో దేనినీ చేరుకోలేవు.</string>
   <string name="edit_firewall">ఫైర్‌వాల్‌ను సవరించండి</string>
+  <string name="server_without_ports">ఈ పరికరం తెరిచిన పోర్ట్‌లు లేని సర్వర్</string>
   <string name="rule_number">నియమం %1$s</string>
   <string name="open_for">వీటికి తెరిచి ఉంది</string>
   <string name="ports_hint">ఒకటి కంటే ఎక్కువ ఉంటే కామాలతో వేరు చేయండి, ఉదా. 443, 8000-9000, 53/udp</string>

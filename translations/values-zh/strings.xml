@@ -215,6 +215,7 @@
   <string name="firewall_help">其他设备只能访问您在此处开放的端口。此设备还需要在网络中有一个 DNS 名称，以便其他设备找到它。</string>
   <string name="firewall_closed">已关闭：其他设备无法访问此设备上的任何内容。</string>
   <string name="edit_firewall">编辑防火墙</string>
+  <string name="server_without_ports">此设备是服务器，但没有开放的端口</string>
   <string name="rule_number">规则 %1$s</string>
   <string name="open_for">开放给</string>
   <string name="ports_hint">多个端口用逗号分隔，例如 443, 8000-9000, 53/udp</string>

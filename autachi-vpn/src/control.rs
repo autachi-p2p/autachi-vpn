@@ -242,6 +242,9 @@ pub struct NodeStatus {
     pub connecting: u32,
     /// DNS domains of the trusted networks.
     pub domains: Vec<String>,
+    /// Names of the networks where this node is a server but opens no ports.
+    #[serde(default)]
+    pub servers_without_ports: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1152,6 +1155,8 @@ async fn wait_for_status(context: &ControlContext, known: Option<DaemonStatus>) 
             Some(node) => {
                 let mut stats = node.stats.clone();
                 let mut domains = node.networks.domains_receiver();
+                // Also announces new firewall rules.
+                let networks = node.networks.network_changes();
                 let ConnectionStats { active, dialing } = *stats.borrow_and_update();
                 domains.mark_unchanged();
                 let status = NodeStatus {
@@ -1160,8 +1165,9 @@ async fn wait_for_status(context: &ControlContext, known: Option<DaemonStatus>) 
                     connected: active,
                     connecting: dialing,
                     domains: node.networks.domains(),
+                    servers_without_ports: node.policy.servers_without_ports(),
                 };
-                (Some(status), Some((stats, domains)))
+                (Some(status), Some((stats, domains, networks)))
             }
             None => (None, None),
         };
@@ -1171,12 +1177,13 @@ async fn wait_for_status(context: &ControlContext, known: Option<DaemonStatus>) 
         }
         let node_updated = async {
             match receivers {
-                Some((mut stats, mut domains)) => {
+                Some((mut stats, mut domains, mut networks)) => {
                     // An error means that the node stopped, which
                     // `node_changed` reports.
                     let changed = tokio::select! {
                         result = stats.changed() => result,
                         result = domains.changed() => result,
+                        result = networks.changed() => result,
                     };
                     if changed.is_err() {
                         std::future::pending::<()>().await;

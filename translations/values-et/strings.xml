@@ -215,6 +215,7 @@
   <string name="firewall_help">Teised seadmed pääsevad ligi ainult portidele, mille siin avad. See seade vajab võrgus ka DNS-nime, et teised selle leiaksid.</string>
   <string name="firewall_closed">Suletud: teised seadmed ei pääse selles seadmes millelegi ligi.</string>
   <string name="edit_firewall">Muuda tulemüüri</string>
+  <string name="server_without_ports">See seade on server ilma avatud portideta</string>
   <string name="rule_number">Reegel %1$s</string>
   <string name="open_for">Avatud:</string>
   <string name="ports_hint">Eralda mitu komadega, nt 443, 8000-9000, 53/udp</string>

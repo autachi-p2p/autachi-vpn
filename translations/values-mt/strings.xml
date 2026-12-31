@@ -215,6 +215,7 @@
   <string name="firewall_help">Apparati oħra jistgħu jilħqu biss il-ports li tiftaħ hawn. Dan l-apparat jeħtieġ ukoll isem DNS fin-network, biex l-oħrajn isibuh.</string>
   <string name="firewall_closed">Magħluq: apparati oħra ma jistgħu jilħqu xejn fuq dan l-apparat.</string>
   <string name="edit_firewall">Editja l-firewall</string>
+  <string name="server_without_ports">Dan l-apparat huwa server mingħajr ports miftuħa</string>
   <string name="rule_number">Regola %1$s</string>
   <string name="open_for">Miftuħ għal</string>
   <string name="ports_hint">Issepara aktar minn wieħed b'virgoli, eż. 443, 8000-9000, 53/udp</string>

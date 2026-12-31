@@ -64,9 +64,10 @@ the open setting, and to renew the signing key. You can set, change or remove it
 Click a network under *Networks* to see its devices:
 
 - *Add device* needs the EndpointID of the device. Every device is a client unless
-  you turn on *Server*, which also needs a DNS name. *Seed* is under *Advanced
-  options*, where a seed can also be *Only a seed*: then it's neither a client nor a
-  server.
+  you turn on *Server*. Every device needs a label, and a server a DNS name, too.
+  Servers without a label, e.g. from an older version, need one once you edit them.
+  *Seed* is under *Advanced options*, where a seed can also be *Only a seed*: then
+  it's neither a client nor a server.
 - All new devices can use the same invite. Add a device first, then send it the
   invite. An invite for a certain seed or server, which can't reach the others yet,
   needs the command [`autachi-vpn network invite --to`](custom-dns.md).
@@ -85,6 +86,10 @@ The overview shows the [firewall](networking.md) rules, the DNS servers, the
 [hidden relay](hidden-relay.md) and routes, each with a button to edit them. The DNS
 servers decide who sees which names you look up. Rarely needed settings are under
 *Settings*.
+
+A bar at the top of the window warns if this device is a server in a network but
+the firewall has no open ports there. The list of networks marks the same
+networks. Routers don't need open ports. The phone apps show the same warning.
 
 The ports of a firewall rule are separated by commas and have the same format as in
 the YAML, e.g. `443, 8000-9000, 53/udp`.
@@ -116,8 +121,9 @@ All of them contain the `autachi-vpn` command and the desktop app.
 | Linux (glibc 2.31+) | `scripts/build-linux-desktop.sh ARCH OUTPUT_DIR` | Unpack into `/usr/local`, see the script |
 
 The macOS and Windows installers also start the service. Opening a newer one
-updates everything and keeps your configuration, networks and keys. On Linux, run
-`sudo autachi-vpn install` once, and again after each update.
+updates everything and keeps your configuration, networks and keys. On Linux
+without Homebrew, run `sudo autachi-vpn install` once. Before each update, run
+`sudo autachi-vpn uninstall`, and `install` again after it.
 
 Without signatures, macOS and Windows warn about an unknown developer. The build
 scripts describe the variables for signing.
@@ -138,10 +144,11 @@ brew install --cask autachi-p2p/tap/autachi-vpn
 
 - **macOS** — the cask runs the `.pkg`, so Homebrew asks for your password.
   `brew uninstall` also removes the service.
-- **Linux** — it needs no root and changes nothing in `/usr`, so it also suits
-  immutable systems such as Fedora Silverblue. Only the service needs root:
-  Homebrew shows the command that starts it. Run that again after each update,
-  because the service uses a copy that only root can change.
+- **Linux** — it also suits immutable systems such as Fedora Silverblue. Only the
+  service needs root, so Homebrew asks for your password. The cask starts it with
+  `autachi-vpn install`, replaces it on each update and removes it with
+  `brew uninstall`. The service uses a copy in `/usr/local/bin` that only root can
+  change; that copy stays after uninstalling.
 
 Your configuration, networks and keys stay in both cases.
 

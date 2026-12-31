@@ -35,6 +35,14 @@ impl ServiceState {
         }
     }
 
+    /// The networks where this device is a server without open ports.
+    pub fn servers_without_ports(&self) -> &[String] {
+        match self {
+            Self::Available(DaemonStatus { node: Some(node) }) => &node.servers_without_ports,
+            _ => &[],
+        }
+    }
+
     /// One line for the tray menu and the window.
     pub fn summary(&self) -> String {
         match self {

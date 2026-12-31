@@ -215,6 +215,7 @@
   <string name="firewall_help">অন্য ডিভাইস শুধু সেই পোর্টগুলোতে পৌঁছাতে পারে যেগুলো আপনি এখানে খোলেন। অন্যরা যাতে এই ডিভাইস খুঁজে পায়, সেজন্য নেটওয়ার্কে এটির একটি DNS নামও লাগে।</string>
   <string name="firewall_closed">বন্ধ: অন্য ডিভাইস এই ডিভাইসের কোনো কিছুতে পৌঁছাতে পারে না।</string>
   <string name="edit_firewall">ফায়ারওয়াল এডিট করুন</string>
+  <string name="server_without_ports">এই ডিভাইস একটি সার্ভার, কিন্তু কোনো পোর্ট খোলা নেই</string>
   <string name="rule_number">নিয়ম %1$s</string>
   <string name="open_for">যাদের জন্য খোলা</string>
   <string name="ports_hint">একাধিক হলে কমা দিয়ে আলাদা করুন, যেমন 443, 8000-9000, 53/udp</string>

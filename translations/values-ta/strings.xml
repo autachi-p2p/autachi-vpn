@@ -215,6 +215,7 @@
   <string name="firewall_help">நீங்கள் இங்கே திறக்கும் போர்ட்களை மட்டுமே மற்ற சாதனங்கள் அணுக முடியும். மற்றவை இந்தச் சாதனத்தைக் கண்டறிய, நெட்வொர்க்கில் இதற்கு ஒரு DNS பெயரும் தேவை.</string>
   <string name="firewall_closed">மூடப்பட்டது: மற்ற சாதனங்கள் இந்தச் சாதனத்தில் எதையும் அணுக முடியாது.</string>
   <string name="edit_firewall">ஃபயர்வாலைத் திருத்து</string>
+  <string name="server_without_ports">இந்தச் சாதனம் திறந்த போர்ட்கள் இல்லாத சேவையகம்</string>
   <string name="rule_number">விதி %1$s</string>
   <string name="open_for">யாருக்குத் திறந்திருக்கும்</string>
   <string name="ports_hint">பலவற்றைக் காற்புள்ளியால் பிரிக்கவும், எ.கா. 443, 8000-9000, 53/udp</string>

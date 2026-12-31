@@ -215,6 +215,7 @@
   <string name="firewall_help">Kiti įrenginiai gali pasiekti tik prievadus, kuriuos čia atversite. Šiam įrenginiui tinkle taip pat reikia DNS vardo, kad kiti jį rastų.</string>
   <string name="firewall_closed">Uždaryta: kiti įrenginiai šiame įrenginyje nieko negali pasiekti.</string>
   <string name="edit_firewall">Redaguoti užkardą</string>
+  <string name="server_without_ports">Šis įrenginys yra serveris be atvirų prievadų</string>
   <string name="rule_number">%1$s taisyklė</string>
   <string name="open_for">Atvira</string>
   <string name="ports_hint">Kelis atskirkite kableliais, pvz., 443, 8000-9000, 53/udp</string>

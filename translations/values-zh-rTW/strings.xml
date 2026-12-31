@@ -215,6 +215,7 @@
   <string name="firewall_help">其他裝置只能存取您在此處開放的連接埠。此裝置還需要在網路中有一個 DNS 名稱，以便其他裝置找到它。</string>
   <string name="firewall_closed">已關閉：其他裝置無法存取此裝置上的任何內容。</string>
   <string name="edit_firewall">編輯防火牆</string>
+  <string name="server_without_ports">此裝置是伺服器，但沒有開放的連接埠</string>
   <string name="rule_number">規則 %1$s</string>
   <string name="open_for">開放給</string>
   <string name="ports_hint">多個連接埠以逗號分隔，例如 443, 8000-9000, 53/udp</string>

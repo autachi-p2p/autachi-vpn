@@ -215,6 +215,7 @@
   <string name="firewall_help">Ostatní zařízení mají přístup jen k portům, které zde otevřete. Toto zařízení také potřebuje v síti DNS název, aby ho ostatní našla.</string>
   <string name="firewall_closed">Zavřeno: ostatní zařízení nemají na tomto zařízení k ničemu přístup.</string>
   <string name="edit_firewall">Upravit firewall</string>
+  <string name="server_without_ports">Toto zařízení je server bez otevřených portů</string>
   <string name="rule_number">Pravidlo %1$s</string>
   <string name="open_for">Otevřeno pro</string>
   <string name="ports_hint">Více portů oddělte čárkami, např. 443, 8000-9000, 53/udp</string>

@@ -215,6 +215,7 @@
   <string name="firewall_help">Les autres appareils ne peuvent joindre que les ports que vous ouvrez ici. Cet appareil a aussi besoin d'un nom DNS dans le réseau pour que les autres le trouvent.</string>
   <string name="firewall_closed">Fermé : les autres appareils ne peuvent rien joindre sur cet appareil.</string>
   <string name="edit_firewall">Modifier le pare-feu</string>
+  <string name="server_without_ports">Cet appareil est un serveur sans port ouvert</string>
   <string name="rule_number">Règle %1$s</string>
   <string name="open_for">Ouvert pour</string>
   <string name="ports_hint">Séparez-en plusieurs par des virgules, p. ex. 443, 8000-9000, 53/udp</string>

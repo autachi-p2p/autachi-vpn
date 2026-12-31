@@ -215,6 +215,7 @@
   <string name="firewall_help">Ní féidir le gléasanna eile ach na poirt a osclaíonn tú anseo a bhaint amach. Tá ainm DNS sa líonra de dhíth ar an ngléas seo freisin, ionas go bhfaighidh na cinn eile é.</string>
   <string name="firewall_closed">Dúnta: ní féidir le gléasanna eile aon rud a bhaint amach ar an ngléas seo.</string>
   <string name="edit_firewall">Cuir an balla dóiteáin in eagar</string>
+  <string name="server_without_ports">Is freastalaí gan aon phort oscailte é an gléas seo</string>
   <string name="rule_number">Riail %1$s</string>
   <string name="open_for">Oscailte do</string>
   <string name="ports_hint">Scar roinnt le camóga, m.sh. 443, 8000-9000, 53/udp</string>

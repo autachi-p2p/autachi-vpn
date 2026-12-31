@@ -215,6 +215,7 @@
   <string name="firewall_help">ほかのデバイスは、ここで開いたポートにだけアクセスできます。ほかのデバイスから見つけられるように、このデバイスにはネットワークのDNS名も必要です。</string>
   <string name="firewall_closed">閉鎖中: ほかのデバイスはこのデバイスの何にもアクセスできません。</string>
   <string name="edit_firewall">ファイアウォールを編集</string>
+  <string name="server_without_ports">このデバイスはサーバーですが、開いているポートがありません</string>
   <string name="rule_number">ルール%1$s</string>
   <string name="open_for">公開先</string>
   <string name="ports_hint">複数ある場合はカンマで区切ります。例: 443, 8000-9000, 53/udp</string>

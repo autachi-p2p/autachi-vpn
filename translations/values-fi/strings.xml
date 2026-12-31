@@ -215,6 +215,7 @@
   <string name="firewall_help">Muut laitteet pääsevät vain portteihin, jotka avaat tässä. Tämä laite tarvitsee verkossa myös DNS-nimen, jotta muut löytävät sen.</string>
   <string name="firewall_closed">Suljettu: muut laitteet eivät pääse mihinkään tällä laitteella.</string>
   <string name="edit_firewall">Muokkaa palomuuria</string>
+  <string name="server_without_ports">Tämä laite on palvelin, jolla ei ole avoimia portteja</string>
   <string name="rule_number">Sääntö %1$s</string>
   <string name="open_for">Avoinna:</string>
   <string name="ports_hint">Erota useat pilkuilla, esim. 443, 8000-9000, 53/udp</string>

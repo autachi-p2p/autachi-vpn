@@ -215,6 +215,7 @@
   <string name="firewall_help">Celelalte dispozitive pot accesa doar porturile pe care le deschizi aici. Acest dispozitiv are nevoie și de un nume DNS în rețea, ca să îl găsească celelalte.</string>
   <string name="firewall_closed">Închis: celelalte dispozitive nu pot accesa nimic pe acest dispozitiv.</string>
   <string name="edit_firewall">Editează firewallul</string>
+  <string name="server_without_ports">Acest dispozitiv este un server fără porturi deschise</string>
   <string name="rule_number">Regula %1$s</string>
   <string name="open_for">Deschis pentru</string>
   <string name="ports_hint">Separă mai multe cu virgule, de ex. 443, 8000-9000, 53/udp</string>

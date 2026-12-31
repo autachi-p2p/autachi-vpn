@@ -215,6 +215,7 @@
   <string name="firewall_help">Іншим пристроям доступні лише порти, які ви відкриєте тут. Цьому пристрою також потрібне DNS-ім’я в мережі, щоб інші могли його знайти.</string>
   <string name="firewall_closed">Закрито: іншим пристроям нічого не доступно на цьому пристрої.</string>
   <string name="edit_firewall">Налаштувати брандмауер</string>
+  <string name="server_without_ports">Цей пристрій — сервер без відкритих портів</string>
   <string name="rule_number">Правило %1$s</string>
   <string name="open_for">Відкрито для</string>
   <string name="ports_hint">Розділяйте кілька комами, наприклад 443, 8000-9000, 53/udp</string>

@@ -72,6 +72,10 @@ fn is_default_ttl(ttl: &u32) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DnsRecord {
+    /// What the network's owner calls the only device in `value`. Only the network
+    /// YAML has it here, see [`NetworkConfig`](super::NetworkConfig).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub name: OneOrMany,
     #[serde(
         rename = "type",
@@ -94,6 +98,14 @@ pub struct DnsRecord {
 }
 
 impl DnsRecord {
+    /// The EndpointID if the record points to one device and nothing else.
+    pub fn only_endpoint(&self) -> Option<EndpointId> {
+        match self.value.0.as_slice() {
+            [value] if self.rtype == RecordType::Aaaa => EndpointId::from_z32(value.trim()).ok(),
+            _ => None,
+        }
+    }
+
     fn canonical_key(&self) -> String {
         format!(
             "{}\u{0}{}\u{0}{:05}\u{0}{}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}",
@@ -305,6 +317,9 @@ fn normalize_record(record: &mut DnsRecord, scope: &DomainScope) -> Result<()> {
     record.name.0.sort();
     record.name.0.dedup();
     let owner = record.name.0.join(", ");
+    if record.description.is_some() {
+        bail!("the servers snapshot can't have a description (at {owner})");
+    }
     if record.ttl > MAX_TTL {
         bail!("TTL {} exceeds maximum {MAX_TTL} at {owner}", record.ttl);
     }
@@ -508,6 +523,7 @@ mod tests {
     #[test]
     fn default_record_fields_are_omitted_from_yaml() {
         let record = DnsRecord {
+            description: None,
             name: "server.example.vpn".into(),
             rtype: RecordType::Aaaa,
             ttl: DEFAULT_TTL,
@@ -529,6 +545,7 @@ mod tests {
             version: "2026-01-01T00:00:00Z".into(),
             signing: String::new(),
             records: vec![DnsRecord {
+                description: None,
                 name: "*.example.vpn".into(),
                 rtype: RecordType::A,
                 ttl: 60,

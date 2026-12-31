@@ -328,6 +328,7 @@ final class VpnPacketTunnelProvider: NEPacketTunnelProvider {
             "validNow": zone.validNow,
             "open": zone.open,
             "servers": zone.servers,
+            "serverWithoutPorts": zone.serverWithoutPorts,
         ]
         if let validUntil = zone.validUntil {
             result["validUntil"] = validUntil

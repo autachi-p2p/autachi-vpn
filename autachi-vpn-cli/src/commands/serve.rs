@@ -16,6 +16,9 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::{error, info, warn};
 
+/// How often the log repeats that a server has no open ports.
+const CLOSED_SERVER_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
 /// How long a stopped node may take to close its sockets.
 const PORT_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -195,6 +198,7 @@ struct RunningNode {
     shutdown: CancellationToken,
     task: AbortOnDropHandle<Result<()>>,
     dns_watch: AbortOnDropHandle<()>,
+    ports_watch: AbortOnDropHandle<()>,
 }
 
 impl RunningNode {
@@ -215,14 +219,29 @@ impl RunningNode {
             node.endpoint_id().to_z32()
         );
 
+        let handle = node.control_handle();
+        let policy = handle.policy.clone();
+        let ports_watch = AbortOnDropHandle::new(tokio::spawn(watch_closed_servers(
+            handle.networks.network_changes(),
+            move || policy.servers_without_ports(),
+            |networks| {
+                warn!(
+                    "This node is a server without open ports in: {}. Open ports with \
+                     `autachi-vpn firewall load` or make it a client.",
+                    networks.join(", ")
+                );
+            },
+        )));
+
         let shutdown = CancellationToken::new();
         Ok(Self {
             tun_name,
-            handle: node.control_handle(),
+            handle,
             endpoint: node.endpoint(),
             task: AbortOnDropHandle::new(tokio::spawn(node.start(shutdown.clone()))),
             shutdown,
             dns_watch,
+            ports_watch,
         })
     }
 
@@ -230,6 +249,7 @@ impl RunningNode {
     /// connections are closed.
     async fn stop(self) {
         drop(self.dns_watch);
+        drop(self.ports_watch);
         cleanup_dns(&self.tun_name).await;
         self.shutdown.cancel();
         match self.task.await {
@@ -303,6 +323,36 @@ async fn watch_dns_domains(
             apply_dns(&tun_name, catch_all, current).await;
         }
     }))
+}
+
+/// Calls `warn` with the networks where this node is a server without open
+/// ports: at once if one is new and every [`CLOSED_SERVER_INTERVAL`] until there
+/// are none.
+async fn watch_closed_servers(
+    mut changes: watch::Receiver<()>,
+    closed_servers: impl Fn() -> Vec<String>,
+    mut warn: impl FnMut(&[String]),
+) {
+    let mut known = Vec::new();
+    let mut repeat_at = tokio::time::Instant::now();
+    loop {
+        let closed = closed_servers();
+        let is_new = closed.iter().any(|network| !known.contains(network));
+        let is_due = !closed.is_empty() && repeat_at <= tokio::time::Instant::now();
+        if is_new || is_due {
+            warn(&closed);
+            repeat_at = tokio::time::Instant::now() + CLOSED_SERVER_INTERVAL;
+        }
+        known = closed;
+        tokio::select! {
+            result = changes.changed() => {
+                if result.is_err() {
+                    return;
+                }
+            }
+            _ = tokio::time::sleep_until(repeat_at), if !known.is_empty() => {}
+        }
+    }
 }
 
 /// A DNS setup failure is not fatal: peers stay reachable by address.
@@ -392,4 +442,42 @@ fn print_summary(runtime: &RuntimeConfig) {
         println!("  {line}");
     }
     println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[tokio::test(start_paused = true)]
+    async fn closed_servers_are_logged_when_new_and_every_6_hours() {
+        let closed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let logged = Arc::new(Mutex::new(Vec::<String>::new()));
+        let changes = watch::Sender::new(());
+        let current = closed.clone();
+        let log = logged.clone();
+        let _watch = AbortOnDropHandle::new(tokio::spawn(watch_closed_servers(
+            changes.subscribe(),
+            move || current.lock().unwrap().clone(),
+            move |networks| log.lock().unwrap().push(networks.join(",")),
+        )));
+        // (step, closed servers from then on, hours to wait, logged since)
+        let steps: [(&str, &[&str], u64, &[&str]); 7] = [
+            ("nothing to log", &[], 13, &[]),
+            ("new", &["a"], 5, &["a"]),
+            ("repeated", &["a"], 2, &["a"]),
+            ("another one", &["a", "b"], 5, &["a,b"]),
+            ("one resolved", &["b"], 8, &["b", "b"]),
+            ("all resolved", &[], 13, &[]),
+            ("closed again", &["b"], 1, &["b"]),
+        ];
+        for (step, networks, hours, expected) in steps {
+            *closed.lock().unwrap() = networks.iter().map(ToString::to_string).collect();
+            changes.send_replace(());
+            // A bit longer, so that nothing is due at the same moment.
+            tokio::time::sleep(Duration::from_secs(hours * 60 * 60 + 1)).await;
+            let logged = std::mem::take(&mut *logged.lock().unwrap());
+            assert_eq!(logged, expected, "{step}");
+        }
+    }
 }

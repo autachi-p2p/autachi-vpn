@@ -31,6 +31,8 @@ windows-service.workspace = true
 
 [dev-dependencies]
 iroh-utils = { path = "../../iroh-utils" }
+# The tests skip hours.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

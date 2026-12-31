@@ -215,6 +215,7 @@
   <string name="firewall_help">Druge naprave lahko dosežejo samo vrata, ki jih odprete tukaj. Ta naprava potrebuje v omrežju tudi ime DNS, da jo druge najdejo.</string>
   <string name="firewall_closed">Zaprto: druge naprave na tej napravi ne morejo doseči ničesar.</string>
   <string name="edit_firewall">Uredi požarni zid</string>
+  <string name="server_without_ports">Ta naprava je strežnik brez odprtih vrat</string>
   <string name="rule_number">Pravilo %1$s</string>
   <string name="open_for">Odprto za</string>
   <string name="ports_hint">Več jih ločite z vejicami, npr. 443, 8000-9000, 53/udp</string>

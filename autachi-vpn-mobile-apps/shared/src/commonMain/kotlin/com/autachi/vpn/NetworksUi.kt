@@ -51,6 +51,7 @@ import com.autachi.vpn.resources.paste
 import com.autachi.vpn.resources.refresh
 import com.autachi.vpn.resources.root_id
 import com.autachi.vpn.resources.root_key_expired
+import com.autachi.vpn.resources.server_without_ports
 import com.autachi.vpn.resources.servers
 import com.autachi.vpn.resources.servers_hint
 import com.autachi.vpn.resources.share_invite
@@ -96,6 +97,12 @@ private fun NetworkEntry(network: NetworkInfo, onClick: () -> Unit) {
                 val open = stringResource(Res.string.open_to_everyone)
                 Hint(if (network.open) "$servers · $open" else servers)
                 ExpiredWarning(network)
+                if (network.serverWithoutPorts) {
+                    Text(
+                        stringResource(Res.string.server_without_ports),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
             Icon(ForwardIcon, contentDescription = null)
         }

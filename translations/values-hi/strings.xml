@@ -215,6 +215,7 @@
   <string name="firewall_help">दूसरे डिवाइस सिर्फ़ उन पोर्ट तक पहुँच सकते हैं जिन्हें आप यहाँ खोलते हैं। इस डिवाइस को नेटवर्क में DNS नाम भी चाहिए, ताकि दूसरे इसे ढूँढ सकें।</string>
   <string name="firewall_closed">बंद: दूसरे डिवाइस इस डिवाइस पर किसी भी चीज़ तक नहीं पहुँच सकते।</string>
   <string name="edit_firewall">फ़ायरवॉल बदलें</string>
+  <string name="server_without_ports">यह डिवाइस एक सर्वर है, लेकिन कोई पोर्ट खुला नहीं है</string>
   <string name="rule_number">नियम %1$s</string>
   <string name="open_for">इनके लिए खुला</string>
   <string name="ports_hint">एक से ज़्यादा को कॉमा से अलग करें, जैसे 443, 8000-9000, 53/udp</string>

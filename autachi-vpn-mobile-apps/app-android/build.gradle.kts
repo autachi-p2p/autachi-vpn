@@ -26,6 +26,15 @@ setupBuildLogic {
     }
 }
 
+// After setupBuildLogic, which sets a default versionCode.
+android {
+    defaultConfig {
+        // Raise this for every upload to Google Play, even with a new version.
+        // The version itself comes from Cargo.toml.
+        versionCode = 2
+    }
+}
+
 // --- Rust / cargo-ndk integration -----------------------------------------
 // Builds libautachi_vpn_mobile.so for both ABIs straight into the jniLibs source set so
 // the APK packages them. Requires cargo-ndk + the android rust targets on PATH.

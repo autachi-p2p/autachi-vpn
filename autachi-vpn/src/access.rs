@@ -3,7 +3,7 @@
 //! Members (clients and servers) come exclusively from trusted network snapshots. The firewall
 //! entries only map a peer's matching networks to exposed ports.
 
-use crate::networks::{NetworkSelector, Networks};
+use crate::networks::{NetworkSelector, Networks, RootGrant};
 use crate::ports::{LocalhostPorts, PortSet};
 use iroh::EndpointId;
 use std::sync::RwLock;
@@ -37,6 +37,16 @@ impl NetworkSelection {
             Self::Selectors(selectors) => selectors.iter().any(|selector| {
                 dns.zone_for_selector(selector)
                     .is_some_and(|zone| zone.is_authorized_peer(peer))
+            }),
+        }
+    }
+
+    fn includes(&self, network: &RootGrant) -> bool {
+        match self {
+            Self::All => true,
+            Self::Selectors(selectors) => selectors.iter().any(|selector| match selector {
+                NetworkSelector::Root(root) => *root == network.kid,
+                NetworkSelector::Name(name) => *name == network.scope.name,
             }),
         }
     }
@@ -107,6 +117,28 @@ impl AccessControl {
         let policy = self.policy.read().expect("access policy lock poisoned");
         policy.firewall.iter().any(|rule| !rule.ports.is_empty())
             || !policy.routed_networks.is_empty()
+    }
+
+    /// The names of the networks that list `endpoint`, this node, as a server
+    /// although nobody there can reach anything on it: it neither opens ports
+    /// nor routes for them.
+    pub fn servers_without_ports(&self, endpoint: EndpointId, dns: &Networks) -> Vec<String> {
+        let policy = self.policy.read().expect("access policy lock poisoned");
+        let open_rules = policy.firewall.iter().filter(|rule| !rule.ports.is_empty());
+        let open: Vec<_> = open_rules
+            .map(|rule| &rule.networks)
+            .chain([&policy.routed_networks])
+            .collect();
+        let mut names: Vec<_> = dns
+            .zones()
+            .iter()
+            .map(|zone| zone.snapshot())
+            .filter(|state| state.is_usable() && state.is_server(endpoint))
+            .filter(|state| !open.iter().any(|networks| networks.includes(&state.root)))
+            .map(|state| state.root.scope.name)
+            .collect();
+        names.sort();
+        names
     }
 
     /// Computes the peer's current inbound permissions from trusted
@@ -529,6 +561,61 @@ mod tests {
             NetworkSelection::Selectors(vec![NetworkSelector::Root(with_peer)]),
         );
         assert!(access.evaluate(peer, &dns).can_route);
+    }
+
+    #[tokio::test]
+    async fn servers_without_ports_are_found() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let dns = Networks::load(dir.path()).unwrap();
+        let this = key(1).public();
+        let mut roots = Vec::new();
+        for (clients, servers) in [(&[][..], &[this][..]), (&[], &[this]), (&[this], &[])] {
+            let zone = TestZone {
+                open: false,
+                clients,
+                servers,
+                full_state: true,
+            };
+            roots.push(add_zone(&dns, zone).await);
+        }
+        let [first, second, client] = roots[..] else {
+            unreachable!()
+        };
+        let name = |root| dns.zone(root).unwrap().snapshot().root.scope.name;
+        let select = |selector| NetworkSelection::Selectors(vec![selector]);
+        let open = |port: &[&str], networks| FirewallRule {
+            ports: ports(port),
+            localhost_ports: LocalhostPorts::none(),
+            networks,
+        };
+        let none = NetworkSelection::default;
+        let all = || NetworkSelection::All;
+        let by_name = select(NetworkSelector::Name(name(first)));
+        let by_root = select(NetworkSelector::Root(second));
+        let cases = [
+            ("no rules", vec![], none(), vec![first, second]),
+            ("all", vec![open(&["22"], all())], none(), vec![]),
+            (
+                "no ports",
+                vec![open(&[], all())],
+                none(),
+                vec![first, second],
+            ),
+            ("name", vec![open(&["22"], by_name)], none(), vec![second]),
+            (
+                "other",
+                vec![rule("22", client)],
+                none(),
+                vec![first, second],
+            ),
+            ("router", vec![], by_root, vec![first]),
+        ];
+        for (case, firewall, routed_networks, expected) in cases {
+            let access = AccessControl::new(firewall, routed_networks);
+            let mut expected: Vec<_> = expected.into_iter().map(name).collect();
+            expected.sort();
+            assert_eq!(access.servers_without_ports(this, &dns), expected, "{case}");
+        }
     }
 
     #[tokio::test]

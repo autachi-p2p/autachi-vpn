@@ -215,6 +215,7 @@
   <string name="firewall_help">Diğer cihazlar yalnızca burada açtığınız bağlantı noktalarına erişebilir. Diğerlerinin bulabilmesi için bu cihazın ağda bir DNS adına da ihtiyacı vardır.</string>
   <string name="firewall_closed">Kapalı: diğer cihazlar bu cihazda hiçbir şeye erişemez.</string>
   <string name="edit_firewall">Güvenlik duvarını düzenle</string>
+  <string name="server_without_ports">Bu cihaz açık bağlantı noktası olmayan bir sunucu</string>
   <string name="rule_number">Kural %1$s</string>
   <string name="open_for">Açık olduğu ağlar</string>
   <string name="ports_hint">Birden fazlasını virgülle ayırın, ör. 443, 8000-9000, 53/udp</string>

@@ -215,6 +215,7 @@
   <string name="firewall_help">Perangkat lain hanya dapat mengakses port yang Anda buka di sini. Perangkat ini juga memerlukan nama DNS di jaringan agar dapat ditemukan perangkat lain.</string>
   <string name="firewall_closed">Tertutup: perangkat lain tidak dapat mengakses apa pun di perangkat ini.</string>
   <string name="edit_firewall">Edit firewall</string>
+  <string name="server_without_ports">Perangkat ini adalah server tanpa port terbuka</string>
   <string name="rule_number">Aturan %1$s</string>
   <string name="open_for">Terbuka untuk</string>
   <string name="ports_hint">Pisahkan beberapa port dengan koma, mis. 443, 8000-9000, 53/udp</string>

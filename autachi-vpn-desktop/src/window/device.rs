@@ -12,7 +12,7 @@ use eframe::egui::{Align, Context, Layout, ScrollArea, TextEdit, Ui};
 pub struct Device {
     /// The EndpointID.
     pub id: String,
-    /// The description of a seed or client. Servers don't need one.
+    /// The description. Servers from the YAML may not have one yet.
     pub label: String,
     /// The part of a server's DNS name before the network's domain.
     pub dns_name: String,
@@ -54,6 +54,15 @@ fn record_of(config: &NetworkConfig, id: &str) -> Option<usize> {
     records.position(|record| device_record(record, domain).is_some_and(|(other, _)| other == id))
 }
 
+/// The description that the records have for the device `id`.
+fn record_label<'a>(config: &'a NetworkConfig, id: &str) -> Option<&'a String> {
+    let mut records = config.servers.iter();
+    records.find_map(|record| {
+        let is_own = record.value.0 == [id];
+        record.description.as_ref().filter(|_| is_own)
+    })
+}
+
 /// The records that don't just name a device.
 pub fn other_records(config: &NetworkConfig) -> Vec<DnsRecord> {
     split_records(config).1
@@ -62,7 +71,12 @@ pub fn other_records(config: &NetworkConfig) -> Vec<DnsRecord> {
 /// Replaces the records that [`other_records`] returns.
 pub fn set_other_records(config: &mut NetworkConfig, others: Vec<DnsRecord>) {
     config.servers = split_records(config).0;
-    config.servers.extend(others);
+    config.servers.extend(others.into_iter().map(|mut record| {
+        if record.only_endpoint().is_none() {
+            record.description = None;
+        }
+        record
+    }));
 }
 
 fn split_records(config: &NetworkConfig) -> (Vec<DnsRecord>, Vec<DnsRecord>) {
@@ -79,7 +93,14 @@ fn split_records(config: &NetworkConfig) -> (Vec<DnsRecord>, Vec<DnsRecord>) {
 pub fn devices(config: &NetworkConfig) -> Vec<Device> {
     let domain = dns_domain(&config.domain);
     let servers = config.servers.iter();
-    let servers = servers.filter_map(|record| device_record(record, domain).map(|(id, _)| id));
+    let servers = servers.filter_map(|record| match device_record(record, domain) {
+        Some((id, _)) => Some(id),
+        // E.g. a device whose only name is the domain itself.
+        None => record
+            .description
+            .as_ref()
+            .map(|_| record.value.0[0].as_str()),
+    });
     let entries = config.clients.iter().chain(&config.seeds);
     let mut ids: Vec<_> = servers
         .chain(entries.map(|entry| entry.endpoint.as_str()))
@@ -104,19 +125,20 @@ impl Device {
             let (_, index) = device_record(record, domain)?;
             short_name(&record.name.0[index], domain)
         });
+        let server = record_label(config, id).cloned();
         Self {
             id: id.into(),
             is_server: dns_name.is_some(),
-            is_client: client.is_some(),
+            is_client: client.is_some() || dns_name.is_none() && server.is_some(),
             is_seed: seed.is_some(),
             dns_name: dns_name.unwrap_or_default().into(),
-            label: client.or(seed).unwrap_or_default(),
+            label: client.or(server).or(seed).unwrap_or_default(),
         }
     }
 
     /// What the user recognizes it by.
     pub fn name(&self) -> &str {
-        if self.is_server {
+        if self.label.is_empty() {
             &self.dns_name
         } else {
             &self.label
@@ -138,6 +160,12 @@ impl Device {
     pub fn store(&self, config: &mut NetworkConfig) {
         let domain = dns_domain(&config.domain);
         let name = format!("{}.{domain}", self.dns_name.trim());
+        let label = Some(self.label.trim().to_string());
+        for record in &mut config.servers {
+            if record.value.0 == [self.id.as_str()] {
+                record.description = None;
+            }
+        }
         let record = record_of(config, &self.id);
         match record {
             Some(index) if self.is_server => {
@@ -145,11 +173,13 @@ impl Device {
                 if let Some((_, index)) = device_record(record, domain) {
                     record.name.0[index] = name;
                 }
+                record.description = label;
             }
             Some(index) => {
                 config.servers.remove(index);
             }
             None if self.is_server => config.servers.push(DnsRecord {
+                description: label,
                 value: self.id.clone().into(),
                 ..empty_record(name)
             }),
@@ -159,9 +189,19 @@ impl Device {
         let is_client = self.is_client && !self.is_server;
         self.store_entry(&mut config.clients, is_client, true);
         // Changing seeds needs the root key, so another label isn't worth it if
-        // the list of clients has it, too.
+        // the servers or clients have it, too.
         let is_only_seed = !self.is_server && !self.is_client;
         self.store_entry(&mut config.seeds, self.is_seed, is_only_seed);
+    }
+
+    /// The label if only the list of seeds has it, which can't change without
+    /// the root key.
+    fn fixed_label(&self, config: &NetworkConfig, root_key: &KeyState) -> Option<String> {
+        if root_key.is_usable() || self.is_server || self.is_client {
+            return None;
+        }
+        let seed = config.seeds.iter().find(|seed| seed.endpoint == self.id)?;
+        Some(seed.description.clone())
     }
 
     fn store_entry(&self, entries: &mut Vec<EndpointEntry>, wanted: bool, rename: bool) {
@@ -170,10 +210,10 @@ impl Device {
             Some(index) if !wanted => {
                 entries.remove(index);
             }
-            Some(index) if rename => entries[index].description = self.name().trim().into(),
+            Some(index) if rename => entries[index].description = self.label.trim().into(),
             None if wanted => entries.push(EndpointEntry {
                 endpoint: self.id.clone(),
-                description: self.name().trim().into(),
+                description: self.label.trim().into(),
             }),
             _ => {}
         }
@@ -189,12 +229,10 @@ impl Device {
 
     fn check(&self) -> Result<()> {
         ensure!(!self.id.is_empty(), "{}", texts::needs_endpoint_id());
-        let has_name = !self.name().trim().is_empty();
-        if self.is_server {
-            ensure!(has_name, "{}", texts::needs_name());
-        } else {
-            ensure!(has_name, "{}", texts::needs_label());
-        }
+        let has_name = !self.is_server || !self.dns_name.trim().is_empty();
+        ensure!(has_name, "{}", texts::needs_name());
+        let has_label = !self.label.trim().is_empty();
+        ensure!(has_label, "{}", texts::needs_label());
         Ok(())
     }
 }
@@ -215,6 +253,7 @@ fn edit_seed(ui: &mut Ui, device: &mut Device) {
 /// An entry without a name or value yet.
 pub fn empty_record(name: String) -> DnsRecord {
     DnsRecord {
+        description: None,
         name: name.into(),
         rtype: RecordType::Aaaa,
         ttl: 60,
@@ -309,7 +348,7 @@ impl DeviceDialog {
         });
         if save || remove {
             let result = if save {
-                self.save(config)
+                self.save(config, root_key)
             } else {
                 let mut config = config.clone();
                 self.device.remove(&mut config);
@@ -336,6 +375,13 @@ impl DeviceDialog {
                 texts::new_endpoint_id_hint(),
             );
         }
+        let mut fixed = device.fixed_label(config, root_key);
+        ui.add_enabled_ui(fixed.is_none(), |ui| {
+            let label = fixed.as_mut().unwrap_or(&mut device.label);
+            let example = texts::client_example();
+            theme::field(ui, texts::label(), label, example, texts::label_hint());
+        });
+        ui.add_space(8.0);
         let label = texts::server_switch();
         let hint = texts::server_switch_hint();
         let changed = theme::switch_with_hint(ui, &mut device.is_server, label, hint);
@@ -351,10 +397,6 @@ impl DeviceDialog {
                 ui.label(format!(".{}", dns_domain(&config.domain)));
             });
             theme::hint(ui, texts::dns_name_hint());
-        } else {
-            let example = texts::client_example();
-            let hint = texts::label_hint();
-            theme::field(ui, texts::label(), &mut device.label, example, hint);
         }
         theme::advanced(ui, device.is_seed, |ui| {
             let help = [texts::seed_help(), texts::seed_help_safety()];
@@ -368,8 +410,11 @@ impl DeviceDialog {
         });
     }
 
-    fn save(&mut self, config: &NetworkConfig) -> Result<NetworkConfig> {
+    fn save(&mut self, config: &NetworkConfig, root_key: &KeyState) -> Result<NetworkConfig> {
         self.device.id = self.device.id.trim().into();
+        if let Some(label) = self.device.fixed_label(config, root_key) {
+            self.device.label = label;
+        }
         self.device.check()?;
         if self.is_new {
             let mut devices = devices(config).into_iter();
@@ -395,7 +440,7 @@ seeds:
 clients:
   - {endpoint: laptop, description: My laptop}
 servers:
-  - {name: [files.home.vpn, nas.home.vpn], value: nas}
+  - {name: [files.home.vpn, nas.home.vpn], value: nas, description: My NAS}
   - {name: cloud.home.vpn, value: nas}
   - {name: both.home.vpn, value: [nas, laptop]}
   - {name: home.vpn, value: nas}
@@ -428,13 +473,13 @@ servers:
         };
         let nas = Device {
             id: "nas".into(),
-            label: "The NAS".into(),
+            label: "My NAS".into(),
             dns_name: "files".into(),
             is_server: true,
             is_seed: true,
             ..Device::default()
         };
-        assert_eq!(devices(&config), [nas, laptop]);
+        assert_eq!(devices(&config), [laptop, nas]);
         let others = [
             "cloud.home.vpn",
             "both.home.vpn",
@@ -457,9 +502,27 @@ servers:
     }
 
     #[test]
+    fn the_domain_itself_can_be_a_labeled_device() {
+        let mut config = config();
+        config.clients.clear();
+        config.seeds.clear();
+        config
+            .servers
+            .retain(|record| record.name == "home.vpn".into());
+        config.servers[0].description = Some("The NAS".into());
+        let mut nas = devices(&config).remove(0);
+        assert!(nas.is_client && !nas.is_server);
+        nas.label = "New label".into();
+        nas.store(&mut config);
+        assert_eq!(config.servers[0].description, None);
+        assert_eq!(config.clients[0].description, "New label");
+        assert_eq!(devices(&config), [nas]);
+    }
+
+    #[test]
     fn devices_change_their_role() {
         let mut config = config();
-        let [mut nas, mut laptop]: [Device; 2] = devices(&config).try_into().expect("two devices");
+        let [mut laptop, mut nas]: [Device; 2] = devices(&config).try_into().expect("two devices");
 
         laptop.label = "New label".into();
         laptop.store(&mut config);
@@ -472,12 +535,15 @@ servers:
         assert!(config.clients.is_empty());
         let record = config.servers.last().expect("the laptop's record");
         assert_eq!(record.name, "laptop.home.vpn".into());
+        assert_eq!(record.description.as_deref(), Some("New label"));
+        // The root key isn't needed for a label that the record has, too.
+        assert_eq!(config.seeds[1].description, "Old label");
 
         laptop.is_server = false;
         laptop.dns_name.clear();
         laptop.is_client = false;
         laptop.store(&mut config);
-        assert_eq!(devices(&config)[1], laptop);
+        assert!(devices(&config).contains(&laptop));
         assert_eq!(laptop.role(&config.domain), texts::only_seed());
 
         nas.dns_name = "storage".into();

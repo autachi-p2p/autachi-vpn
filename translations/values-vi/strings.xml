@@ -215,6 +215,7 @@
   <string name="firewall_help">Các thiết bị khác chỉ có thể truy cập những cổng bạn mở tại đây. Thiết bị này cũng cần có tên DNS trong mạng để các thiết bị khác tìm thấy nó.</string>
   <string name="firewall_closed">Đã đóng: các thiết bị khác không thể truy cập gì trên thiết bị này.</string>
   <string name="edit_firewall">Sửa tường lửa</string>
+  <string name="server_without_ports">Thiết bị này là máy chủ không có cổng nào mở</string>
   <string name="rule_number">Quy tắc %1$s</string>
   <string name="open_for">Mở cho</string>
   <string name="ports_hint">Phân tách nhiều cổng bằng dấu phẩy, ví dụ 443, 8000-9000, 53/udp</string>

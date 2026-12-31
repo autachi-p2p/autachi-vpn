@@ -215,6 +215,7 @@
   <string name="firewall_help">다른 기기는 여기에서 여는 포트에만 접근할 수 있습니다. 다른 기기가 찾을 수 있도록 이 기기에는 네트워크의 DNS 이름도 필요합니다.</string>
   <string name="firewall_closed">닫힘: 다른 기기는 이 기기의 어떤 것에도 접근할 수 없습니다.</string>
   <string name="edit_firewall">방화벽 편집</string>
+  <string name="server_without_ports">이 기기는 열린 포트가 없는 서버입니다</string>
   <string name="rule_number">규칙 %1$s</string>
   <string name="open_for">허용 대상</string>
   <string name="ports_hint">여러 개는 쉼표로 구분하세요. 예: 443, 8000-9000, 53/udp</string>

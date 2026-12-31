@@ -68,6 +68,7 @@ mod android_jni {
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use autachi_vpn::AccessControl;
 use autachi_vpn::config::{
     PolicyConfig, PolicyDocuments, RuntimeConfig, parse_endpoint_config, parse_firewall_config,
     parse_routes_config,
@@ -179,11 +180,16 @@ pub struct DnsZoneInfo {
     pub usable: bool,
     pub record_count: u32,
     pub seeds: Vec<String>,
+    /// Whether this device is a server in the network but opens no ports.
+    pub server_without_ports: bool,
 }
 
-impl From<autachi_vpn::networks::ZoneInfo> for DnsZoneInfo {
-    fn from(info: autachi_vpn::networks::ZoneInfo) -> Self {
+impl DnsZoneInfo {
+    /// `servers_without_ports` are the names of the networks where this device
+    /// is a server but opens no ports.
+    fn new(info: autachi_vpn::networks::ZoneInfo, servers_without_ports: &[String]) -> Self {
         Self {
+            server_without_ports: servers_without_ports.contains(&info.domain),
             root: info.root,
             domain: info.domain,
             valid_now: info.valid_now,
@@ -335,6 +341,20 @@ impl Node {
             Some(dns) => Ok(dns),
             None => autachi_vpn::networks::Networks::load(&self.config_dir).start_failed(),
         }
+    }
+
+    /// See [`AccessControl::servers_without_ports`], with the saved settings.
+    fn servers_without_ports(&self, networks: &autachi_vpn::networks::Networks) -> Vec<String> {
+        let find = || -> anyhow::Result<Vec<String>> {
+            let documents = settings::load_documents(&self.config_dir)?;
+            let firewall = parse_firewall_config(&documents.firewall)?.value;
+            let routes = parse_routes_config(&documents.routes)?.value;
+            let access = AccessControl::new(firewall, routes.routed_networks);
+            let endpoint = iroh::EndpointId::from_z32(&self.cached_node_id())?;
+            Ok(access.servers_without_ports(endpoint, networks))
+        };
+        // The app shows on its own that the settings are broken.
+        find().unwrap_or_default()
     }
 }
 
@@ -570,7 +590,9 @@ impl Node {
     /// Trusted root-signed networks.
     pub fn dns_list(&self) -> Result<Vec<DnsZoneInfo>, VpnError> {
         let dns = self.dns_store()?;
-        Ok(dns.zone_infos().into_iter().map(Into::into).collect())
+        let closed = self.servers_without_ports(&dns);
+        let infos = dns.zone_infos().into_iter();
+        Ok(infos.map(|info| DnsZoneInfo::new(info, &closed)).collect())
     }
 
     /// Import a one-line client invite or a two-line full invite (servers JWS,
@@ -590,10 +612,8 @@ impl Node {
             .bad_config()?;
         let invite = autachi_vpn::networks::Invite::parse(&bundle).bad_config()?;
         let local_id = iroh::EndpointId::from_z32(&self.cached_node_id()).ok();
-        Ok(dns
-            .import_invite(invite, replace, local_id)
-            .network()?
-            .into())
+        let info = dns.import_invite(invite, replace, local_id).network()?;
+        Ok(DnsZoneInfo::new(info, &self.servers_without_ports(&dns)))
     }
 
     /// Verifies an invite without importing it and tells what it would join,
@@ -856,14 +876,38 @@ mod tests {
         ));
     }
 
-    /// An invite for a network with a relay that nothing listens on.
-    #[cfg(target_vendor = "apple")]
-    fn invite() -> String {
+    #[test]
+    fn servers_without_ports_follow_the_saved_firewall() {
+        let dir = TempDir::new().unwrap();
+        let node = node_in(&dir);
+        let is_closed = |node: &Node| node.dns_list().unwrap()[0].server_without_ports;
+        node.dns_import_bundle(invite(""), None).unwrap();
+        assert!(!is_closed(&node), "not a server");
+
+        let dir = TempDir::new().unwrap();
+        let node = node_in(&dir);
+        let server = format!(
+            "servers:\n- name: phone.example.vpn\n  value: {}\n",
+            node.node_id()
+        );
+        let imported = node.dns_import_bundle(invite(&server), None).unwrap();
+        assert!(imported.server_without_ports && is_closed(&node));
+        node.import_settings(Documents {
+            firewall: "firewall:\n- ports: 22\n  networks: all\n".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(!is_closed(&node), "open port");
+    }
+
+    /// An invite for a network with a relay that nothing listens on. `servers`
+    /// is the part of the network YAML with the servers.
+    fn invite(servers: &str) -> String {
         use autachi_vpn::networks::{GrantSecretKey, NetworkConfig, RootGrant, SigningGrant};
         let seed = iroh::SecretKey::generate().public().to_z32();
         let yaml = format!(
             "domain: example.vpn\nn0: false\nseeds:\n- endpoint: {seed}\n  description: seed\n\
-             relay_sets:\n- relays:\n  - url: https://127.0.0.1:1\n"
+             relay_sets:\n- relays:\n  - url: https://127.0.0.1:1\n{servers}"
         );
         let config = NetworkConfig::from_yaml(&yaml).unwrap();
         let (root_key, key) = (GrantSecretKey::generate(), GrantSecretKey::generate());
@@ -885,7 +929,7 @@ mod tests {
         let (tun, _app) = std::os::unix::net::UnixDatagram::pair().unwrap();
         tun.set_nonblocking(true).unwrap();
         node.start(tun.into_raw_fd()).unwrap();
-        let zone = node.dns_import_bundle(invite(), None).unwrap();
+        let zone = node.dns_import_bundle(invite(""), None).unwrap();
         assert!(node.is_running());
         node.dns_remove(zone.root).unwrap();
         assert!(node.dns_list().unwrap().is_empty());

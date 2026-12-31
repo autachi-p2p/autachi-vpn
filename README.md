@@ -110,16 +110,11 @@ Silverblue:
 brew tap autachi-p2p/tap
 brew trust --cask autachi-p2p/tap/autachi-vpn
 brew install --cask autachi-p2p/tap/autachi-vpn
-sudo "$(brew --prefix)/bin/autachi-vpn" install
 ```
 
-The last command starts the service, which uses its own copy of the program in
-`/usr/local/bin`. Update that copy after each `brew upgrade`:
-
-```bash
-sudo "$(brew --prefix)/bin/autachi-vpn" uninstall
-sudo "$(brew --prefix)/bin/autachi-vpn" install
-```
+This also starts the service. `brew upgrade` installs new versions and briefly
+stops the VPN. When you're connected to the machine through the VPN, run it in
+`tmux`. Both ask for your password.
 
 Without Homebrew, unpack the `.tar.gz` of the
 [latest release](https://github.com/autachi-p2p/autachi-vpn/releases/latest) into

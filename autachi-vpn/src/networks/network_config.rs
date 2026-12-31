@@ -3,7 +3,9 @@
 
 use super::GrantSecretKey;
 use super::clients::ClientsJws;
-use super::grant::{EndpointEntry, GrantPolicy, SigningGrant, normalize_network_name};
+use super::grant::{
+    EndpointEntry, GrantPolicy, SigningGrant, normalize_entries, normalize_network_name,
+};
 use super::relays::{NetworkRelaySet, NetworkRelays};
 use super::servers::{DnsRecord, ServersJws};
 use super::store::ZoneState;
@@ -15,6 +17,9 @@ use time::OffsetDateTime;
 ///
 /// Field order is the exported YAML key order: domain, open, seeds, n0,
 /// relay_sets, servers, clients.  `n0` is required (see [`NetworkRelays`]).
+///
+/// The descriptions of servers are signed as entries of the clients list: only
+/// seeds and servers get that list, and a server in it has the same access.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkConfig {
@@ -36,7 +41,8 @@ impl NetworkConfig {
     pub fn from_yaml(yaml: &str) -> Result<Self> {
         let config: Self = yaml_serde::from_str(yaml).context("failed to parse network YAML")?;
         let domain = normalize_network_name(&config.domain)?;
-        let clients = super::grant::normalize_entries(config.clients, "client")?;
+        let clients = with_described_servers(&config.servers, config.clients)?;
+        let (servers, clients) = describe_servers(config.servers, clients);
         let policy = GrantPolicy {
             seeds: config.seeds,
             open: config.open,
@@ -52,7 +58,7 @@ impl NetworkConfig {
             seeds: policy.seeds,
             n0: policy.relays.n0,
             relay_sets: policy.relays.relay_sets,
-            servers: config.servers,
+            servers,
             clients,
         })
     }
@@ -82,6 +88,8 @@ impl NetworkConfig {
             .payload
             .clients
             .clone();
+        let servers;
+        (servers, clients) = describe_servers(state.servers.payload.records.clone(), clients);
         clients.sort_by(|a, b| {
             a.description
                 .cmp(&b.description)
@@ -103,7 +111,7 @@ impl NetworkConfig {
             seeds,
             n0: relays.n0,
             relay_sets: relays.relay_sets,
-            servers: state.servers.payload.records.clone(),
+            servers,
             clients,
         })
     }
@@ -151,12 +159,72 @@ impl NetworkConfig {
     ) -> Result<(ServersJws, ClientsJws)> {
         self.verify(signing)?;
         let root = &signing.root;
-        let servers =
-            ServersJws::sign_records(self.servers.clone(), version, root, signing, signing_key)?;
-        let clients =
-            ClientsJws::sign_entries(self.clients.clone(), version, signing, signing_key)?;
+        let clients = with_described_servers(&self.servers, self.clients.clone())?;
+        let mut servers = self.servers.clone();
+        for record in &mut servers {
+            record.description = None;
+        }
+        let servers = ServersJws::sign_records(servers, version, root, signing, signing_key)?;
+        let clients = ClientsJws::sign_entries(clients, version, signing, signing_key)?;
         Ok((servers, clients))
     }
+}
+
+/// Adds the servers that have a description to `clients`.
+fn with_described_servers(
+    servers: &[DnsRecord],
+    clients: Vec<EndpointEntry>,
+) -> Result<Vec<EndpointEntry>> {
+    let mut entries = normalize_entries(clients, "client")?;
+    for record in servers {
+        let Some(description) = &record.description else {
+            continue;
+        };
+        let endpoint = record.only_endpoint().with_context(|| {
+            format!(
+                "only a record with exactly one EndpointID can have a description: {}",
+                record.name.0.join(", ")
+            )
+        })?;
+        let entry = normalize_entries(vec![EndpointEntry::new(endpoint, description)], "server")?;
+        for entry in entry {
+            match entries
+                .iter()
+                .find(|other| other.endpoint == entry.endpoint)
+            {
+                Some(other) if other.description != entry.description => bail!(
+                    "{} has two descriptions: {} and {}",
+                    entry.endpoint,
+                    other.description,
+                    entry.description
+                ),
+                Some(_) => {}
+                None => entries.push(entry),
+            }
+        }
+    }
+    Ok(entries)
+}
+
+/// The opposite of [`with_described_servers`]: moves the description of each
+/// server from `clients` to its first own record.
+fn describe_servers(
+    mut servers: Vec<DnsRecord>,
+    mut clients: Vec<EndpointEntry>,
+) -> (Vec<DnsRecord>, Vec<EndpointEntry>) {
+    for record in &mut servers {
+        record.description = None;
+        let Some(endpoint) = record.only_endpoint().map(|endpoint| endpoint.to_z32()) else {
+            continue;
+        };
+        if let Some(index) = clients
+            .iter()
+            .position(|client| client.endpoint == endpoint)
+        {
+            record.description = Some(clients.remove(index).description);
+        }
+    }
+    (servers, clients)
 }
 
 #[cfg(test)]
@@ -248,6 +316,7 @@ mod tests {
             n0: true,
             relay_sets: vec![],
             servers: vec![DnsRecord {
+                description: None,
                 name: "server.example.vpn".into(),
                 rtype: RecordType::Aaaa,
                 ttl: 3600,
@@ -267,6 +336,78 @@ mod tests {
     }
 
     #[test]
+    fn descriptions_of_servers_are_signed_with_the_clients() {
+        let ids = [1, 2, 3].map(|byte| seed(byte).endpoint);
+        let [nas, web, phone] = &ids;
+        let yaml = |servers: &str| {
+            format!(
+                "domain: example.vpn\nn0: true\nseeds:\n- {{endpoint: {phone}, description: s}}\n\
+                 clients:\n- {{endpoint: {phone}, description: Phone}}\nservers:\n{servers}"
+            )
+        };
+        let servers = format!(
+            "- {{name: nas.example.vpn, value: {nas}}}\n\
+             - {{name: files.example.vpn, value: {nas}, description: The NAS}}\n\
+             - {{name: web.example.vpn, value: {web}}}\n"
+        );
+        let config = NetworkConfig::from_yaml(&yaml(&servers)).unwrap();
+        // The first record of a server has it.
+        let descriptions = config.servers.iter().map(|r| r.description.as_deref());
+        let expected = [Some("The NAS"), None, None];
+        assert_eq!(descriptions.collect::<Vec<_>>(), expected);
+        assert_eq!(config.clients.len(), 1);
+        let again = NetworkConfig::from_yaml(&config.to_yaml().unwrap()).unwrap();
+        assert_eq!(again, config);
+
+        let (root_key, key) = (GrantSecretKey::generate(), GrantSecretKey::generate());
+        let root = RootGrant::generate("example.vpn", None, None, &root_key).unwrap();
+        let now = OffsetDateTime::now_utc();
+        let policy = config.policy();
+        let signing = SigningGrant::sign(&root, &root_key, &key, &policy, now, None, None).unwrap();
+        let (servers, clients) = config.sign(&signing, &key, now).unwrap();
+        // Clients get the servers, but not the descriptions.
+        assert!(!servers.to_yaml().unwrap().contains("The NAS"));
+        let mut signed: Vec<_> = clients
+            .payload
+            .clients
+            .iter()
+            .map(|c| &c.description)
+            .collect();
+        signed.sort();
+        assert_eq!(signed, ["Phone", "The NAS"]);
+        let (records, clients) = describe_servers(servers.payload.records, clients.payload.clients);
+        assert_eq!(clients, config.clients);
+        assert_eq!(records[0].description.as_deref(), Some("The NAS"));
+
+        // (servers, expected error)
+        let cases = [
+            (
+                format!("- {{name: a.example.vpn, value: [{nas}, {web}], description: A}}\n"),
+                "exactly one EndpointID",
+            ),
+            (
+                "- {name: a.example.vpn, value: '2001:db8::1', description: A}\n".into(),
+                "exactly one EndpointID",
+            ),
+            (
+                format!("- {{name: a.example.vpn, value: {nas}, description: ' '}}\n"),
+                "must not be empty",
+            ),
+            (
+                format!("- {{name: a.example.vpn, value: {phone}, description: A}}\n"),
+                "two descriptions",
+            ),
+        ];
+        for (servers, expected) in cases {
+            let error = NetworkConfig::from_yaml(&yaml(&servers)).unwrap_err();
+            assert!(
+                format!("{error:#}").contains(expected),
+                "{expected}: {error:#}"
+            );
+        }
+    }
+
+    #[test]
     fn identifiers_are_not_part_of_dns_names() {
         let root_key = GrantSecretKey::generate();
         let signing_key = GrantSecretKey::generate();
@@ -282,6 +423,7 @@ mod tests {
         )
         .unwrap();
         let record = |name: &str| DnsRecord {
+            description: None,
             name: name.into(),
             rtype: RecordType::Aaaa,
             ttl: 3600,

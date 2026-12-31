@@ -433,6 +433,31 @@ pub fn snackbar(ui: &mut Ui, text: &str, is_error: bool) -> bool {
     dismissed.inner
 }
 
+/// A problem that is shown across the window until it's solved. Returns whether
+/// the user clicked `button`.
+pub fn warning_bar(ui: &mut Ui, text: &str, button: Option<&str>) -> bool {
+    let colors = Colors::of(ui.style());
+    let content = colors.on_error_container;
+    let frame = Frame::new()
+        .fill(colors.error_container)
+        .inner_margin(Margin::symmetric(16, 6));
+    let clicked = frame.show(ui, |ui| {
+        let sides = egui::Sides::new().height(36.0).shrink_left().wrap();
+        let (_, clicked) = sides.show(
+            ui,
+            |ui| ui.colored_label(content, text),
+            |ui| {
+                button.is_some_and(|label| {
+                    let button = Button::new(RichText::new(label).color(content));
+                    ui.add(button.with_class(material::TEXT_ONLY)).clicked()
+                })
+            },
+        );
+        clicked
+    });
+    clicked.inner
+}
+
 /// A less prominent explanation.
 pub fn hint(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).weak());

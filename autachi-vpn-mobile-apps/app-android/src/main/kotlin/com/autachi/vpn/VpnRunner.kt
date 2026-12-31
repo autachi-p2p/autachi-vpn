@@ -150,6 +150,7 @@ private fun uniffi.autachi_vpn_mobile.DnsZoneInfo.toCommon(): NetworkInfo =
         signingValidUntil = signingValidUntil,
         open = open,
         servers = servers,
+        serverWithoutPorts = serverWithoutPorts,
     )
 
 private fun uniffi.autachi_vpn_mobile.NetworkSyncResult.toCommon(): NetworkRefreshResult =

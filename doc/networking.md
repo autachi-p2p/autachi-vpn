@@ -61,6 +61,9 @@ firewall:
   client gets no access.
 - A node that lacks a closed network's clients snapshot only knows its
   servers. Those get access, clients don't, and a warning is logged.
+- A server that neither opens ports nor [routes](#router-role) for a network is
+  useless there. The daemon logs a warning with the names of these networks at
+  once and every 6 hours, and the desktop app shows it, too.
 - Loading a new document applies immediately: peer permissions are recomputed,
   listener changes are reconciled, and first-rule reachability is enabled or
   disabled dynamically.

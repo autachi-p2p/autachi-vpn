@@ -49,6 +49,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
@@ -68,6 +70,7 @@ import com.autachi.vpn.resources.private_dns_warning
 import com.autachi.vpn.resources.revert
 import com.autachi.vpn.resources.save
 import com.autachi.vpn.resources.send_endpoint_id
+import com.autachi.vpn.resources.server_without_ports
 import com.autachi.vpn.resources.settings
 import com.autachi.vpn.resources.start
 import com.autachi.vpn.resources.stop
@@ -100,6 +103,7 @@ public fun MainUi() {
             val viewModel by buildViewModel {
                 VpnViewModel(scope, VpnControllerProvider.get())
             }
+            LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.loadNetworks() }
             val networks by viewModel.networks.collectAsStateWithLifecycle()
             val network = networks.firstOrNull { it.root == openNetwork }
             val goBack = { page = page.parent ?: page }
@@ -110,10 +114,13 @@ public fun MainUi() {
             )
             Scaffold(
                 topBar = {
-                    when (page) {
-                        Page.DnsServers -> SubpageBar(stringResource(Res.string.dns_servers), goBack)
-                        Page.Network -> SubpageBar(network?.domain.orEmpty(), goBack)
-                        else -> Tabs(page) { page = it }
+                    Column {
+                        when (page) {
+                            Page.DnsServers -> SubpageBar(stringResource(Res.string.dns_servers), goBack)
+                            Page.Network -> SubpageBar(network?.domain.orEmpty(), goBack)
+                            else -> Tabs(page) { page = it }
+                        }
+                        PortsWarning(networks.filter { it.serverWithoutPorts })
                     }
                 },
                 // Stays visible until the user saves or reverts the changes.
@@ -177,6 +184,23 @@ private fun SubpageBar(title: String, onBack: () -> Unit) {
             IconButton(onClick = onBack) { Icon(BackIcon, stringResource(Res.string.back)) }
         },
     )
+}
+
+/** Warns about the [networks] where this device is a server without open ports. */
+@Composable
+private fun PortsWarning(networks: List<NetworkInfo>) {
+    if (networks.isEmpty()) return
+    val names = networks.joinToString { it.domain }
+    Surface(color = MaterialTheme.colorScheme.errorContainer) {
+        Text(
+            "${stringResource(Res.string.server_without_ports)}: $names",
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
 }
 
 @Composable

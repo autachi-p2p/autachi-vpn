@@ -215,6 +215,7 @@
   <string name="firewall_help">A többi eszköz csak az itt megnyitott portokat éri el. Ennek az eszköznek DNS-névre is szüksége van a hálózatban, hogy a többi megtalálja.</string>
   <string name="firewall_closed">Zárva: a többi eszköz semmit sem ér el ezen az eszközön.</string>
   <string name="edit_firewall">Tűzfal szerkesztése</string>
+  <string name="server_without_ports">Ez az eszköz nyitott portok nélküli kiszolgáló</string>
   <string name="rule_number">%1$s. szabály</string>
   <string name="open_for">Nyitva</string>
   <string name="ports_hint">Többet vesszővel válasszon el, pl. 443, 8000-9000, 53/udp</string>

@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "autachi-vpn"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -801,7 +801,7 @@ dependencies = [
 
 [[package]]
 name = "autachi-vpn-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "autachi-vpn",
@@ -823,7 +823,7 @@ dependencies = [
 
 [[package]]
 name = "autachi-vpn-desktop"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "autachi-vpn",
@@ -850,7 +850,7 @@ dependencies = [
 
 [[package]]
 name = "autachi-vpn-mobile"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "autachi-vpn",
